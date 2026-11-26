@@ -17,7 +17,10 @@ python3 -I scripts/build.py codearts --output /tmp/plugins --sdk /path/to/magpie
 ```
 
 Version `0.1.0` targets SDK API `1.12` (`provider-signin`,
-`provider-saved-signin`, `request-policy`, `module-rpc`, native ABI `1`).
+`provider-saved-signin`, `request-policy`, `request-handoff`, `module-rpc`,
+native ABI `1`). Local benefit admission rejections before the first POST
+can advance an already eligible group; this does not permit retrying a
+rejected benefit POST as paid.
 
 See [source provenance](docs/SOURCES.md) and [source lock](docs/source-lock.json)
 for exact donor revisions and file hashes.

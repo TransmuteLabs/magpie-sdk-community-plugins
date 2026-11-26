@@ -101,8 +101,10 @@ func emitJSONError(ctx context.Context, stream *sdk.Stream, opID string, status 
 	return sdk.ExecuteResult{Status: status, Headers: hdr, Outcome: "completed"}, nil
 }
 
-func emitBenefitUnavailable(ctx context.Context, stream *sdk.Stream, opID, code string) (sdk.ExecuteResult, error) {
-	return emitJSONError(ctx, stream, opID, http.StatusNotFound, code, "CodeArts benefit model is not available for this account", nil)
+const benefitUnavailableMessage = "CodeArts benefit model is not available for this account"
+
+func benefitHandoff() sdk.ExecuteResult {
+	return sdk.HandoffExecution("codearts-chat", "codearts-benefit-unavailable", benefitUnavailableMessage, nil)
 }
 
 func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, error) {
@@ -167,7 +169,7 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 			fmt.Sprintf("CodeArts 网关只接受 12 MB 以内的请求，这次请求有 %.1f MB（通常是对话里的图片）。请新开会话，或去掉较大的图片后再试", mb), nil)
 	}
 	if benefitOnly && station.OpenGW == "" {
-		return emitBenefitUnavailable(ctx, stream, call.Scope.Operation, "")
+		return benefitHandoff(), nil
 	}
 
 	id, _ := AccountIdentityOf(cred)
@@ -188,13 +190,19 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 	for attempt := 0; attempt < 6; attempt++ {
 		day := beijingDay(owner.options.Now().UnixMilli())
 		if benefitOnly && !st.canSendBenefit(model, day) {
-			return emitBenefitUnavailable(ctx, stream, call.Scope.Operation, "")
+			if attempt == 0 {
+				return benefitHandoff(), nil
+			}
+			return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusNotFound, "", benefitUnavailableMessage, nil)
 		}
 		exhausted, allowedPaid := false, true
 		if !benefitOnly {
 			exhausted, allowedPaid = st.isDailyExhaustedForAuto(model, useBenefit, day)
 			if exhausted && !allowedPaid {
-				return emitBenefitUnavailable(ctx, stream, call.Scope.Operation, "")
+				if attempt == 0 {
+					return benefitHandoff(), nil
+				}
+				return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusNotFound, "", benefitUnavailableMessage, nil)
 			}
 		}
 		signedBenefit := useBenefit && !exhausted
@@ -343,7 +351,7 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 					st.aliasRefusals[model] = true
 				}
 				st.mu.Unlock()
-				return emitBenefitUnavailable(ctx, stream, call.Scope.Operation, errCode)
+				return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusNotFound, errCode, benefitUnavailableMessage, nil)
 			}
 			st.mu.Lock()
 			claimedToday := st.claim != nil && st.claim.Day == day

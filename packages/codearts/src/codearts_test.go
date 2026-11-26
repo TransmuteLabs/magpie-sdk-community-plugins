@@ -628,7 +628,7 @@ func TestCodeArtsBenefitIsolationC33(t *testing.T) {
 	}
 
 	// 4. Stale same-day balance preservation: failing balance keeps previous window with 上次已知：
-	// and blocks :benefit alias with 404 and zero upstream POSTs.
+	// and blocks :benefit alias before any upstream POST or accepted event.
 	mu.Lock()
 	balanceFail = true
 	chatCalls = nil
@@ -645,11 +645,15 @@ func TestCodeArtsBenefitIsolationC33(t *testing.T) {
 	if !staleSeen {
 		t.Fatalf("expected stale benefit window prefixed with 上次已知：, got %+v", uRes2.Windows)
 	}
-	eFrameStale, _ := execReq("deepseek-v4-flash-0731:benefit")
+	firstEvent := len(fx.events)
+	eFrameStale, staleOutput := execReq("deepseek-v4-flash-0731:benefit")
 	var eResStale sdk.ExecuteResult
 	_ = json.Unmarshal(eFrameStale.Result, &eResStale)
-	if eResStale.Status != 404 || len(chatCalls) != 0 {
-		t.Fatalf("stale balance must reject :benefit with 404 and zero POSTs, got status=%d calls=%v", eResStale.Status, chatCalls)
+	if eResStale.Outcome != "not-started" || eResStale.Status != http.StatusTooManyRequests ||
+		eResStale.Refusal == nil || eResStale.Refusal.Facts.Phase != "admission" || len(staleOutput) != 0 ||
+		len(fx.events) != firstEvent || len(chatCalls) != 0 {
+		t.Fatalf("stale balance completed inference instead of handing off locally: status=%d outcome=%q refusal=%v POSTs=%v bytes=%d",
+			eResStale.Status, eResStale.Outcome, eResStale.Refusal, chatCalls, len(staleOutput))
 	}
 
 	// 5. Refresh balance back to fresh, then verify upstream InferHub.4004.200 on :benefit alias
@@ -680,7 +684,7 @@ func TestCodeArtsBenefitIsolationC33(t *testing.T) {
 	}
 
 	// 7. When daily balance is 100% exhausted:
-	// - benefit-only model (not in regular) returns 404 with zero POSTs.
+	// - benefit-only model (not in regular) hands off with zero POSTs.
 	// - regular model auto request succeeds without maas_type=benefit.
 	mu.Lock()
 	balanceUsed = 1000
@@ -688,11 +692,13 @@ func TestCodeArtsBenefitIsolationC33(t *testing.T) {
 	chatCalls = nil
 	mu.Unlock()
 	_, _ = fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{}, &cred)
-	eFrameBenOnly, _ := execReq("benefit-only-model")
+	eFrameBenOnly, exhaustedOutput := execReq("benefit-only-model")
 	var eResBenOnly sdk.ExecuteResult
 	_ = json.Unmarshal(eFrameBenOnly.Result, &eResBenOnly)
-	if eResBenOnly.Status != 404 || len(chatCalls) != 0 {
-		t.Fatalf("exhausted benefit-only model must return 404 with zero POSTs, status=%d calls=%v", eResBenOnly.Status, chatCalls)
+	if eResBenOnly.Outcome != "not-started" || eResBenOnly.Status != http.StatusTooManyRequests ||
+		eResBenOnly.Refusal == nil || eResBenOnly.Refusal.Facts.Phase != "admission" || len(exhaustedOutput) != 0 || len(chatCalls) != 0 {
+		t.Fatalf("exhausted benefit-only model did not hand off locally: status=%d outcome=%q refusal=%v POSTs=%v bytes=%d",
+			eResBenOnly.Status, eResBenOnly.Outcome, eResBenOnly.Refusal, chatCalls, len(exhaustedOutput))
 	}
 	eFrameReg, _ := execReq("deepseek-v4-flash-0731")
 	var eResReg sdk.ExecuteResult
