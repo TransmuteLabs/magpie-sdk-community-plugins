@@ -40,3 +40,23 @@ func TestStartPreparationIsStableAndRefusesUnknownSystemContent(t *testing.T) {
 		}
 	}
 }
+
+func TestStartRetainsMidConversationSystemCache(t *testing.T) {
+	body := []byte(`{"model":"GLM-5.3","messages":[{"role":"user","content":"original"},{"role":"system","content":[{"type":"text","text":"cached","cache_control":{"type":"ephemeral","ttl":"1h"}}]},{"role":"user","content":"continue"}]}`)
+	input, err := ReadObject(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareStart(body, time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := ReadObject(prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := output["messages"].([]any)
+	if len(messages) != 4 || !equalJSON(messages[2], input["messages"].([]any)[1]) {
+		t.Fatalf("Start changed the cached system message: %s", prepared)
+	}
+}

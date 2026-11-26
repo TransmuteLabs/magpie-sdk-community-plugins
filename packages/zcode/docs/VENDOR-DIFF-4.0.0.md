@@ -30,6 +30,34 @@
 | Community Start concurrency | The additional donor commit is test-only; the SDK keeps its own host-controlled retries and queue/window fences. Its existing concurrency tests exercise a different retry authority, so the donor test's exact number of local re-asks is not copied. |
 | Rest of Desktop/CLI | UI, packaging, telemetry, remote workspace, extension/reconnect/tool hosts and draft-model migration are not additional provider endpoints. The SDK does not take ownership of those side effects by adopting their protocol reader changes. |
 
+## Direct outbound Messages
+
+`provider.execute` sends HTTP directly to the selected Global, mainland or
+Start Messages endpoint; none of these destinations changed in 4.0.0.
+Paid Messages keep the selected key/PAT in Bearer and API-key headers,
+with organization/project only for a selected organization account. Start
+uses the selected session token as Bearer only. Caller credentials and
+device headers are not forwarded. Optional official endpoint rewrites to
+Ultra have separate configuration and credential authority and are not
+enabled by this change.
+
+Desktop 4.0.0 selects the model request version through
+`desktopRuntimeEnv.ts` and `model-config.ts`. The SDK applies it only to
+ordinary Messages, with the unchanged Anthropic SDK version and source,
+release, OS and locale headers derived from its own environment. It does
+not report an invented timezone or device ID. OAuth, PAT issuance, usage,
+billing, discovery, MCP and special lanes retain their existing profile.
+
+The official Anthropic compatibility adapter already preserves in-history
+system messages: a single plain text block becomes a string, but a cached
+block stays an array. This was previously rejected by the SDK. Its error
+adapter also recognizes the exact `[NNNN][` prefix on errors without a
+structured code. The SDK now retains that code on sanitized SSE errors
+without promoting a message into retry evidence or replaying a partial turn.
+The official 4.0.0 code-shape guard was applied earlier. Signed thinking
+blocks remain intact. The upstream project-token retry applies before
+inference, not to an ambiguous POST.
+
 ## Verification boundary
 
 Regression doors are typed expiry on multiple HTTP statuses, owned reverse
@@ -44,5 +72,7 @@ successful text turn. The SDK regression replays the captured complete frames;
 fragmentation and overflow recovery are covered with deterministic fixtures.
 This does not exercise background result delivery,
 unrestricted V4 interactions, live vendor identity/header behavior or macOS
-installation. The outbound provider wire client version remains the
-previously verified `3.18.2`.
+installation. Direct HTTP tests use the private Magpie gateway and a
+loopback vendor to check Start credentials, paid JSON and SSE, exact
+outbound headers/system content and saved Usage. They do not establish
+acceptance by live Z.AI.

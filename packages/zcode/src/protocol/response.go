@@ -59,14 +59,23 @@ func Failure(body []byte) (int, []byte, bool) {
 	if !failure {
 		return 0, nil, false
 	}
+	if rawCode == nil {
+		for _, message := range []any{nested["message"], value["message"], nested["msg"], value["msg"]} {
+			if code = bracketedProviderCode(message); code != "" {
+				break
+			}
+		}
+	}
 	status, kind := 502, "api_error"
 	switch code {
 	case "1005", "1113", "1302", "1303", "1304", "1305", "1308", "1310", "1313", "3002", "3008", "3009", "3010":
 		status, kind = 429, "rate_limit_error"
 	case "500", "1120", "1230", "1234", "1312", "2007":
 		status, kind = 503, "overloaded_error"
-	}
-	if code == "" {
+	default:
+		if code != "" && rawCode != nil {
+			break
+		}
 		switch nested["type"] {
 		case "rate_limit_error":
 			status, kind = 429, "rate_limit_error"
@@ -88,6 +97,20 @@ func Failure(body []byte) (int, []byte, bool) {
 	}}
 	encoded, _ := json.Marshal(response)
 	return status, encoded, true
+}
+
+func bracketedProviderCode(value any) string {
+	message, _ := value.(string)
+	message = strings.TrimSpace(message)
+	if len(message) < 7 || message[0] != '[' || message[5:7] != "][" {
+		return ""
+	}
+	for index := 1; index < 5; index++ {
+		if message[index] < '0' || message[index] > '9' {
+			return ""
+		}
+	}
+	return message[1:5]
 }
 
 func RelaySSE(input io.Reader, renamed bool, emit func([]byte) error, responseModel ...string) error {

@@ -18,6 +18,8 @@ type Doer interface {
 
 type HTTPFactory func(proxy string) (Doer, func(), error)
 
+const messagesClientVersion = "4.0.0"
+
 type Endpoints struct {
 	Zai                 string
 	BigModel            string
@@ -106,15 +108,21 @@ func requestHeaders(source http.Header, account Credentials, requestID string) h
 		result.Set("X-Api-Key", account.token())
 	}
 	result.Set("Anthropic-Version", "2023-06-01")
-	result.Set("User-Agent", "ZCode/"+ClientVersion+" ai-sdk/anthropic/3.0.81")
-	result.Set("X-ZCode-App-Version", ClientVersion)
+	result.Set("User-Agent", "ZCode/"+messagesClientVersion+" ai-sdk/anthropic/3.0.81")
+	result.Set("X-ZCode-App-Version", messagesClientVersion)
 	result.Set("X-Request-Id", requestID)
 	result.Set("HTTP-Referer", "https://zcode.z.ai")
+	result.Set("X-Title", "Z Code@electron")
+	result.Set("X-Release-Channel", "production")
+	result.Set("X-ZCode-Agent", "glm")
+	result.Set("X-Platform", platform())
+	result.Set("X-Os-Category", osCategory())
+	if release := messagesOSRelease(); release != "" {
+		result.Set("X-Os-Version", release)
+	}
+	result.Set("X-Client-Language", messagesLanguage())
+	result.Set("X-Client-Timezone", messagesTimezone())
 	if account.Kind == "start" {
-		result.Set("X-Title", "Z Code@electron")
-		result.Set("X-Release-Channel", "production")
-		result.Set("X-ZCode-Agent", "glm")
-		result.Set("X-Platform", platform())
 		result.Set("X-ZCode-Session-Type", "main")
 		result.Set("X-ZCode-Query-Source", "main_turn")
 	}

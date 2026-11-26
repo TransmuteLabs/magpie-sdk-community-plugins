@@ -2,7 +2,7 @@
   "schema": 1,
   "plugin": {
     "id": "zcode",
-    "version": "0.16.3",
+    "version": "0.16.4",
     "sdkMinimum": "1.20",
     "nativeABI": 1
   },
@@ -19,6 +19,28 @@
     ]
   },
   "sources": [
+    {
+      "id": "vendor-zcode-400-direct-messages",
+      "role": "ordinary-direct-http-source-headers-json-and-sse-failures",
+      "repository": "https://github.com/zai-org/ZCode",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+      "tree": "c8a7d55a4a12b894795ffffda85db30172236d0b",
+      "version": "desktop 4.0.0",
+      "checkedAt": "2026-11-26",
+      "paths": ["packages/desktop/src/main/desktopRuntimeEnv.ts", "config/provider/zcode-builtin.json", "apps/zcode-cli/packages/bootstrap/src", "apps/zcode-cli/packages/adapters/src/model"],
+      "checkedFiles": {
+        "packages/desktop/src/main/desktopRuntimeEnv.ts": "1c9851b975d1e45cbc27be6d47493a652a6aba81e7d328d7aa37bbbfc081885b",
+        "config/provider/zcode-builtin.json": "2af7b0cac658e9507413f5b1f5f9754e17c18fd29745522592d8b6ae699030ab",
+        "apps/zcode-cli/packages/bootstrap/src/model-config.ts": "cd73a11dd3959a8bacd31cc72f9ccaa0b0ca8267c7a49c8e4b264046d2c645c1",
+        "apps/zcode-cli/packages/bootstrap/src/runtime-platform-headers.ts": "c3310698c843966a54ca5bd3594faffcf67af042f389e50e88e9f93c845b52b9",
+        "apps/zcode-cli/packages/bootstrap/tests/model-default-headers-wire.test.ts": "61374a9c8a756d9f6c3dd8b059377dfd2dd8d2154233b619d2aeacf10d1bdb4f",
+        "apps/zcode-cli/packages/adapters/src/model/anthropic-stream-compat.ts": "dcc1cd1dc1bf22b81827f74d1d1335fadb6e3afcdfdddd139831206c58a59f59",
+        "apps/zcode-cli/packages/adapters/src/model/provider-finish-business-error.ts": "a3d5a46502acdb45c9156e0fec16b8f92f34b15a9fbb25189339d2be3d92480a",
+        "apps/zcode-cli/packages/adapters/src/model/model-execution.ts": "74c5b3f9de80dd7406088b20ca2832ee6267a3fc538aebd2fe29a630dfeaf34d",
+        "apps/zcode-cli/packages/adapters/tests/anthropic-mid-conversation-system-wire.test.ts": "6c40ea29f38680f69500dd68d0fa7acfe4f7d91c75472403e379d6c962dd625a"
+      },
+      "limits": ["Only ordinary Messages wire identity; no live request, account migration, endpoint rewrite or change to native session control."]
+    },
     {
       "id": "vendor-zcode-400-contract-delta",
       "role": "public-catalog-native-foreground-and-rooted-history",

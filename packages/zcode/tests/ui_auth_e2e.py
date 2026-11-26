@@ -32,7 +32,7 @@ def main():
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     with build_environment(source.parent, sdk) as (env, _), \
             tempfile.TemporaryDirectory(prefix="zcode-auth-ui-") as scratch, \
-            vendor_module.Vendor(request_marker=marker) as vendor, contextlib.ExitStack() as cleanup:
+            vendor_module.Vendor(request_marker=marker, zcode_direct=True) as vendor, contextlib.ExitStack() as cleanup:
         root = Path(scratch)
         home = root / "home"
         home.mkdir()
@@ -125,7 +125,7 @@ def main():
                 if process.poll() is not None or time.monotonic() > deadline:
                     raise AssertionError("isolated native UI host failed to start")
                 time.sleep(0.1)
-        def request_json(url, payload=None, expected_status=200, headers=None):
+        def request_body(url, payload=None, expected_status=200, headers=None):
             body = None if payload is None else json.dumps(payload).encode()
             request = urllib.request.Request(url, body, {"Content-Type": "application/json", **(headers or {})})
             try:
@@ -136,7 +136,10 @@ def main():
                 raw = response.read()
             assert all(secret.encode() not in raw for secret in vendor.secrets)
             assert response.status == expected_status, (request.selector, response.status, raw[:800])
-            return json.loads(raw)
+            return raw
+
+        def request_json(url, payload=None, expected_status=200, headers=None):
+            return json.loads(request_body(url, payload, expected_status, headers))
 
         def api(path, payload=None, expected_status=200):
             return request_json(origin + "/api/" + path, payload, expected_status, {"Origin": origin})
@@ -147,6 +150,19 @@ def main():
                 "messages": [{"role": "user", "content": "saved sign-in fixture"}],
                 "max_tokens": 16,
             }, expected_status, {"Anthropic-Version": "2023-06-01"})
+
+        def paid_inference(stream):
+            return request_body("http://" + gateway_address + "/v1/messages", {
+                "model": "zcode/GLM-5.3", "max_tokens": 16, "stream": stream,
+                "messages": [
+                    {"role": "user", "content": "before"},
+                    {"role": "system", "content": [{"type": "text", "text": "runtime reminder"}]},
+                    {"role": "system", "content": [
+                        {"type": "text", "text": "cached reminder",
+                         "cache_control": {"type": "ephemeral"}}]},
+                    {"role": "user", "content": "continue"},
+                ],
+            }, headers={"Anthropic-Version": "2023-06-01"})
 
         def subscription():
             return next(row for row in api("providers")["sdkSubscriptions"] if row["name"] == "ZCode native")
@@ -330,8 +346,16 @@ def main():
         api("login/off", {"agent": "zcode", "user": start_user})
         paid = api("login/usage?agent=zcode")[key_user]
         assert any(window["used"] == 23 for window in paid["windows"]), paid
-        assert inference("zcode", 200)["content"] == [{"type": "text", "text": "API key fixture"}]
-        assert vendor.zcode_paid_inferences == 1
+        answer = json.loads(paid_inference(False))
+        assert answer["content"] == [{"type": "text", "text": "API key fixture"}]
+        assert answer["usage"]["input_tokens"] == 7 and answer["usage"]["output_tokens"] == 3
+        events = [json.loads(line.removeprefix(b"data: ")) for line in paid_inference(True).splitlines()
+                  if line.startswith(b"data: ")]
+        assert [event["type"] for event in events] == [
+            "message_start", "content_block_start", "content_block_stop", "message_delta", "message_stop"]
+        assert events[1]["content_block"]["text"] == "API key fixture"
+        assert events[0]["message"]["usage"]["input_tokens"] == 11 and events[3]["usage"]["output_tokens"] == 5
+        assert vendor.zcode_paid_inferences == 2
         api("login/on", {"agent": "zcode", "user": start_user})
         api("login/off", {"agent": "zcode", "user": key_user})
         again = {"method": "api-key", "input": {"key": vendor.zcode_key},
@@ -363,11 +387,18 @@ def main():
         assert list(home.rglob("plugin-auth.json")) == [legacy_auth] and legacy_auth.read_bytes() == source_bytes
         assert not list(home.rglob("node_modules"))
         stop()
+        usage_file, = list(home.rglob("usage.jsonl"))
+        usage = [json.loads(line) for line in usage_file.read_text().splitlines()]
+        for counts in [(7, 3), (11, 5)]:
+            recorded, = [item for item in usage if (item["in"], item["out"]) == counts]
+            assert recorded["provider"] == "zcode" and recorded["providerAccount"] == key_user, recorded
+            assert recorded["status"] == 200 and recorded["route_id"] > 0, recorded
         assert all(secret not in (root / "web.log").read_text() for secret in vendor.secrets)
         print(json.dumps({"passed": True, "hostSHA256": digest(host), "vendorStarts": 2,
                           "storedKinds": ["start", "legacy-key"], "importedGeneration": 4,
                           "desktopFollowRefused": True, "partialAndChangedSourceTransfersRefused": True,
                           "publicID": "zcode", "preservedAliasOrderAndPause": True, "selectedUsage": True,
+                          "directPaidJSONAndSSE": True, "directPaidUsageAndAccount": True,
                           "legacySDKAndRestoredGatewayRoutes": True, "legacyAuthPreserved": True,
                           "legacyPluginRemovedAfterVerification": True, "selectedAPIKeyReauthorization": True,
                           "staleSelectionsRefused": True, "selectedLogout": True, "settingsPanelOnly": True,

@@ -88,7 +88,9 @@ func TestHeadersNeverForwardCallerAuthorityOrEncoding(t *testing.T) {
 		"authorization": {"foreign"}, "X-Api-Key": {"foreign"}, "Cookie": {"secret"},
 		"aCcEpT-EnCoDiNg": {"gzip"}, "X-Off-Peak-Ticket-ID": {"forged"},
 		"Bigmodel-Project": {"foreign"}, "Anthropic-Beta": {"tools-2025"},
+		"x-zcode-app-version": {"foreign"}, "x-device-mid": {"foreign"}, "x-client-language": {"foreign"},
 	}
+	t.Setenv("LC_ALL", "ru_RU.UTF-8")
 	for _, kind := range []string{"legacy-key", "individual", "team", "start"} {
 		account := fixtureCredentials(kind)
 		headers := requestHeaders(source, account, "request")
@@ -102,6 +104,14 @@ func TestHeadersNeverForwardCallerAuthorityOrEncoding(t *testing.T) {
 		}
 		if kind == "team" && headers.Get("Bigmodel-Project") != account.Project {
 			t.Fatal("Team selection lost")
+		}
+		if headers.Get("X-ZCode-App-Version") != "4.0.0" ||
+			headers.Get("User-Agent") != "ZCode/4.0.0 ai-sdk/anthropic/3.0.81" ||
+			headers.Get("X-Title") != "Z Code@electron" || headers.Get("X-Release-Channel") != "production" ||
+			headers.Get("X-ZCode-Agent") != "glm" || headers.Get("X-Client-Language") != "ru-RU" ||
+			headers.Get("X-Platform") == "" || headers.Get("X-Os-Category") == "" ||
+			headers.Get("X-Client-Timezone") == "" || headers.Get("X-Device-Mid") != "" {
+			t.Fatalf("%s: incorrect direct Messages headers", kind)
 		}
 	}
 	if source.Get("Cookie") != "secret" || source["aCcEpT-EnCoDiNg"][0] != "gzip" {

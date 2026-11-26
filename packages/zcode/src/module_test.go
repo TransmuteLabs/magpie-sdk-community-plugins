@@ -388,14 +388,16 @@ func TestSSEPartialErrorNeverReplayed(t *testing.T) {
 		writer.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(writer, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n")
 		writer.(http.Flusher).Flush()
-		io.WriteString(writer, "data: {\"success\":false,\"code\":1302,\"msg\":\"private\"}\n\n")
+		io.WriteString(writer, "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"[1302][private vendor message][private request ID]\"}}\n\n")
 	}))
 	defer server.Close()
 	h := newHarness(t, endpointOptions(server))
 	account := fixtureCredentials("individual")
 	frame, body := h.call(sdk.MethodProviderExecute, scope(account), execute(`{"model":"GLM-5.3","messages":[],"stream":true}`), raw(account))
 	if frame.Error == nil || frame.Error.Outcome != "uncertain" || requests.Load() != 1 ||
-		strings.Count(string(body), `"text":"partial"`) != 1 || !bytes.Contains(body, []byte("event: error")) {
+		strings.Count(string(body), `"text":"partial"`) != 1 || !bytes.Contains(body, []byte("event: error")) ||
+		!bytes.Contains(body, []byte(`"type":"rate_limit_error"`)) || !bytes.Contains(body, []byte(`"code":"1302"`)) ||
+		bytes.Contains(body, []byte("private")) {
 		t.Fatalf("partial output replayed or lost: %+v %s", frame.Error, body)
 	}
 }

@@ -119,3 +119,67 @@ func TestBusinessFailureTypes(t *testing.T) {
 		t.Fatal("IsProviderCodeShaped drifted from ZCode 4.0.0 PROVIDER_CODE_SHAPE")
 	}
 }
+
+func TestBracketedFailureKeepsClassification(t *testing.T) {
+	for _, sample := range []struct {
+		name   string
+		body   string
+		status int
+		kind   string
+		code   string
+	}{
+		{
+			name:   "unknown text code keeps authentication type",
+			body:   `{"type":"error","error":{"type":"authentication_error","message":"[9876][private]"}}`,
+			status: 401,
+			kind:   "authentication_error",
+			code:   "9876",
+		},
+		{
+			name:   "unknown text code without type stays generic",
+			body:   `{"type":"error","error":{"message":"[9876][private]"}}`,
+			status: 502,
+			kind:   "api_error",
+			code:   "9876",
+		},
+		{
+			name:   "known text code maps to rate limit",
+			body:   `{"type":"error","error":{"message":"[1302][private]"}}`,
+			status: 429,
+			kind:   "rate_limit_error",
+			code:   "1302",
+		},
+		{
+			name:   "structured code keeps priority",
+			body:   `{"type":"error","error":{"code":2007,"type":"authentication_error","message":"[1302][private]"}}`,
+			status: 503,
+			kind:   "overloaded_error",
+			code:   "2007",
+		},
+		{
+			name:   "unknown structured code keeps legacy classification",
+			body:   `{"type":"error","error":{"code":9876,"type":"authentication_error","message":"[1302][private]"}}`,
+			status: 502,
+			kind:   "api_error",
+			code:   "9876",
+		},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			want := `{"error":{"code":"` + sample.code + `","message":"ZCode rejected the request","type":"` +
+				sample.kind + `"},"type":"error"}`
+			status, body, failed := Failure([]byte(sample.body))
+			if !failed || status != sample.status || string(body) != want {
+				t.Errorf("buffered: status=%d body=%s failed=%v", status, body, failed)
+			}
+			var output bytes.Buffer
+			wire := "event: error\ndata: " + sample.body + "\n\n"
+			err := RelaySSE(strings.NewReader(wire), false, func(frame []byte) error {
+				_, err := output.Write(frame)
+				return err
+			})
+			if !errors.Is(err, ErrStreamFailure) || output.String() != "event: error\ndata: "+want+"\n\n" {
+				t.Errorf("SSE: output=%q error=%v", output.String(), err)
+			}
+		})
+	}
+}

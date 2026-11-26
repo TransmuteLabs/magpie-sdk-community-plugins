@@ -5,11 +5,16 @@ Refs name exact commits; the verification host additionally pins its
 committed tree. Source repositories remain
 read-only; no dependency installation or vendor account was used.
 
-The full 0.16.3 composition requires `provider-signin` and
+The full 0.16.4 composition requires `provider-signin` and
 `provider-saved-signin`. The latter denotes two-step saved-account preparation
 and activation through Magpie. Both compositions require API 1.20 for
 the typed rate-limit check-in result. The explicit
-0.7.6 headless composition retains its provider-only contract.
+0.7.7 headless composition retains its provider-only contract.
+
+Version 0.16.4 follows the Desktop 4.0.0 source for direct outbound Messages
+headers, in-history system text and bracketed upstream SSE failures. Sign-in,
+PAT issuance and control endpoints retain their existing 3.18.2 profile.
+See [VENDOR-DIFF-4.0.0.md](VENDOR-DIFF-4.0.0.md) for the HTTP boundary.
 
 Version 0.16.3 applies the follow-up source comparison in
 [VENDOR-DIFF-4.0.0.md](VENDOR-DIFF-4.0.0.md): typed OAuth expiry, same-URL
@@ -42,8 +47,8 @@ classification. The initial review missed applicable native, catalog and
 history changes; the follow-up records those separately. The SQLite DWF
 index, protected credential-store migration and OpenAI Responses provider
 adapter remain outside this plugin's Messages and rooted-read contracts.
-`ClientVersion` stays `3.18.2` (`vendor-current-audit`) until a full `4.0.0`
-wire capture is audited. Community `origin/main` at `e967ba4d` preserves the
+`ClientVersion` stays `3.18.2` for the control path (`vendor-current-audit`).
+Community `origin/main` at `e967ba4d` preserves the
 already-ported `0.1.69` tree (`ee4de91f`).
 
 The earlier browser-only candidate used the release workflow SDK commit
@@ -63,8 +68,8 @@ loopback vendor and local Community fixtures.
 | Confirmed CN/Start checkpoint | `3d949ff`, headless 0.6.2 / optional UI 0.8.2, wire client 3.18.2 |
 | Accepted owned-agent checkpoint | `ffa65a5`, headless 0.6.2 / native UI and agent 0.9.0 |
 | Bounded donor-parity checkpoint | `f6c708f`, headless compatibility 0.7.0 / native UI and agent 0.10.0 |
-| Ordinary full package | 0.16.3, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
-| Current provider-only package | 0.7.6, explicit `--headless`, same provider changes and public policy |
+| Ordinary full package | 0.16.4, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
+| Current provider-only package | 0.7.7, explicit `--headless`, same provider changes and public policy |
 | Runtime SDK floor | both compositions use 1.20. The full composition requires `provider-saved-signin`. Historical receipts retain their original floors. |
 | 2026-11-16 baseline regression repair host | parent immutable local candidate-05, 11001-file source SHA256 `0db2f2e148b7263e196db2e1e4f40e2fd3a4bfba31fddf842a9417e6b57f4926`; separate from earlier native/policy freezes and final combined acceptance |
 | Current public policy SDK source | `sdk-request-policy12`, 10987-file physical snapshot SHA256 `e2ca42c6fa8529b781a61aec04862355a5b28183646cc57ee028f6133fb74c34`; capture base `705d67efc78f72cdc63973318ecaaaa661c1e04e` is not the physical tree |
@@ -86,7 +91,7 @@ loopback vendor and local Community fixtures.
 | API7 verification archive SHA256 | `dd5bf036acdbb39bf1d93a415816b4ccea5700c40c49f2f430eea3dacd411454`; final committed host acceptance remains separate |
 | Previous actual vendor baseline | ZCode desktop 3.18.0, CLI 0.17.1, `b95ebaffeab641907b38652f45c1502bd762972d` |
 | Current official source comparison | ZCode desktop 4.0.0, CLI 0.18.0, `a4b4445141eb7d3b3e99eada9292775383bfc44e` |
-| Pinned wire client source | ZCode desktop 3.18.2, CLI 0.17.1, `fec975905a2abd4c07e35c40d51fa097a2258ec9` |
+| Pinned wire client sources | Direct Messages: Desktop 4.0.0, `a4b4445141eb7d3b3e99eada9292775383bfc44e`; control path: Desktop 3.18.2, `fec975905a2abd4c07e35c40d51fa097a2258ec9` |
 | Controller/archive donor | `893f560cccdeb8fa2e98eadb60427990c10eedcc` |
 | Community comparison | package 0.1.61, `26ea8faf7793ca66dd8e7a8b90128a5235552a1f` |
 | Bounded donor update | package 0.1.66, `87a8cf03c62fa55ca845c51648e8859ece580336`; exact 0.1.63/64/65/66 update commits in source-lock |

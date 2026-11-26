@@ -81,6 +81,30 @@ func TestMalformedAndMismatchedBodiesFail(t *testing.T) {
 	}
 }
 
+func TestMidConversationSystemWireShape(t *testing.T) {
+	input := []byte(`{"model":"GLM-5.3","system":[{"type":"text","text":"top","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"original"},{"role":"system","content":[{"type":"text","text":"reminder"}]},{"role":"system","content":[{"type":"text","text":"cached","cache_control":{"type":"ephemeral"}}]},{"role":"user","content":"continue"}]}`)
+	want, err := ReadObject(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := want["messages"].([]any)
+	object(messages[1])["content"] = "reminder"
+	prepared, _, err := Prepare(input, "GLM-5.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadObject(prepared)
+	if err != nil || !equalJSON(got, want) {
+		t.Fatalf("mid-conversation system changed shape or location: %s (%v)", prepared, err)
+	}
+	for _, invalid := range []string{`null`, `[{"type":"image","text":"wrong"}]`, `[{"type":"text","text":3}]`} {
+		body := []byte(`{"model":"GLM-5.3","messages":[{"role":"system","content":` + invalid + `}]}`)
+		if _, _, err := Prepare(body, "GLM-5.3"); err == nil {
+			t.Fatalf("invalid system message accepted: %s", invalid)
+		}
+	}
+}
+
 func TestOpaqueHistorySignaturesAndUnknownNativeFieldsArePreserved(t *testing.T) {
 	body := []byte(`{"model":"GLM-5.3","system":[{"type":"text","text":"fixture system","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"fixture","signature":"synthetic-signature"},{"type":"redacted_thinking","data":"synthetic-sealed-block"},{"type":"tool_use","id":"call","name":"Read","input":{"counter":9007199254740993}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","content":[{"type":"text","text":"fixture"}]},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"c3ludGhldGlj"}}]}],"native_future":{"version":17,"value":"preserve"}}`)
 	prepared, renamed, err := Prepare(body, "GLM-5.3")

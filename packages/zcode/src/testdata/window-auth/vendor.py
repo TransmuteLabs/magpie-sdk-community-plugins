@@ -6,7 +6,7 @@ import time
 
 
 class Vendor:
-    def __init__(self, request_marker=None):
+    def __init__(self, request_marker=None, zcode_direct=False):
         self.lock = threading.Lock()
         self.request_marker = request_marker
         self.rejected_requests = 0
@@ -51,18 +51,19 @@ class Vendor:
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def messages(self, stream, text):
+            def messages(self, stream, text, input_tokens=1, output_tokens=1):
                 content = {"type": "text", "text": text}
                 message = {"type": "message", "id": "fixture", "role": "assistant", "model": "GLM-5.3",
-                           "content": [], "usage": {"input_tokens": 1, "output_tokens": 0}}
+                           "content": [], "usage": {"input_tokens": input_tokens, "output_tokens": 0}}
                 if not stream:
                     return self.answer({**message, "content": [content], "stop_reason": "end_turn",
-                                        "usage": {"input_tokens": 1, "output_tokens": 1}})
+                                        "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens}})
                 events = [
                     {"type": "message_start", "message": message},
                     {"type": "content_block_start", "index": 0, "content_block": content},
                     {"type": "content_block_stop", "index": 0},
-                    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+                    {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                     "usage": {"output_tokens": output_tokens}},
                     {"type": "message_stop"},
                 ]
                 body = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
@@ -71,6 +72,18 @@ class Vendor:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def check_zcode_messages(self):
+                expected = {"X-ZCode-App-Version": "4.0.0", "X-Title": "Z Code@electron",
+                            "User-Agent": "ZCode/4.0.0 ai-sdk/anthropic/3.0.81",
+                            "X-Release-Channel": "production", "X-ZCode-Agent": "glm",
+                            "HTTP-Referer": "https://zcode.z.ai", "Anthropic-Version": "2023-06-01"}
+                if (any(self.headers.get_all(name) != [value] for name, value in expected.items())
+                        or any(not self.headers.get(name) for name in
+                               ("X-Platform", "X-Os-Category", "X-Os-Version",
+                                "X-Client-Language", "X-Client-Timezone"))
+                        or self.headers.get("X-Device-Mid") is not None):
+                    owner.errors.append("ZCode 4.0 Messages source headers")
 
             def do_CONNECT(self):
                 self.send_error(403)
@@ -135,11 +148,31 @@ class Vendor:
                     owner.inferences["zcode"] += 1
                     if self.headers.get("Authorization") != "Bearer " + owner.issued["zcode"][-1]:
                         owner.errors.append("stale ZCode inference snapshot")
+                    if zcode_direct:
+                        self.check_zcode_messages()
+                        if self.headers.get("X-Api-Key") is not None:
+                            owner.errors.append("paid API key header on Start")
                     return self.messages(body.get("stream"), "fixture")
                 if self.path == "/zai":
                     owner.zcode_paid_inferences += 1
                     if self.headers.get("Authorization") != "Bearer " + owner.zcode_key:
                         owner.errors.append("wrong ZCode coding-plan API key")
+                    if zcode_direct:
+                        self.check_zcode_messages()
+                        if self.headers.get_all("X-Api-Key") != [owner.zcode_key]:
+                            owner.errors.append("missing selected ZCode coding-plan API key")
+                        expected = [
+                            {"role": "user", "content": "before"},
+                            {"role": "system", "content": "runtime reminder"},
+                            {"role": "system", "content": [
+                                {"type": "text", "text": "cached reminder",
+                                 "cache_control": {"type": "ephemeral"}}]},
+                            {"role": "user", "content": "continue"},
+                        ]
+                        if body.get("model") != "GLM-5.3" or body.get("messages") != expected:
+                            owner.errors.append("ZCode 4.0 Messages history shape")
+                        counts = (11, 5) if body.get("stream") else (7, 3)
+                        return self.messages(body.get("stream"), "API key fixture", *counts)
                     return self.messages(body.get("stream"), "API key fixture")
                 if self.path == "/inference/go/openai/v1/chat/completions":
                     owner.inferences["opencode"] += 1

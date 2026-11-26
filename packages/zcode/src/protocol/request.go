@@ -98,7 +98,13 @@ func Prepare(body []byte, model string) ([]byte, bool, error) {
 	}
 	for _, message := range messages {
 		value := object(message)
-		if value == nil || value["role"] != "user" && value["role"] != "assistant" {
+		switch value["role"] {
+		case "user", "assistant":
+		case "system":
+			if !prepareSystemMessage(value) {
+				return nil, false, ErrInvalid
+			}
+		default:
 			return nil, false, ErrInvalid
 		}
 	}
@@ -117,6 +123,27 @@ func Prepare(body []byte, model string) ([]byte, bool, error) {
 		return nil, false, ErrInvalid
 	}
 	return prepared, renamed, err
+}
+
+func prepareSystemMessage(message map[string]any) bool {
+	switch content := message["content"].(type) {
+	case string:
+		return true
+	case []any:
+		for _, entry := range content {
+			block := object(entry)
+			text, valid := block["text"].(string)
+			if block["type"] != "text" || !valid {
+				return false
+			}
+			if len(content) == 1 && len(block) == 2 {
+				message["content"] = text
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizeReasoning(request map[string]any, model string) {

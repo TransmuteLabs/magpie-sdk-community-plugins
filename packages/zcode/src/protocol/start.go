@@ -70,13 +70,16 @@ func PrepareStart(body []byte, now time.Time) ([]byte, error) {
 	}
 	for _, message := range messages {
 		value := object(message)
+		if value["role"] == "system" {
+			continue
+		}
 		if content, valid := value["content"].([]any); valid {
 			for _, block := range content {
 				delete(object(block), "cache_control")
 			}
 		}
 	}
-	if len(messages) > 0 {
+	if len(messages) > 0 && object(messages[len(messages)-1])["role"] != "system" {
 		last := object(messages[len(messages)-1])
 		switch content := last["content"].(type) {
 		case string:
