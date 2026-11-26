@@ -13,7 +13,7 @@ import (
 	"github.com/yetone/magpie/pkg/protocolext"
 )
 
-const Version = "0.1.7"
+const Version = "0.1.8"
 const ProviderID = "commandcode-native"
 const ModuleID = "protocol-commandcode"
 const cliVersion = "1.93.4"
@@ -51,7 +51,7 @@ func Manifest() sdk.Manifest {
 	return sdk.Manifest{
 		Schema: 1, ID: ModuleID, Version: Version, Runtime: "native", Entry: entry,
 		Contract: sdk.Contract{Version: sdk.APIVersion{Major: 1, Minor: 12}, Capabilities: []sdk.Capability{
-			sdk.OutboundExecutor, sdk.ModelDiscovery, sdk.UsageReporter, sdk.AccountAuth, sdk.ModuleRPC, sdk.AgentWiring, sdk.RequestPolicy, sdk.ProviderSignIn,
+			sdk.OutboundExecutor, sdk.ModelDiscovery, sdk.UsageReporter, sdk.AccountAuth, sdk.ModuleRPC, sdk.AgentWiring, sdk.RequestPolicy, sdk.ProviderSignIn, sdk.ProviderSavedSignIn,
 		}},
 		Compatibility: &sdk.Compatibility{HostAPI: "^1.12", NativeABI: 1},
 		Providers: []sdk.ProviderDescriptor{{ID: ProviderID, Name: "Command Code", Protocols: []protocolext.Protocol{"chat", "responses", "anthropic"},
@@ -73,6 +73,7 @@ func Manifest() sdk.Manifest {
 				{ID: "api-key", Mode: "poll", Label: "API key", Fields: []sdk.AuthInputField{{Key: "apiKey", Label: "API key", Type: "secret"}}},
 				{ID: "browser", Mode: "poll", Label: "Browser sign-in"},
 				{ID: "cli-import", Mode: "poll", Label: "Import CLI sign-in"},
+				{ID: sdk.SavedSignInMethod, Mode: "poll", Label: "Import saved sign-in", Fields: []sdk.AuthInputField{{Key: "record", Label: "Saved sign-in", Type: "secret"}}},
 			}}},
 	}
 }

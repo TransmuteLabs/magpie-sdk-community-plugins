@@ -23,9 +23,14 @@ func TestProviderFirstAccountDeviceBindings(test *testing.T) {
 		if !found || binding.Provider != provider || binding.From != sdk.ProviderSignInPart || !binding.Reauthorize {
 			test.Fatal("GUI binding changed provider or host-owned authentication authority", provider)
 		}
-		if len(binding.Methods) != 1 || binding.Methods[0].ID != "device" || binding.Methods[0].Mode != "poll" ||
+		if len(binding.Methods) != 2 || binding.Methods[0].ID != "device" || binding.Methods[0].Mode != "poll" ||
 			binding.Methods[0].Label == "" || len(binding.Methods[0].Fields) != 0 {
 			test.Fatal("MiniMax GUI must use its existing device poll workflow", provider)
+		}
+		saved := binding.Methods[1]
+		if !manifest.Contract.Has(sdk.ProviderSavedSignIn) || saved.ID != sdk.SavedSignInMethod || saved.Mode != "poll" ||
+			len(saved.Fields) != 1 || saved.Fields[0].Key != "record" || saved.Fields[0].Type != "secret" || saved.Fields[0].Optional {
+			test.Fatal("MiniMax must offer the host one required private saved record", provider)
 		}
 	}
 }

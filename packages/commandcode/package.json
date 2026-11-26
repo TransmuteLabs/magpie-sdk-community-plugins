@@ -1,6 +1,6 @@
 {
   "name": "protocol-commandcode",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Command Code provider, agent, and System One decision models",
   "private": true
 }

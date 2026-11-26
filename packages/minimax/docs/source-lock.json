@@ -41,10 +41,20 @@
   },
   "plugin": {
     "id": "minimax",
-    "version": "0.1.2",
+    "version": "0.1.3",
     "sdkMinimum": "1.12",
-    "requiredCapabilities": ["provider-signin"],
+    "requiredCapabilities": ["provider-signin", "provider-saved-signin"],
     "nativeABI": 1
+  },
+  "savedSignInPort": {
+    "communityCommit": "83419c3b6490ce688ea4404861086888f742e41b",
+    "communityVersion": "0.2.10",
+    "communityPath": "packages/minimax/index.mjs",
+    "communityIndexSHA256": "f03c35942e4b0f6b6549e06e0f03a28f05f9cd8f60dbfd5a21e98ca674173a09",
+    "hostSourceReviewed": "683500975e68e14c8acb27d41eae181365fe28ba",
+    "publicSDKTree": "d8267af27606aeeeca99b8599956d3ab6cd0c0bd",
+    "hostContractPaths": ["internal/extension/provider_saved_signin.go", "internal/provider/extension_auth_import.go", "internal/plugin/host.js"],
+    "verification": "Unexpired selected regional access token, read-only user identity check, private continuation, whole-subscription owner transfer. No import-time token rotation."
   },
   "providerSignInReview": {
     "checkedAt": "2026-11-21",

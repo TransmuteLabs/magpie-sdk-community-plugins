@@ -3,13 +3,21 @@
 One complete native package: Provider API Chat/Responses/Messages, Go-plan
 conversion, account sign-in, models, usage, SystemOne decisions, checked agent
 configuration and an account details panel. Module `protocol-commandcode`,
-version `0.1.7`, requires SDK API 1.12, native ABI 1, shared request policy
-and the `provider-signin` capability.
+version `0.1.8`, requires SDK API 1.12, native ABI 1, shared request policy
+and the `provider-signin` and `provider-saved-signin` capabilities.
 
 Open **Providers → Add → Subscriptions → Command Code** and choose an API key,
 browser approval or import from the local Command Code CLI. Use the account's
 reauthorization or sign-out action in Providers to manage a saved account.
 The Usage panel reads details for the selected account.
+
+To keep Community `commandcode-plan` accounts, use
+`magpie plugin sdk auth import protocol-commandcode commandcode-native <saved-account-key>`
+for each saved account, then `magpie plugin sdk auth transfer protocol-commandcode commandcode-native <ticket>...`.
+Use a host that supports this provider mapping. Leave Community installed and
+enabled until transfer succeeds; do not sign out. Transfer keeps the public
+provider ID and account aliases. The SDK checks the same key with
+`/alpha/whoami`; no new key is issued.
 
 The [policy boundaries](docs/REQUEST-POLICY.md) describe proved final refusals,
 the named read-only preflight and flows that remain fenced.

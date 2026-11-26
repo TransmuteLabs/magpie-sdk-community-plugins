@@ -1,5 +1,13 @@
 # Source provenance
 
+MiniMax `0.1.3` imports the private OAuth record that Community `0.2.10`
+passes to Magpie: `access`, `refresh`, millisecond `expires`, `uid`, and an
+optional vendor-verified `realUserID`. A legacy `uid` can be an `account_id`
+or `sub` from the same access token; that fallback still requires the
+selected region's authenticated account read. The native module does not
+read `mcode` files or store a second refresh owner. `savedSignInPort` pins
+the donor implementation and the public SDK host contract examined.
+
 MiniMax `0.1.2` uses the current Community refresh reference `0.2.10`
 (`83419c3b6490ce688ea4404861086888f742e41b`) and the local official
 `minimax-code` source `3c21163c85a9684030cb147bfef48c6284fa3c46` (CLI

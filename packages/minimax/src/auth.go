@@ -28,7 +28,8 @@ type deviceFlow struct {
 	Failures                               int
 }
 type continuation struct {
-	ID string `json:"id"`
+	ID     string `json:"id"`
+	Method string `json:"method,omitempty"`
 }
 
 func number(value any) (float64, bool) {
@@ -96,7 +97,13 @@ func (owner *module) authStart(ctx context.Context, call sdk.Call, stream *sdk.S
 		return nil, err
 	}
 	var request sdk.AuthStartRequest
-	if decode(call.Params, &request) != nil || request.Method != "" && request.Method != "device" || request.RedirectURI != "" || nonempty(request.Input) {
+	if decode(call.Params, &request) != nil || request.RedirectURI != "" {
+		return nil, invalid("MiniMax authorization does not accept a redirect")
+	}
+	if request.Method == sdk.SavedSignInMethod {
+		return owner.savedSignInStart(ctx, call, stream, site, request.Input)
+	}
+	if request.Method != "" && request.Method != "device" || nonempty(request.Input) {
 		return nil, invalid("Use MiniMax device authorization without custom input")
 	}
 	var buffer [32]byte
@@ -202,7 +209,13 @@ func (owner *module) authFinish(ctx context.Context, call sdk.Call, stream *sdk.
 	var request sdk.AuthFinishRequest
 	var key continuation
 	if decode(call.Params, &request) != nil || request.Code != "" || nonempty(request.Input) || decode(request.Continuation, &key) != nil || len(key.ID) != 32 || strings.Trim(key.ID, "0123456789abcdef") != "" {
-		return nil, invalid("A MiniMax device continuation is required")
+		return nil, invalid("A MiniMax authorization continuation is required")
+	}
+	if key.Method == sdk.SavedSignInMethod {
+		return owner.savedSignInFinish(ctx, call, stream, site, key.ID)
+	}
+	if key.Method != "" {
+		return nil, invalid("Unknown MiniMax authorization continuation")
 	}
 	flow, version, err := readFlow(ctx, stream, key.ID)
 	if err != nil {
@@ -343,40 +356,46 @@ func (owner *module) token(site Site, value map[string]any, previous Credentials
 		}
 		result.Refresh = refresh
 	}
-	parts := strings.Split(access, ".")
-	if len(parts) == 3 {
-		body, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err == nil && len(body) < 32768 {
-			var claims map[string]any
-			if json.Unmarshal(body, &claims) == nil {
-				if scopes == nil {
-					scopes = claims["scope"]
-					if scopes == nil {
-						scopes = claims["scp"]
-					}
-				}
-				kind := previous.SubjectKind
-				if kind == "" {
-					kind = "account_id"
-					if text(claims[kind]) == "" {
-						kind = "sub"
-					}
-				}
-				subject := text(claims[kind])
-				if previous.Subject != "" && subject != "" && subject != previous.Subject {
-					return Credentials{}, denied("Refreshed MiniMax token changed account identity")
-				}
-				if subject != "" {
-					result.Subject = subject
-					result.SubjectKind = kind
-				}
+	if claims := tokenClaims(access); claims != nil {
+		if scopes == nil {
+			scopes = claims["scope"]
+			if scopes == nil {
+				scopes = claims["scp"]
 			}
+		}
+		kind := previous.SubjectKind
+		if kind == "" {
+			kind = "account_id"
+			if text(claims[kind]) == "" {
+				kind = "sub"
+			}
+		}
+		subject := text(claims[kind])
+		if previous.Subject != "" && subject != "" && subject != previous.Subject {
+			return Credentials{}, denied("Refreshed MiniMax token changed account identity")
+		}
+		if subject != "" {
+			result.Subject = subject
+			result.SubjectKind = kind
 		}
 	}
 	if scopes != nil && !hasAgentScope(scopes) {
 		return Credentials{}, invalid("MiniMax token does not grant the agent scope")
 	}
 	return result, nil
+}
+
+func tokenClaims(access string) map[string]any {
+	parts := strings.Split(access, ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	body, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims map[string]any
+	if err != nil || len(body) >= 32768 || json.Unmarshal(body, &claims) != nil {
+		return nil
+	}
+	return claims
 }
 
 func hasAgentScope(scopes any) bool {

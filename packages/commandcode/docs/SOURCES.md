@@ -1,5 +1,9 @@
 # CommandCode source provenance
 
+Command Code `0.1.8` imports the Community `0.1.24` API-key record
+(`key` and optional `metadata.userId`). Verification uses the existing
+read-only `/alpha/whoami` path. See `savedSignInReview` for the donor pin.
+
 Command Code `0.1.7` sends CLI `1.93.4` on native `/alpha/generate` and
 System One requests. The published `command-code` archive matches its npm
 integrity. Compared with `1.93.3`, `dist/index.mjs` is byte-identical and

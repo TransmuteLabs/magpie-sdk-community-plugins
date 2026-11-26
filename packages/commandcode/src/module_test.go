@@ -19,11 +19,12 @@ import (
 )
 
 type moduleFixture struct {
-	t       *testing.T
-	input   *io.PipeWriter
-	reader  *bufio.Scanner
-	next    int
-	recover func(sdk.RequestRecoveryRequest) sdk.RequestRecoveryResult
+	t         *testing.T
+	input     *io.PipeWriter
+	reader    *bufio.Scanner
+	next      int
+	recover   func(sdk.RequestRecoveryRequest) sdk.RequestRecoveryResult
+	hostState func(sdk.Frame) any
 }
 
 func fixture(t *testing.T, config Config) *moduleFixture {
@@ -97,6 +98,8 @@ func (fixture *moduleFixture) callScoped(method string, scope sdk.Scope, input a
 					fixture.t.Fatal(err)
 				}
 				result = fixture.recover(request)
+			} else if fixture.hostState != nil && (frame.Method == sdk.MethodStateGet || frame.Method == sdk.MethodStateCAS) {
+				result = fixture.hostState(frame)
 			} else if frame.Method != sdk.MethodNetworkProxy {
 				fixture.t.Fatalf("unexpected host callback %s", frame.Method)
 			}

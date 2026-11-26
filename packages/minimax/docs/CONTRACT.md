@@ -49,6 +49,18 @@ A temporary profile error preserves the account's known name. A rotating
 refresh can recover a missing name using the newly obtained token for the
 same region. A conflicting profile stops publication after that exchange.
 
+Each regional binding also declares CLI-only `saved-signin`. The host selects
+an existing Community record by its full account key and gives the module
+private temporary state for import. The module requires an unexpired access
+token and a refresh token, then verifies the saved identity with a signed
+read of `/v1/api/user/info` on the selected region. It consumes the private
+continuation before that read, leaves no tokens in it, and sends no OAuth
+request. The resulting SDK ID is the same regional hash used by a verified
+device sign-in. The host issues a preparation ticket, not an active account;
+transfer all tickets for that region together so only the new owner can
+rotate the token. Rollback cannot restore a spent token. Expired or unverifiable
+records require reauthorization rather than a refresh during import.
+
 `tests/provider_signin_host.py --host HOST --distribution DIST --output NEW_DIR`
 exercises the built native module through ordinary Plugins Add and the
 Providers broker. The local TLS fixture checks both regions, selected

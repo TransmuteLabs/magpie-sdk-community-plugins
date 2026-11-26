@@ -165,10 +165,17 @@
   },
   "plugin": {
     "id": "protocol-commandcode",
-    "version": "0.1.7",
+    "version": "0.1.8",
     "sdkMinimum": "1.12",
-    "requiredCapabilities": ["provider-signin"],
+    "requiredCapabilities": ["provider-signin", "provider-saved-signin"],
     "nativeABI": 1
+  },
+  "savedSignInReview": {
+    "communityCommit": "bbd3a2e76d7f2e765f0181786a60169b7acf860a",
+    "packageTree": "305e867f7f675041d4905c951fb2495a9d00fcb3",
+    "communityVersion": "0.1.24",
+    "communityPaths": ["packages/commandcode/index.mjs"],
+    "record": "api key with optional metadata.userId, verified with GET /alpha/whoami"
   },
   "providerSignInReview": {
     "checkedAt": "2026-11-21",

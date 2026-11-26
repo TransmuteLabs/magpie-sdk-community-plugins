@@ -21,7 +21,15 @@ Install that directory through Magpie's SDK plugin installer. In
 also offers reauthorization and sign-out for stored accounts. Credentials
 and refresh transactions remain host-owned. See the [account contract](docs/CONTRACT.md).
 
-Version `0.1.2` requires SDK API 1.12 with `provider-signin` and native ABI 1.
+Version `0.1.3` requires SDK API 1.12 with `provider-signin`,
+`provider-saved-signin` and native ABI 1. To migrate saved Community accounts,
+prepare each one with `magpie plugin sdk auth import minimax <provider> <saved-account-key>`.
+Then use `magpie plugin sdk auth transfer minimax <provider> <ticket>...` with
+all tickets for that region. Use `minimax-code` for China and
+`minimax-code-global` for Global. The transfer preserves provider and account
+aliases; no export file or new login is required for verifiable, unexpired
+credentials. Do not copy a refresh token into a second active account.
+
 OAuth replies with an explicitly unsupported token type or agent scope are
 refused; older replies without those fields remain supported.
 Complete supported chat refusals project original

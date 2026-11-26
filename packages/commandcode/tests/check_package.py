@@ -45,7 +45,7 @@ def main():
                 "Missing native controller for declared platform")
         require(set(manifest["contract"]["capabilities"]) == {
             "outbound-executor", "model-discovery", "usage-reporter", "account-auth", "module-rpc",
-            "agent-wiring", "request-policy", "provider-signin"
+            "agent-wiring", "request-policy", "provider-signin", "provider-saved-signin"
         }, "Default package omits an implemented capability")
         require(set(lock["plugin"]["requiredCapabilities"]) <= set(manifest["contract"]["capabilities"]),
                 "Packaged capability requirements differ from provenance")
@@ -66,6 +66,7 @@ def main():
         require({method["id"]: (method["mode"], method.get("fields", [])) for method in launch["methods"]} == {
             "api-key": ("poll", [{"key": "apiKey", "label": "API key", "type": "secret"}]),
             "browser": ("poll", []), "cli-import": ("poll", []),
+            "saved-signin": ("poll", [{"key": "record", "label": "Saved sign-in", "type": "secret"}]),
         }, "Packaged sign-in methods or input fields differ")
         window = metadata["magpie"]
         require(manifest.get("window", {}).get("metadata") == "package.json" and "page" not in window

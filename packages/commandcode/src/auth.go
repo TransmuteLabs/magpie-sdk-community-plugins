@@ -111,6 +111,8 @@ func authStart(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, err
 	}
 	var key string
 	switch input.Method {
+	case sdk.SavedSignInMethod:
+		return savedSignInStart(ctx, call, stream, input)
 	case "api-key":
 		var fields struct {
 			Key string `json:"apiKey"`
@@ -245,10 +247,14 @@ func authFinish(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, er
 		return nil, invalid("invalid CommandCode sign-in completion")
 	}
 	var continuation struct {
-		Flow string `json:"flow"`
+		Flow  string `json:"flow"`
+		Saved string `json:"saved"`
 	}
-	if decode(input.Continuation, &continuation) != nil || continuation.Flow == "" {
+	if decode(input.Continuation, &continuation) != nil || (continuation.Flow == "") == (continuation.Saved == "") {
 		return nil, invalid("CommandCode sign-in continuation is required")
+	}
+	if continuation.Saved != "" {
+		return controller.savedSignInFinish(ctx, call, stream, continuation.Saved)
 	}
 	controller.mu.Lock()
 	flow := controller.flows[continuation.Flow]

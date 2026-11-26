@@ -22,8 +22,8 @@ func TestProviderSignInMethods(t *testing.T) {
 	if !found || !manifest.Contract.Has(sdk.ProviderSignIn) || grant.From != sdk.ProviderSignInPart || grant.Provider != ProviderID || !grant.Reauthorize {
 		t.Fatal("Command Code is missing its ordinary Providers sign-in and reauthorization")
 	}
-	if len(manifest.AuthBindings) != 1 || len(grant.Methods) != 3 {
-		t.Fatal("Command Code must expose all three methods through one ordinary entry")
+	if len(manifest.AuthBindings) != 1 || len(grant.Methods) != 4 || !manifest.Contract.Has(sdk.ProviderSavedSignIn) {
+		t.Fatal("Command Code must share one grant for ordinary sign-in and saved import")
 	}
 	for _, id := range []string{"api-key", "browser", "cli-import"} {
 		index := slices.IndexFunc(grant.Methods, func(method sdk.WindowAuthMethod) bool { return method.ID == id })
@@ -41,6 +41,11 @@ func TestProviderSignInMethods(t *testing.T) {
 		} else if len(method.Fields) != 0 {
 			t.Fatalf("unexpected inputs for method %q", id)
 		}
+	}
+	saved := grant.Methods[3]
+	if saved.ID != sdk.SavedSignInMethod || saved.Mode != "poll" || len(saved.Fields) != 1 ||
+		saved.Fields[0].Key != "record" || saved.Fields[0].Type != "secret" || saved.Fields[0].Optional {
+		t.Fatal("saved sign-in must use one required secret record")
 	}
 }
 
