@@ -755,6 +755,13 @@ func (owner *module) usage(ctx context.Context, call sdk.Call, stream *sdk.Strea
 		return sdk.UsageResult{Revision: req.Revision, Error: err.Error()}, nil
 	}
 	nowMs := owner.nowMs()
+	var confirmedFlash *sdk.UsageWindow
+	if site.AI && call.Scope.Account != "" && call.Scope.Generation != 0 {
+		if _, reset, err := flashPoolReset(ctx, stream); err == nil && reset > nowMs && reset-nowMs <= freeWindowSpanMs {
+			window := freeWindowCard(freeWindowAI, 0, reset, true)
+			confirmedFlash = &window
+		}
+	}
 
 	if len(parsed.Windows) == 0 {
 		entData, entErr := owner.meter(ctx, stream, site, active, "/billing/meter/get-enterprise-user-usage", map[string]any{})
@@ -762,6 +769,9 @@ func (owner *module) usage(ctx context.Context, call sdk.Call, stream *sdk.Strea
 			if entWin, parseErr := enterpriseUsageOf(entData); parseErr == nil && entWin != nil {
 				windows := []sdk.UsageWindow{*entWin}
 				owner.spareFree(ctx, stream, site, active, windows)
+				if confirmedFlash != nil {
+					windows = append(windows, *confirmedFlash)
+				}
 				return sdk.UsageResult{Revision: req.Revision, Windows: windows}, nil
 			}
 		}
@@ -803,6 +813,10 @@ func (owner *module) usage(ctx context.Context, call sdk.Call, stream *sdk.Strea
 	}
 
 	owner.spareFree(ctx, stream, site, active, parsed.Windows)
-	parsed.Windows = owner.appendFreeWindows(site, active, nowMs, parsed.Windows)
+	if confirmedFlash != nil {
+		parsed.Windows = append(parsed.Windows, *confirmedFlash)
+	} else {
+		parsed.Windows = owner.appendFreeWindows(site, active, nowMs, parsed.Windows)
+	}
 	return sdk.UsageResult{Revision: req.Revision, Windows: parsed.Windows}, nil
 }

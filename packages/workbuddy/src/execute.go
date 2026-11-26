@@ -731,9 +731,16 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	}
 
 	if resp.StatusCode >= 400 {
+		var bodyErr error
 		if bufferedErr == nil {
-			bufferedErr, _ = io.ReadAll(io.LimitReader(resp.Body, sdk.MaxNativeBodyBytes))
+			bufferedErr, bodyErr = io.ReadAll(io.LimitReader(resp.Body, sdk.MaxNativeBodyBytes))
 			_ = resp.Body.Close()
+		}
+		if bodyErr == nil && site.AI && completion && method == http.MethodPost && active.isOAuth() {
+			if refused, reset := flashPoolRefusal(resp.StatusCode, modelID, resp.Header.Get("Content-Encoding"), bufferedErr, owner.nowMs()); reset != 0 {
+				rememberFlashPoolReset(ctx, stream, reset)
+				return refused, nil
+			}
 		}
 		explainedBody, explainedHdr := explainErrorBody(resp.StatusCode, resp.Header, bufferedErr)
 		return emitSyntheticReply(ctx, stream, call.Scope.Operation, syntheticReply{

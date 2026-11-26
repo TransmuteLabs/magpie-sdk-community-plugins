@@ -139,7 +139,7 @@ func windowOffset(text string) (int, bool) {
 	mins := 0
 	if len(match) >= 4 && match[3] != "" {
 		parsedMins, err := strconv.Atoi(match[3])
-		if err != nil {
+		if err != nil || parsedMins > 59 {
 			return 0, false
 		}
 		mins = parsedMins
@@ -173,6 +173,10 @@ func windowReset(text string) (int64, bool) {
 	minute, _ := strconv.Atoi(match[5])
 	second, _ := strconv.Atoi(match[6])
 	utc := time.Date(year, time.Month(month), day, hour, minute, second, 0, time.UTC)
+	if utc.Year() != year || int(utc.Month()) != month || utc.Day() != day ||
+		utc.Hour() != hour || utc.Minute() != minute || utc.Second() != second {
+		return 0, false
+	}
 	return utc.UnixMilli() - int64(offMin)*60*1000, true
 }
 

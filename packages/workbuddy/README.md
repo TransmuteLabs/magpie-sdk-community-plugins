@@ -9,6 +9,7 @@ Standalone native Magpie SDK plugin providing Tencent **WorkBuddy** (`workbuddy`
   - `workbuddy-ai` (International): Chat Completions (`/v2/chat/completions`), growth/activity telemetry (`/v2/report`), and switches `ai_free_only` / `ai_hide_dsh`.
 - **Authentication**: Browser OAuth polling (including enterprise/education account resolution and WeCom-compatible app version), WorkBuddy desktop `.info` session reading, API keys, saved sign-in import, and singleflight rotating token refresh.
 - **Usage & Quotas**: Credit summary split (`Credits`, `Extra credits`, `Total credits`), prepaid balance windows, enterprise usage fallback, free-model credit exclusion (`notModels`), and C33-compliant 24h free-token window tracking across `usage.jsonl` and `routing/` traces for `deepseek-v4.1-flash` and `deepseek-v4.1-flash-sg`.
+- A WorkBuddy AI OAuth chat quota refusal with a confirmed reset is reported before acceptance. Both Flash aliases share the refusal for the selected account generation; Usage shows its reset without inventing a token count.
 
 ## Build & Test
 
