@@ -1,5 +1,16 @@
 # CommandCode source provenance
 
+Command Code `0.1.7` sends CLI `1.93.4` on native `/alpha/generate` and
+System One requests. The published `command-code` archive matches its npm
+integrity. Compared with `1.93.3`, `dist/index.mjs` is byte-identical and
+the literal `/alpha/` route set is unchanged. The CLI changelog covers
+interactive effort settings, prompt queue, permission UI and task links;
+those changes do not belong in the provider. The Community `0.1.24` npm
+release at `c8125b92b5697067e0dfef714d3459d1206cf3d8` and upstream
+`8392b70b6fedaa94167f2fa79bbafe9c4c8ac1fc` share the provider implementation
+and numeric credit accounting. The upstream tree differs in the OpenCode
+wrapper. See `referenceReview20261126` for exact archive and tree identities.
+
 Command Code `0.1.6` aligns `cliVersion` (`x-command-code-version`) to
 `1.93.3` for both native `/alpha/generate` and System One after comparing
 npm `command-code` `1.93.3` against `1.91.0` (`referenceReview20261124`).

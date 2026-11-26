@@ -1,5 +1,33 @@
 {
   "schema": 1,
+  "referenceReview20261126": {
+    "checkedAt": "2026-11-26",
+    "communityVersion": "0.2.10",
+    "communityCommit": "83419c3b6490ce688ea4404861086888f742e41b",
+    "communityReviewedCommit": "8392b70b6fedaa94167f2fa79bbafe9c4c8ac1fc",
+    "communityPackageTree": "2d1df1716aedad904377ac1324893f769a28cd05",
+    "communityArchiveSHA256": "10d68da9e0735481b57e6064ce5525605970876af71c7f951532cc1b2d8a7257",
+    "communityIndexSHA256": "f03c35942e4b0f6b6549e06e0f03a28f05f9cd8f60dbfd5a21e98ca674173a09",
+    "officialSource": {
+      "repository": "https://github.com/MiniMax-AI/minimax-code",
+      "commit": "3c21163c85a9684030cb147bfef48c6284fa3c46",
+      "cliVersion": "0.7.2",
+      "oauthCoreTree": "44f72794f1ffa6f5f26aa62ea6c6ea3002e4f396",
+      "files": {
+        "packages/oauth-core/src/contracts.ts": "4b8e6b611e8b528d6414594ee77abd33cc780f4185269e4b53275cec5381b3ec",
+        "packages/oauth-core/src/oauth-client.ts": "3c51b7d79e8d441c674a179dfe9e934afb23c7c69d03a0971ef7f15e4a3160ba",
+        "packages/oauth-core/src/auth-core.ts": "8bb1d4ffe4e50364e5340c5b7a82821e5e2694e533228d3fa437fa37c59635de"
+      }
+    },
+    "officialArtifact": {
+      "package": "@minimax-ai/code",
+      "version": "0.7.10",
+      "archiveSHA256": "40e783dd6ede61f03f1f7dd8c26cc8547b372ae7d8fa2592d685b10e7e72f7fe",
+      "integrity": "sha512-WCo1hFYHbC8yubM7t08QL0X0fkZG4ki2zlPx7iVyLddHVqjlhcJjlx0L7d7TDIC3gDWVTcYdLiMm4HacO6D8Iw==",
+      "artifactExecuted": false
+    },
+    "applied": "Validate advertised OAuth token type and scope as in the public CLI, retaining compatibility with replies without that metadata. Local retry of publication of a valid rotated grant belongs to the Magpie SDK host; the worker does not keep a token cache or resend the exchange."
+  },
   "latestCommittedDonorReview": {
     "checkedAt": "2026-11-17",
     "communityCommit": "324acd6007f2d513c5072fe2e9fe1db3524ae03d",
@@ -13,7 +41,7 @@
   },
   "plugin": {
     "id": "minimax",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "sdkMinimum": "1.12",
     "requiredCapabilities": ["provider-signin"],
     "nativeABI": 1

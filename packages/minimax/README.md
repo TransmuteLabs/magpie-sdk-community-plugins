@@ -21,7 +21,9 @@ Install that directory through Magpie's SDK plugin installer. In
 also offers reauthorization and sign-out for stored accounts. Credentials
 and refresh transactions remain host-owned. See the [account contract](docs/CONTRACT.md).
 
-Version `0.1.1` requires SDK API 1.12 with `provider-signin` and native ABI 1.
+Version `0.1.2` requires SDK API 1.12 with `provider-signin` and native ABI 1.
+OAuth replies with an explicitly unsupported token type or agent scope are
+refused; older replies without those fields remain supported.
 Complete supported chat refusals project original
 facts through shared request policy before acceptance/output. The host owns
 bounded waiting and eligible-account fallback; see the

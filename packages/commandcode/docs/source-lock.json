@@ -1,5 +1,25 @@
 {
   "schema": 1,
+  "referenceReview20261126": {
+    "checkedAt": "2026-11-26",
+    "communityVersion": "0.1.24",
+    "communityReleaseCommit": "c8125b92b5697067e0dfef714d3459d1206cf3d8",
+    "communityReleasePackageTree": "8c1fab1db4fbbbb4c4281f3c66a1c930adff1448",
+    "communityReviewedCommit": "8392b70b6fedaa94167f2fa79bbafe9c4c8ac1fc",
+    "communityPackageTree": "305e867f7f675041d4905c951fb2495a9d00fcb3",
+    "officialPackage": "command-code",
+    "officialVersion": "1.93.4",
+    "comparedVersion": "1.93.3",
+    "archiveSHA1": "3eff48b77e948b82101e91ae606002e5a560f1c9",
+    "archiveSHA256": "13eb633029ba1c5359c69ec05debb5e1a604ba0c065ad404f384735480c56ad6",
+    "integrity": "sha512-3ZhHd/+ZQfZKg77BbJCpKHxkzhrhlL8krL+hq+ZgLiDAllXROu8tPYemXzVdEVyMxuM61AuHGEunr20AnEOEng==",
+    "files": {
+      "dist/cli.mjs": "bd03a707b7e1c694288921236e3a21b7ecdf5a7ff5878a25dcd075fd3983648e",
+      "dist/index.mjs": "157feefa0140e78f060ef2c1f9c50d10de702196ea229dc73db6bbcc39a0bcbb"
+    },
+    "applied": "Native generation and System One identify as CLI 1.93.4. The CLI entry point and literal alpha route set are unchanged; interactive prompt queue and UI changes do not belong in this provider.",
+    "artifactExecuted": false
+  },
   "referenceReview20261124": {
     "checkedAt": "2026-11-24",
     "communityCommit": "e967ba4d946071c6c27a51cd5168b12ce832da5c",
@@ -145,7 +165,7 @@
   },
   "plugin": {
     "id": "protocol-commandcode",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "sdkMinimum": "1.12",
     "requiredCapabilities": ["provider-signin"],
     "nativeABI": 1

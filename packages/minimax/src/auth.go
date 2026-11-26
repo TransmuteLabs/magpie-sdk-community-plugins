@@ -18,6 +18,9 @@ import (
 )
 
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
+const oauthClient = "mcode-public"
+const oauthScope = "agent.default"
+const oauthAudience = "agent-backend"
 
 type deviceFlow struct {
 	State, Site, Verifier, Code, CodeField string
@@ -102,7 +105,7 @@ func (owner *module) authStart(ctx context.Context, call sdk.Call, stream *sdk.S
 	}
 	verifier := base64.RawURLEncoding.EncodeToString(buffer[:])
 	sum := sha256.Sum256([]byte(verifier))
-	value, _, err := owner.oauth(ctx, stream, site, "/oauth2/device/code", url.Values{"client_id": {"mcode-public"}, "scope": {"agent.default"}, "audience": {"agent-backend"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}})
+	value, _, err := owner.oauth(ctx, stream, site, "/oauth2/device/code", url.Values{"client_id": {oauthClient}, "scope": {oauthScope}, "audience": {oauthAudience}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}})
 	if err != nil {
 		return nil, safeError(err)
 	}
@@ -230,7 +233,7 @@ func (owner *module) authFinish(ctx context.Context, call sdk.Call, stream *sdk.
 	}
 	pollCtx, cancel := context.WithTimeout(ctx, time.Duration(flow.Deadline-now)*time.Millisecond)
 	defer cancel()
-	value, _, pollErr := owner.oauth(pollCtx, stream, site, "/oauth2/token", url.Values{"grant_type": {deviceGrant}, flow.CodeField: {flow.Code}, "client_id": {"mcode-public"}, "code_verifier": {flow.Verifier}})
+	value, _, pollErr := owner.oauth(pollCtx, stream, site, "/oauth2/token", url.Values{"grant_type": {deviceGrant}, flow.CodeField: {flow.Code}, "client_id": {oauthClient}, "code_verifier": {flow.Verifier}})
 	state := ""
 	if value != nil {
 		state = text(value["status"])
@@ -326,6 +329,10 @@ func (owner *module) token(site Site, value map[string]any, previous Credentials
 	if access == "" || len(access) > 32768 || ttl == 0 || ttl > 366*86400 {
 		return Credentials{}, invalid("MiniMax returned invalid token credentials")
 	}
+	if kind, present := value["token_type"]; present && !strings.EqualFold(text(kind), "Bearer") {
+		return Credentials{}, invalid("MiniMax returned an unsupported token type")
+	}
+	scopes := value["scope"]
 	result := previous
 	result.Site = site.ID
 	result.Access = access
@@ -342,6 +349,12 @@ func (owner *module) token(site Site, value map[string]any, previous Credentials
 		if err == nil && len(body) < 32768 {
 			var claims map[string]any
 			if json.Unmarshal(body, &claims) == nil {
+				if scopes == nil {
+					scopes = claims["scope"]
+					if scopes == nil {
+						scopes = claims["scp"]
+					}
+				}
 				kind := previous.SubjectKind
 				if kind == "" {
 					kind = "account_id"
@@ -360,7 +373,29 @@ func (owner *module) token(site Site, value map[string]any, previous Credentials
 			}
 		}
 	}
+	if scopes != nil && !hasAgentScope(scopes) {
+		return Credentials{}, invalid("MiniMax token does not grant the agent scope")
+	}
 	return result, nil
+}
+
+func hasAgentScope(scopes any) bool {
+	switch value := scopes.(type) {
+	case string:
+		return contains(strings.Fields(value), oauthScope)
+	case []any:
+		found := false
+		for _, entry := range value {
+			scope, ok := entry.(string)
+			if !ok {
+				return false
+			}
+			found = found || strings.TrimSpace(scope) == oauthScope
+		}
+		return found
+	default:
+		return false
+	}
 }
 func authResult(client Credentials) sdk.AuthResult {
 	name := strings.TrimSpace(client.Email)
@@ -385,7 +420,7 @@ func (owner *module) authRefresh(ctx context.Context, call sdk.Call, stream *sdk
 	if client.credentials.Refresh == "" {
 		return nil, &sdk.Error{Code: "auth_revoked", Message: "MiniMax account requires device authorization", Outcome: "not-started"}
 	}
-	value, _, err := owner.oauth(ctx, stream, client.site, "/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {client.credentials.Refresh}, "client_id": {"mcode-public"}, "scope": {"agent.default"}, "audience": {"agent-backend"}})
+	value, _, err := owner.oauth(ctx, stream, client.site, "/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {client.credentials.Refresh}, "client_id": {oauthClient}, "scope": {oauthScope}, "audience": {oauthAudience}})
 	if err != nil {
 		var api *APIError
 		if errors.As(err, &api) && api.Status == 400 && api.Code == "invalid_grant" {

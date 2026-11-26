@@ -325,6 +325,52 @@ func TestCoreRefreshRotatesOnceAndPreservesSelectedIdentity(test *testing.T) {
 	}
 }
 
+func TestCoreRefreshChecksAdvertisedOAuthGrant(test *testing.T) {
+	for _, item := range []struct {
+		name     string
+		claims   string
+		metadata string
+		accepted bool
+	}{
+		{name: "legacy without metadata", accepted: true},
+		{name: "bearer with scope", metadata: `,"token_type":"bearer","scope":"other agent.default"`, accepted: true},
+		{name: "scope array", metadata: `,"scope":["agent.default","other"]`, accepted: true},
+		{name: "JWT scope claim", claims: `{"scp":["agent.default"]}`, accepted: true},
+		{name: "different token type", metadata: `,"token_type":"DPoP"`},
+		{name: "different scope", metadata: `,"scope":"agent.default.extra"`},
+		{name: "malformed scope", metadata: `,"scope":["agent.default",4]`},
+		{name: "different JWT scope", claims: `{"scope":"read-only"}`},
+	} {
+		test.Run(item.name, func(test *testing.T) {
+			var now atomic.Int64
+			now.Store(1790000000000)
+			var exchanges atomic.Int32
+			scope, credentials := coreAccount(Global)
+			credentials.Name = "Saved account"
+			fixture := newCoreHarness(test, NewModule(coreOptions(&now, coreDoer(func(request *http.Request) (*http.Response, error) {
+				exchanges.Add(1)
+				if err := request.ParseForm(); err != nil || request.URL.Path != "/oauth2/token" ||
+					request.Form.Get("client_id") != "mcode-public" || request.Form.Get("scope") != "agent.default" ||
+					request.Form.Get("audience") != "agent-backend" || request.Form.Get("refresh_token") != credentials.Refresh {
+					test.Error("wrong refresh request")
+				}
+				access := "next-access"
+				if item.claims != "" {
+					access = "e30." + base64.RawURLEncoding.EncodeToString([]byte(item.claims)) + ".fixture"
+				}
+				return coreResponse(200, fmt.Sprintf(`{"access_token":%q,"refresh_token":"next-refresh","expires_in":3600%s}`, access, item.metadata), "application/json"), nil
+			}))))
+			frame, _ := fixture.invoke(sdk.MethodAuthRefresh, scope, sdk.AuthRefreshRequest{}, &credentials)
+			if exchanges.Load() != 1 || (frame.Error == nil) != item.accepted {
+				test.Fatalf("grant accepted=%t, exchanges=%d; want accepted=%t", frame.Error == nil, exchanges.Load(), item.accepted)
+			}
+			if !item.accepted && (frame.Error.Outcome != "uncertain" || len(frame.Result) != 0) {
+				test.Fatal("rejected grant returned credentials or allowed another exchange")
+			}
+		})
+	}
+}
+
 func TestCoreChatPreservesWireAndSparseUsage(test *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		test.Run(fmt.Sprint(streaming), func(test *testing.T) {

@@ -1,5 +1,21 @@
 # Source provenance
 
+MiniMax `0.1.2` uses the current Community refresh reference `0.2.10`
+(`83419c3b6490ce688ea4404861086888f742e41b`) and the local official
+`minimax-code` source `3c21163c85a9684030cb147bfef48c6284fa3c46` (CLI
+`0.7.2`). It rejects a token response that advertises a non-Bearer token
+or lacks `agent.default` in its advertised scope. Older replies without
+token metadata still work. The official npm `@minimax-ai/code` `0.7.10`
+artifact is pinned separately; its published version is not a Git revision.
+
+Community `0.2.10` avoids spending a refresh token again if saving its
+replacement failed. The SDK host owns that guarantee: it fences the
+exchange and, on a host with the publication retry, retries writing the
+same validated replacement without repeating the exchange. Persistent
+failure remains uncertain. No Community token map or second credential
+store is added to the native package. See `referenceReview20261126` for
+exact identities; historical extraction and fixture pins below are retained.
+
 This is a Go port of `packages/minimax` version 0.2.9 from
 `magpie-community/plugins`, pinned at
 `57d1cc6a9f49389d495ea9be8d986c70de7767bf`. The source donor is not a runtime
