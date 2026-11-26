@@ -9,6 +9,11 @@ Standalone native Magpie SDK (`1.12`, native ABI `1`) plugin serving Qoder, Qode
 - `qwenwork` — QwenWork (`gateway.qwenwork.cn`), browser PKCE device sign-in (`deviceOnly`, personal/biz identity refresh, wallets usage).
 - `qwenwork-enterprise` — QwenWork Enterprise flagship (custom host or `QWENWORK_ENT_DOMAIN`, fallback catalog on 503).
 
+When Qoder lists a model as disabled and Usage confirms spent credits,
+the SDK reports a local handoff before sending a chat request. Magpie can
+try another eligible group member or return 429 if none is available.
+This does not make a failure after sending the chat safe to replay.
+
 ## Build & Test
 
 From the workspace root on Linux (`usbox`):

@@ -772,6 +772,7 @@ func TestExecuteQueueKeepaliveFallbackStuckSilentAndCreditsSpent(test *testing.T
 
 	var mode atomic.Int32
 	var chatAttempt atomic.Int32
+	var chatPosts atomic.Int32
 	var queuePolls atomic.Int32
 	mod := NewModule(ModuleOptions{
 		Now: getNow,
@@ -827,6 +828,7 @@ func TestExecuteQueueKeepaliveFallbackStuckSilentAndCreditsSpent(test *testing.T
 					"data": map[string]any{"isQueued": false, "serviceAvailable": true},
 				}, nil), nil
 			case "/algo/api/v2/service/pro/sse/agent_chat_generation":
+				chatPosts.Add(1)
 				switch mode.Load() {
 				case 1:
 					// Streaming queued then admitted
@@ -922,16 +924,24 @@ func TestExecuteQueueKeepaliveFallbackStuckSilentAndCreditsSpent(test *testing.T
 		test.Fatalf("expected silent 504, got status=%d body=%s", execSilent.Status, string(bodySilent))
 	}
 
-	// 5. Disabled model with spent credits (0.2.64) returns 429 usage limit reached
+	postsBefore := chatPosts.Load()
+	eventsBefore := len(harness.events)
 	frameOff, bodyOff := harness.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
 		Protocol: "chat",
 		Model:    "dfmodel",
 		Body:     testRawJSON(map[string]any{"model": "dfmodel", "stream": false, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
 	}, &cred)
 	var execOff sdk.ExecuteResult
-	_ = json.Unmarshal(frameOff.Result, &execOff)
-	if execOff.Status != http.StatusTooManyRequests || !strings.Contains(string(bodyOff), "800 / 800 credits") {
-		test.Fatalf("expected 429 credits spent, got status=%d body=%s", execOff.Status, string(bodyOff))
+	if err := json.Unmarshal(frameOff.Result, &execOff); frameOff.Error != nil || err != nil {
+		test.Fatalf("credits admission returned an invalid result: rpc=%v decode=%v", frameOff.Error, err)
+	}
+	if chatPosts.Load() != postsBefore {
+		test.Fatal("disabled model with spent credits sent an upstream chat")
+	}
+	if execOff.Status != http.StatusTooManyRequests || execOff.Outcome != "not-started" || execOff.Refusal == nil ||
+		execOff.Refusal.Facts.Phase != "admission" || !strings.Contains(execOff.Refusal.Facts.Message, "800 / 800 credits") ||
+		len(harness.events) != eventsBefore || len(bodyOff) != 0 {
+		test.Fatalf("credits admission did not hand off before output: status=%d outcome=%q events=%d", execOff.Status, execOff.Outcome, len(harness.events)-eventsBefore)
 	}
 }
 

@@ -572,6 +572,8 @@ func coreManifest(sites map[string]Site, presetEntRaw string) sdk.Manifest {
 				sdk.ModelDiscovery,
 				sdk.UsageReporter,
 				sdk.ProviderSignIn,
+				sdk.RequestPolicy,
+				sdk.RequestHandoff,
 				sdk.ModuleRPC,
 			},
 		},

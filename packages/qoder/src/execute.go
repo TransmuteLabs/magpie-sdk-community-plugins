@@ -807,12 +807,8 @@ func (owner *module) ask(
 	if !found && state.knowsModel(modelID) {
 		if cached != nil && cached.Off[modelID] {
 			if spent := owner.creditsSpent(ctx, stream, proxyOverride, site, state, stored); spent != "" {
-				return emitFailureResponse(ctx, stream, opID, modelID, &qoderFailure{
-					Status:    http.StatusTooManyRequests,
-					Message:   fmt.Sprintf(`usage limit reached: the account's credits are used up (%s), and Qoder lists "%s" off for it until they refresh`, spent, modelID),
-					SignIn:    "",
-					HasSignIn: true,
-				}, renewed, nil)
+				message := fmt.Sprintf(`usage limit reached: the account's credits are used up (%s), and Qoder lists "%s" off for it until they refresh`, spent, modelID)
+				return sdk.HandoffExecution("qoder-chat", "qoder-credits-spent", message, nil), nil
 			}
 		}
 		relogged = true
