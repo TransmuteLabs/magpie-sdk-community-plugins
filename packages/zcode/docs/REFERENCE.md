@@ -6,7 +6,7 @@ commands and layout are in [../README.md](../README.md). Source-level names
 elsewhere in the reference are relative to `src/` unless stated otherwise.
 
 External native Go module for `TransmuteLabs/magpie-sdk-plugin-protocol-zcode`.
-The ordinary **0.16.1** package includes provider, controller, owned agent
+The ordinary **0.16.2** package includes provider, controller, owned agent
 and UI in one native installation. It uses the shared SDK **1.20**
 contract and native ABI **1**, and imports only public SDK packages.
 The SDK owns registration and C glue. No community plugin or Bun worker
@@ -27,7 +27,7 @@ The earlier native browser-auth consumer packet is archived unchanged in
 and pending review statements describe that historical checkpoint.
 The SDK host can ship independently. This module consumes the parent's
 shared public contracts and requires no community runtime.
-The explicit `--headless` artifact provides the 0.7.4
+The explicit `--headless` artifact provides the 0.7.5
 provider-only composition and runtime floor 1.20. Historical API4/API9
 verification refers to earlier source snapshots.
 
@@ -653,6 +653,13 @@ key**. The API key method checks the selected site's quota endpoint. Use
 the same method with the original site and key to sign in again to an
 existing API key account. A replacement key identifies a new account.
 
+An explicit Personal/Team browser flow whose ready poll did not return the
+selected site's OAuth access token asks the user to start again. It does
+not exchange the session token, inspect paid entitlements, or consume a
+different site's token. Automatic/Start can still use a confirmed Start
+entitlement. A numeric `3004` in an HTTP 400 poll reply ends the flow as
+expired even when the local deadline is still open.
+
 A saved API record retains its site and key-derived identity. Preparation
 checks its format. Verify its quota and routing after the transfer. A
 Start-only OAuth snapshot requires
@@ -699,6 +706,13 @@ After a successful transfer and checks, remove the Community plugin only
 when you accept the SDK owner and no longer need rollback. ZCode's saved
 accounts require `auth transfer` to preserve the existing subscription ID
 and policies.
+
+No Magpie update is required if the host already has SDK 1.20 and the
+saved-sign-in commands; both plugins use the public provider ID `zcode`.
+If even one source account follows Desktop or is otherwise ineligible,
+transfer cannot publish the rest separately. Leave Community enabled. A
+new SDK browser sign-in is not a transfer ticket and does not by itself
+preserve the existing routing owner's account references.
 
 A trusted caller can still pass `auth.finish.input = {"community": <record>}`
 through explicit snapshot import. The caller owns source selection, durable

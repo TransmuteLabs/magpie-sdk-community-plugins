@@ -121,7 +121,13 @@ func (owner *module) completeFlow(ctx context.Context, call sdk.Call, stream *sd
 		}
 	} else {
 		if !safeText(access) {
-			return sdk.AuthResult{}, invalid("Authorization did not return the selected family's business/bootstrap material")
+			site := "Z.ai"
+			if account.Site == "bigmodel" {
+				site = "BigModel"
+			}
+			return sdk.AuthResult{}, &sdk.Error{Code: "reauthorization_required",
+				Message: site + " sign-in: the poll answered ready without an OAuth access token; sign in again",
+				Outcome: "not-started"}
 		}
 		if account.Site == "zai" {
 			account.OAuthToken = access

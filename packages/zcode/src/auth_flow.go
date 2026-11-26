@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -328,7 +329,12 @@ func (owner *module) finishFlow(ctx context.Context, call sdk.Call, stream *sdk.
 		data, dataErr := responseData(response)
 		if response.Status >= 400 && response.Status < 500 && response.Status != 408 && response.Status != 429 {
 			flow.Phase = "failed"
-			writeFlow(ctx, stream, continuation.ID, version, flow)
+			if _, err := writeFlow(ctx, stream, continuation.ID, version, flow); err != nil {
+				return nil, err
+			}
+			if code, valid := finiteNumber(response.Data["code"]); response.Status == http.StatusBadRequest && valid && code == 3004 {
+				return nil, &sdk.Error{Code: "expired", Message: "Authorization expired; start a new explicit flow", Outcome: "not-started"}
+			}
 			return nil, invalid("Authorization poll was rejected; start a new explicit flow")
 		}
 		if pollErr != nil || response.Status == 408 || response.Status == 429 || response.Status >= 500 {
@@ -369,6 +375,10 @@ func (owner *module) finishFlow(ctx context.Context, call sdk.Call, stream *sdk.
 	result, err := owner.completeFlow(ctx, call, stream, flow)
 	if err != nil {
 		flow.Phase = "uncertain"
+		var failure *sdk.Error
+		if errors.As(err, &failure) && failure.Code == "reauthorization_required" && failure.Outcome == "not-started" {
+			flow.Phase, flow.Ready = "failed", nil
+		}
 		writeFlow(ctx, stream, continuation.ID, version, flow)
 		return nil, err
 	}

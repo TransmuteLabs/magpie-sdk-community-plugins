@@ -2,7 +2,7 @@
   "schema": 1,
   "plugin": {
     "id": "zcode",
-    "version": "0.16.1",
+    "version": "0.16.2",
     "sdkMinimum": "1.20",
     "nativeABI": 1
   },
@@ -19,6 +19,38 @@
     ]
   },
   "sources": [
+    {
+      "id": "community-zcode-0170",
+      "role": "ready-poll-without-selected-oauth-access-refusal",
+      "repository": "https://github.com/magpie-community/plugins",
+      "commit": "64de54867ff027fa8224f5ecca2c2336d47d3b6b",
+      "observedMain": "969d6f5ca349e03a20337ccbe752e89c5ffb056a",
+      "observedZcodeTree": "8e1531810651d8f39c03f0cc20c6252db91c934f",
+      "version": "0.1.70",
+      "checkedAt": "2026-11-26",
+      "paths": ["packages/zcode/index.mjs", "packages/zcode/oauth.test.mjs", "packages/zcode/package.json"],
+      "checkedFiles": {
+        "packages/zcode/index.mjs": "af361ed54c29416f39827c183feac009c140940c941c0cc92b9bca2445d683a8",
+        "packages/zcode/oauth.test.mjs": "08a229261733dcab305068f3310ac34d41293d5351dcbfd220d0b182aea14930",
+        "packages/zcode/package.json": "80de9d1d7a3fd7320686aae69a8ea414369fd6af8ef9f1b3961282341d6791cb"
+      },
+      "limits": ["Explicit paid sign-in only; confirmed Start remains eligible for Automatic/Start."]
+    },
+    {
+      "id": "vendor-zcode-cli-oauth-expiry",
+      "role": "server-rejected-oauth-flow-expiry",
+      "repository": "https://github.com/zai-org/ZCode",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+      "version": "desktop 4.0.0 / CLI 0.18.0",
+      "checkedAt": "2026-11-26",
+      "paths": ["apps/zcode-cli/packages/adapters/src/auth/cli-oauth.ts", "apps/zcode-cli/packages/bootstrap/src/auth-login.ts", "packages/shared/src/credential-security/CONTRACT.md"],
+      "checkedFiles": {
+        "apps/zcode-cli/packages/adapters/src/auth/cli-oauth.ts": "0c43ecb17ed6097b9b137a2292eee0fe47b2a45a8b2c5125dd2910d588f1fd99",
+        "apps/zcode-cli/packages/bootstrap/src/auth-login.ts": "1c60b6abdcd3dae6dc08ce4d52ceeb40a66a69a8b9eefaeed6b6d94d6be16d1c",
+        "packages/shared/src/credential-security/CONTRACT.md": "80f69475e1ba3dd323853672d0e5778eb8b293a5580b7d9f57815cd797c3bad8"
+      },
+      "limits": ["HTTP 400 plus numeric code 3004 only. Does not read the protected credential store or change the wire client version."]
+    },
     {
       "id": "vendor-zcode-provider-code-shape",
       "role": "provider-business-code-shape-guard",

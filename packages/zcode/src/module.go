@@ -17,7 +17,7 @@ import (
 )
 
 const ProviderID = "zcode"
-const Version = "0.7.4"
+const Version = "0.7.5"
 
 type ModuleOptions struct {
 	Endpoints   Endpoints

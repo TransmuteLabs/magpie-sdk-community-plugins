@@ -1,7 +1,7 @@
 # ZCode
 
 One native package with the ZCode provider, controller, agent profile, a Settings
-control panel and rooted CLI history. The default artifact is **0.16.1**,
+control panel and rooted CLI history. The default artifact is **0.16.2**,
 public SDK minimum **1.20**, native ABI **1**. SQLite and runtime behavior are
 preserved from the independently reviewed standalone source.
 
@@ -31,7 +31,7 @@ For an optional release archive, the direct builder also accepts
 `--archive /tmp/zcode-archives`; this writes the platform ZIP and checksums
 outside the installable directory.
 
-The provider-only **0.7.4** composition remains explicit: add `--headless`
+The provider-only **0.7.5** composition remains explicit: add `--headless`
 and use a separate output directory. Both current compositions require
 SDK **1.20** for confirmed check-in pauses and `request-handoff` for local
 queue exhaustion. Update Magpie to a host supporting SDK 1.20 before
@@ -42,8 +42,10 @@ The full composition also requires `provider-signin` and `provider-saved-signin`
 Use **Providers → Add → Subscriptions** for browser or GLM Coding Plan API
 key sign-in. The account controls there include selected sign-in and sign-out.
 Eligible saved subscriptions move through Magpie's `auth import` and
-`auth transfer` commands. Desktop-follow subscriptions stay with Community
-while proof of the same desktop identity and key is unavailable.
+`auth transfer` commands on an existing SDK 1.20 host. Desktop-follow
+subscriptions stay with Community until a separately authorized replacement
+is verified. A Desktop-follow record is not a standalone credential and
+cannot produce a transfer ticket.
 [Saved sign-in reference](docs/REFERENCE.md#settings-panel-and-subscription-sign-in)
 
 The host owns ordinary Messages transport retry admission, bounded waits and

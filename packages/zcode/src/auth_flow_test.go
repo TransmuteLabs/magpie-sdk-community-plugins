@@ -20,6 +20,86 @@ func fixtureJWT(expires time.Time) string {
 	return "e30." + base64.RawURLEncoding.EncodeToString(payload) + ".fixture"
 }
 
+func TestBrowserPollStopsWithoutPaidOAuthOrOnExpiredFlow(t *testing.T) {
+	for _, scenario := range []struct {
+		name, site, kind, code, message string
+		status                          int
+		pollCode                        any
+	}{
+		{"zai_paid_without_oauth", "zai", "individual", "reauthorization_required", "Z.ai sign-in: the poll answered ready without an OAuth access token; sign in again", http.StatusOK, 0},
+		{"bigmodel_team_without_oauth", "bigmodel", "team", "reauthorization_required", "BigModel sign-in: the poll answered ready without an OAuth access token; sign in again", http.StatusOK, 0},
+		{"server_expired", "zai", "individual", "expired", "Authorization expired; start a new explicit flow", http.StatusBadRequest, 3004},
+		{"unrelated_rejection", "zai", "individual", "invalid_params", "Authorization poll was rejected; start a new explicit flow", http.StatusBadRequest, 3005},
+		{"untyped_business_code", "zai", "individual", "invalid_params", "Authorization poll was rejected; start a new explicit flow", http.StatusBadRequest, "3004"},
+		{"rate_limited_poll", "zai", "individual", "", "", http.StatusTooManyRequests, 3004},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var polls, other atomic.Int32
+			session := fixtureJWT(fixtureNow.Add(time.Hour))
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writer.Header().Set("Content-Type", "application/json")
+				switch request.URL.Path {
+				case "/api/v1/oauth/cli/init":
+					json.NewEncoder(writer).Encode(map[string]any{"code": 0, "data": map[string]any{
+						"flow_id": "paid", "authorize_url": "https://chat.z.ai/authorize?state=fixture",
+						"poll_interval_sec": 1, "expires_at": fixtureNow.Add(5 * time.Minute).Unix(),
+					}})
+				case "/api/v1/oauth/cli/poll/paid":
+					polls.Add(1)
+					writer.WriteHeader(scenario.status)
+					poll := map[string]any{"code": scenario.pollCode}
+					if scenario.status == http.StatusOK {
+						otherSite := "bigmodel"
+						if scenario.site == otherSite {
+							otherSite = "zai"
+						}
+						poll["data"] = map[string]any{"status": "ready", "token": session, "user": map[string]string{"user_id": "fixture-user"},
+							otherSite: map[string]string{"access_token": "unselected-fixture-token"}}
+					}
+					json.NewEncoder(writer).Encode(poll)
+				default:
+					other.Add(1)
+					writer.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			h := newHarness(t, endpointOptions(server))
+			selected := sdk.Scope{Provider: ProviderID}
+			frame, _ := h.call(sdk.MethodAuthStart, selected, sdk.AuthStartRequest{Method: "browser",
+				Input: raw(authSelection{Site: scenario.site, Kind: scenario.kind})}, nil)
+			var started sdk.AuthStartResult
+			if frame.Error != nil || json.Unmarshal(frame.Result, &started) != nil || len(started.Continuation) == 0 {
+				t.Fatalf("start: %+v", frame.Error)
+			}
+			finish := sdk.AuthFinishRequest{Continuation: started.Continuation}
+			frame, _ = h.call(sdk.MethodAuthFinish, selected, finish, nil)
+			if scenario.code == "" {
+				var pending sdk.AuthResult
+				if frame.Error != nil || json.Unmarshal(frame.Result, &pending) != nil || !pending.Pending {
+					t.Fatalf("a retryable HTTP status was treated as expiry: %+v", frame.Error)
+				}
+			} else {
+				if frame.Error == nil || frame.Error.Code != scenario.code || frame.Error.Outcome != "not-started" ||
+					frame.Error.Message != scenario.message || len(frame.Result) != 0 {
+					t.Fatalf("unexpected authorization result: %+v", frame.Error)
+				}
+				again, _ := h.call(sdk.MethodAuthFinish, selected, finish, nil)
+				if again.Error == nil || !strings.Contains(again.Error.Message, "start a new explicit flow") {
+					t.Fatal("terminal authorization did not require a new flow")
+				}
+				for _, value := range h.state {
+					if strings.Contains(string(value.Value), session) {
+						t.Fatal("the failed poll retained a session without matching OAuth authorization")
+					}
+				}
+			}
+			if polls.Load() != 1 || other.Load() != 0 {
+				t.Fatal("the rejected poll was repeated or reached a follow-up action")
+			}
+		})
+	}
+}
+
 func TestHeadlessStartFlowHonorsIntervalAndRedeliversWithoutExchange(t *testing.T) {
 	var polls atomic.Int32
 	var clock atomic.Int64
