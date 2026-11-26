@@ -74,25 +74,29 @@ func (pipe *nativePipe) Read(target []byte) (int, error) {
 }
 
 type nativeWire struct {
-	stream    *sdk.Stream
-	opened    sdk.ProcessOpenResult
-	workspace nativeWorkspace
-	request   nativeRunRequest
-	events    chan nativeFrameRead
-	faults    chan error
-	cancel    context.CancelFunc
-	readers   sync.WaitGroup
-	writeSeq  uint64
-	subID     string
-	epoch     string
-	seq       uint64
-	initial   bool
-	sent      bool
-	execution string
-	reverse   map[string]string
-	seen      map[string]bool
-	closed    bool
-	closeErr  error
+	stream            *sdk.Stream
+	opened            sdk.ProcessOpenResult
+	workspace         nativeWorkspace
+	request           nativeRunRequest
+	events            chan nativeFrameRead
+	faults            chan error
+	cancel            context.CancelFunc
+	readers           sync.WaitGroup
+	writeSeq          uint64
+	subID             string
+	epoch             string
+	seq               uint64
+	initial           bool
+	projectionFormat  int
+	projectedOrdinal  uint64
+	partialProjection nativeProjectionAssembly
+	sent              bool
+	execution         string
+	backgroundRunning bool
+	reverse           map[string]string
+	seen              map[string]bool
+	closed            bool
+	closeErr          error
 }
 
 func newNativeWire(ctx context.Context, stream *sdk.Stream, opened sdk.ProcessOpenResult,
@@ -351,7 +355,7 @@ func (wire *nativeWire) query(ctx context.Context) (string, error) {
 
 func (wire *nativeWire) notification(ctx context.Context, frame nativeFrame) error {
 	if frame.Method == "v4/conversation/frame" && len(frame.ID) == 0 {
-		return wire.projection(frame.Params)
+		return wire.projectWireFrame(frame.Params)
 	}
 	if frame.Method == "interaction/providerRuntimeHeadersCancelled" && len(frame.ID) == 0 {
 		var request struct {
@@ -379,6 +383,13 @@ func (wire *nativeWire) notification(ctx context.Context, frame nativeFrame) err
 	if len(frame.ID) == 0 {
 		return nil
 	}
+	if frame.Method == "session/readReplyLanguage" || frame.Method == "session/requestRuntimePreferences" {
+		reply, err := wire.sessionPreferenceReply(frame)
+		if err != nil {
+			return err
+		}
+		return wire.write(ctx, reply)
+	}
 	if frame.Method != "interaction/requestProviderRuntimeHeaders" {
 		body := json.RawMessage(`{"code":-32601,"message":"This native interaction requires an unsupported explicit owner"}`)
 		if err := wire.write(ctx, nativeFrame{ID: frame.ID, Error: body}); err != nil {
@@ -396,15 +407,68 @@ func (wire *nativeWire) notification(ctx context.Context, frame nativeFrame) err
 			Model    string `json:"modelId"`
 		} `json:"modelSelection"`
 	}
+	identity := nativeFrameID(frame.ID)
 	if json.Unmarshal(frame.Params, &request) != nil || request.Session != wire.request.SessionID ||
 		request.Workspace != wire.workspace || request.Provider != "magpie" || request.Selection.Provider != "magpie" ||
 		request.Selection.Model != wire.request.Model || !nativeToken(request.Request, 1024) ||
-		wire.seen[string(frame.ID)] || wire.seen[request.Request] || len(wire.seen) >= 256 {
+		wire.seen[identity] || wire.seen[request.Request] || len(wire.seen) > 254 {
 		return errors.New("native reverse request is foreign or duplicated")
 	}
-	wire.seen[string(frame.ID)], wire.seen[request.Request] = true, true
-	wire.reverse[string(frame.ID)] = request.Request
+	wire.seen[identity], wire.seen[request.Request] = true, true
+	wire.reverse[identity] = request.Request
 	return wire.write(ctx, nativeFrame{ID: frame.ID, Result: json.RawMessage(`{"headersApplied":false}`)})
+}
+
+func nativeFrameID(raw json.RawMessage) string {
+	var id string
+	if json.Unmarshal(raw, &id) == nil {
+		return "id:string:" + id
+	}
+	var number int64
+	if json.Unmarshal(raw, &number) == nil {
+		return "id:number:" + strconv.FormatInt(number, 10)
+	}
+	return ""
+}
+
+func (wire *nativeWire) sessionPreferenceReply(frame nativeFrame) (nativeFrame, error) {
+	reply := nativeFrame{ID: frame.ID}
+	var session string
+	switch frame.Method {
+	case "session/readReplyLanguage":
+		var request struct {
+			Session string `json:"sessionId"`
+		}
+		if decode(frame.Params, &request) != nil {
+			return nativeFrame{}, errors.New("native reply language request is malformed")
+		}
+		session = request.Session
+		reply.Result = json.RawMessage(`{"language":null}`)
+	case "session/requestRuntimePreferences":
+		var request struct {
+			Session          string           `json:"sessionId"`
+			Scope            string           `json:"scope"`
+			Workspace        *nativeWorkspace `json:"workspace,omitempty"`
+			DirectorySession string           `json:"directorySessionId,omitempty"`
+		}
+		if decode(frame.Params, &request) != nil ||
+			request.Scope != "runtime-materialization" && request.Scope != "user-execution" ||
+			request.Workspace != nil && *request.Workspace != wire.workspace ||
+			request.DirectorySession != "" && request.DirectorySession != wire.request.SessionID {
+			return nativeFrame{}, errors.New("native runtime preferences request is foreign or malformed")
+		}
+		session = request.Session
+		reply.Error = json.RawMessage(`{"code":-32601,"message":"No host runtime preferences"}`)
+	default:
+		return nativeFrame{}, errors.New("native session preference method is unsupported")
+	}
+	identity := nativeFrameID(frame.ID)
+	if !validNativeFrame(frame) || len(frame.ID) == 0 || session != wire.request.SessionID ||
+		!nativeToken(session, 256) || wire.seen[identity] || len(wire.seen) >= 256 {
+		return nativeFrame{}, errors.New("native session preference request is foreign or duplicated")
+	}
+	wire.seen[identity] = true
+	return reply, nil
 }
 
 func (wire *nativeWire) projection(raw json.RawMessage) error {
@@ -429,17 +493,25 @@ func (wire *nativeWire) projection(raw json.RawMessage) error {
 	switch frame.Payload.Kind {
 	case "snapshot":
 		var snapshot struct {
-			Session string          `json:"sessionId"`
-			Epoch   string          `json:"logEpoch"`
-			Seq     uint64          `json:"seq"`
-			Control json.RawMessage `json:"control"`
+			Session    string          `json:"sessionId"`
+			Epoch      string          `json:"logEpoch"`
+			Seq        uint64          `json:"seq"`
+			Control    json.RawMessage `json:"control"`
+			Background json.RawMessage `json:"backgroundWorks"`
 		}
-		if wire.initial || frame.From != 0 || json.Unmarshal(frame.Payload.Snapshot, &snapshot) != nil ||
+		if frame.From != 0 || wire.initial && (frame.To < wire.seq || frame.To == wire.seq && wire.projectionFormat != 3) ||
+			json.Unmarshal(frame.Payload.Snapshot, &snapshot) != nil ||
 			snapshot.Session != wire.request.SessionID || snapshot.Epoch != wire.epoch || snapshot.Seq != frame.To {
 			return errors.New("native snapshot changed its selected session or epoch")
 		}
 		if err := wire.control(snapshot.Control); err != nil {
 			return err
+		}
+		if err := wire.background(snapshot.Background); err != nil {
+			return err
+		}
+		if !wire.sent && wire.backgroundRunning {
+			return errors.New("native session already has unfinished background work")
 		}
 		wire.initial = true
 	case "deltas":
@@ -449,7 +521,8 @@ func (wire *nativeWire) projection(raw json.RawMessage) error {
 		for _, delta := range frame.Payload.Deltas {
 			if delta.Operation == "state.updated" {
 				var patch struct {
-					Control json.RawMessage `json:"control"`
+					Control    json.RawMessage `json:"control"`
+					Background json.RawMessage `json:"backgroundWorks"`
 				}
 				if json.Unmarshal(delta.Patch, &patch) != nil {
 					return errors.New("native state patch is invalid")
@@ -459,12 +532,43 @@ func (wire *nativeWire) projection(raw json.RawMessage) error {
 						return err
 					}
 				}
+				if err := wire.background(patch.Background); err != nil {
+					return err
+				}
 			}
 		}
 	default:
 		return errors.New("native conversation frame has no supported payload")
 	}
 	wire.seq = frame.To
+	return nil
+}
+
+func (wire *nativeWire) background(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var works []struct {
+		ID     string `json:"workId"`
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(raw, &works) != nil || works == nil {
+		return errors.New("native background work state is incomplete")
+	}
+	running := false
+	for _, work := range works {
+		if !nativeToken(work.ID, 256) {
+			return errors.New("native background work identity is invalid")
+		}
+		switch work.Status {
+		case "running":
+			running = true
+		case "resultPending", "failed", "cancelled":
+		default:
+			return errors.New("native background work has an unknown status")
+		}
+	}
+	wire.backgroundRunning = running
 	return nil
 }
 

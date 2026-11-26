@@ -17,7 +17,7 @@ import (
 )
 
 const ProviderID = "zcode"
-const Version = "0.7.5"
+const Version = "0.7.6"
 
 type ModuleOptions struct {
 	Endpoints   Endpoints
@@ -252,7 +252,7 @@ func (owner *module) models(ctx context.Context, call sdk.Call, stream *sdk.Stre
 			return nil, err
 		}
 		if credentials.Discovery {
-			models, err = owner.discoveredModels(ctx, stream, credentials)
+			models, err = owner.discoveredModels(ctx, stream, call.Scope, credentials)
 			if err != nil {
 				return nil, err
 			}
@@ -328,7 +328,7 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	allowedModel := knownModel(request.Model, credentials) || credentials.Kind == "start" && !native
 	giftOnly := false
 	if credentials.Discovery && !trial {
-		models, err := owner.discoveredModels(ctx, stream, credentials)
+		models, err := owner.discoveredModels(ctx, stream, call.Scope, credentials)
 		if err != nil {
 			return nil, err
 		}

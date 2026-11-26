@@ -176,6 +176,10 @@ func configuredModels(body []byte, providerID, endpoint string) ([]sdk.Model, er
 	if err != nil {
 		return nil, err
 	}
+	return resolveConfiguredModels(root, providerID, endpoint)
+}
+
+func resolveConfiguredModels(root map[string]any, providerID, endpoint string) ([]sdk.Model, error) {
 	config := mapObject(root["config"])
 	providers := mapObject(config["providerConfigRules"])
 	rules := mapObject(config["modelConfigRules"])
@@ -254,6 +258,7 @@ func configuredModels(body []byte, providerID, endpoint string) ([]sdk.Model, er
 				} else if group == "builtinProviderModelRules" {
 					matches = rule["providerId"] == providerID && rule["modelId"] == id
 				} else {
+					var err error
 					matches, err = matchRule(rule["modelMatch"], id, true)
 					if err != nil {
 						return nil, err

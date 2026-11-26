@@ -25,7 +25,7 @@ function fixture(backend, confirm = () => true) {
     ["account", "reload", "plan", "reset-window", "status", "output",
       "executions", "billing", "resets", "offers", "checkin", "claim", "reset",
       "reset-opportunity", "reset-reconcile", "reset-ack", "reset-resolve", "opportunity-resolve",
-      "native-session", "native-command", "native-model", "native-text", "native-run", "native-stop",
+      "native-session", "native-command", "native-model", "native-reasoning", "native-text", "native-run", "native-stop",
       "native-status"].map((name) => [name, new Element()]),
   );
   const document = {
@@ -57,6 +57,7 @@ test("native foreground keeps one selected command while stop bypasses its pendi
   elements["native-session"].value = "session-9";
   elements["native-command"].value = "cmd-ui";
   elements["native-model"].value = "native-fixture/fixture-model";
+  elements["native-reasoning"].value = "disabled";
   elements["native-text"].value = "one input";
   elements["native-run"].dispatch("click");
   await tick();
@@ -71,7 +72,7 @@ test("native foreground keeps one selected command while stop bypasses its pendi
   await tick();
   assert.deepEqual(calls, [
     ["page.native-run", { sessionId: "session-9", commandId: "cmd-ui",
-      model: "native-fixture/fixture-model", text: "one input" },
+      model: "native-fixture/fixture-model", reasoningLevel: "disabled", text: "one input" },
       { account: { id: account.id, expectedGeneration: account.generation } }],
     ["page.native-stop", { sessionId: "session-9", commandId: "cmd-ui" },
       { account: { id: account.id, expectedGeneration: account.generation } }],

@@ -7,12 +7,32 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/TransmuteLabs/magpie-sdk-plugin-protocol-zcode/protocol"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
-func (owner *module) discoveredModels(ctx context.Context, stream *sdk.Stream, account Credentials) ([]sdk.Model, error) {
+type catalogRelease struct {
+	location     string
+	account      string
+	generation   uint64
+	downloadedAt time.Time
+	body         []byte
+}
+
+func (owner *module) modelCatalog(ctx context.Context, stream *sdk.Stream, scope sdk.Scope, plan, endpoint string) ([]sdk.Model, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	state, err := currentInstance(ctx)
+	if err != nil {
+		return nil, err
+	}
+	started := owner.options.Now()
+	state.mu.Lock()
+	state.catalogRead++
+	read := state.catalogRead
+	state.mu.Unlock()
 	path := "/api/v1/client/configs?app_version=" + url.QueryEscape(ClientVersion) + "&platform=" + url.QueryEscape(platform())
 	response, err := owner.vendorRequest(ctx, stream, http.MethodGet, owner.zcodeOrigin()+path, nil, nil)
 	if err != nil {
@@ -22,6 +42,13 @@ func (owner *module) discoveredModels(ctx context.Context, stream *sdk.Stream, a
 	configs := mapObject(data["configs"])
 	location, valid := configs["builtin_provider_config_json"].(string)
 	if err != nil || !valid {
+		if err == nil {
+			state.mu.Lock()
+			if state.catalogRead == read {
+				state.catalogRelease = catalogRelease{}
+			}
+			state.mu.Unlock()
+		}
 		return nil, protocol.ErrInvalid
 	}
 	address, err := url.Parse(location)
@@ -29,20 +56,43 @@ func (owner *module) discoveredModels(ctx context.Context, stream *sdk.Stream, a
 		address.Scheme != "https" && !(address.Scheme == "http" && net.ParseIP(address.Hostname()).IsLoopback()) {
 		return nil, unsupported("Provider configuration names an untrusted or malformed public resource")
 	}
+	state.mu.Lock()
+	cached := state.catalogRelease
+	if cached.location != location && state.catalogRead == read {
+		state.catalogRelease = catalogRelease{}
+	}
+	state.mu.Unlock()
+	now := owner.options.Now()
+	if cached.location == location && cached.account == scope.Account && cached.generation == scope.Generation &&
+		!now.Before(cached.downloadedAt) && now.Sub(cached.downloadedAt) < time.Hour {
+		return configuredModels(cached.body, plan, endpoint)
+	}
 	public, err := owner.vendorRequest(ctx, stream, http.MethodGet, address.String(), nil, nil)
 	if err != nil || public.Status < 200 || public.Status >= 300 {
 		return nil, &sdk.Error{Code: "upstream", Message: "Provider configuration could not be read"}
 	}
-	body, err := json.Marshal(public.Data)
+	models, err := resolveConfiguredModels(public.Data, plan, endpoint)
 	if err != nil {
 		return nil, err
 	}
+	if body, err := json.Marshal(public.Data); err == nil && len(body) <= 4<<20 {
+		state.mu.Lock()
+		if state.catalogRead == read && !state.closed && ctx.Err() == nil {
+			state.catalogRelease = catalogRelease{location: location, account: scope.Account,
+				generation: scope.Generation, downloadedAt: started, body: body}
+		}
+		state.mu.Unlock()
+	}
+	return models, nil
+}
+
+func (owner *module) discoveredModels(ctx context.Context, stream *sdk.Stream, scope sdk.Scope, account Credentials) ([]sdk.Model, error) {
 	plan := "account:" + account.Site + "-" + account.Kind + "-coding-plan"
 	endpoint := strings.TrimSuffix(owner.options.Endpoints.forAccount(account), "/v1/messages")
 	if account.Kind == "start" {
 		plan = "account:" + account.Site + "-start-plan"
 	}
-	models, err := configuredModels(body, plan, endpoint)
+	models, err := owner.modelCatalog(ctx, stream, scope, plan, endpoint)
 	if err != nil {
 		return nil, err
 	}

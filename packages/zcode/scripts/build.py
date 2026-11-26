@@ -52,7 +52,7 @@ def build(args, env, sdk_root):
                                     sdkMinimum=f'{manifest["contract"]["version"]["major"]}.{manifest["contract"]["version"]["minor"]}',
                                     nativeABI=manifest["compatibility"]["nativeABI"])
         (stage / "source-lock.json").write_text(json.dumps(provenance, indent=2) + "\n")
-        provenance_docs = ["SOURCES.md", "VENDOR-DIFF-3.18.2.md", "COMMUNITY-PARITY.md",
+        provenance_docs = ["SOURCES.md", "VENDOR-DIFF-3.18.2.md", "VENDOR-DIFF-4.0.0.md", "COMMUNITY-PARITY.md",
                            "ONE-BUNDLE-AUDIT.md", "SQLITE-DEPENDENCIES.md",
                            "DATA-FIDELITY.md", "LEADER-CONTRACTS.md", "NATIVE-CONTRACT-REQUEST.md",
                            "AUTOMATIC-HISTORY.md", "NATIVE-FOREGROUND.md"]

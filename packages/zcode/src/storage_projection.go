@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -34,8 +33,26 @@ func historyRealUser(message map[string]any) bool {
 	semantics := mapObject(message["semantics"])
 	origin := historyString(semantics["origin"])
 	kind := historyString(semantics["kind"])
-	return message["role"] == "user" && message["synthetic"] != true && historyString(message["source"]) == "" &&
+	return message["role"] == "user" && !historyHidden(message) && message["synthetic"] != true && historyString(message["source"]) == "" &&
 		(origin == "" || origin == "real_user") && (kind == "" || kind == "user_prompt")
+}
+
+func historyHidden(message map[string]any) bool {
+	semantics := mapObject(message["semantics"])
+	kind := semantics["kind"]
+	_, summary := message["summary"]
+	if summary || kind == "compact_summary" || message["visibility"] == "model-only" ||
+		semantics["uiVisibility"] == "hidden" || semantics["transcriptVisibility"] == "hidden" {
+		return true
+	}
+	if kind == "timeline_event" || kind == "fork_notice" || message["source"] == "fork" {
+		return false
+	}
+	if message["role"] == "assistant" && kind == "assistant_response" &&
+		semantics["uiVisibility"] == "visible" && semantics["transcriptVisibility"] == "visible" {
+		return false
+	}
+	return message["synthetic"] == true || semantics["origin"] == "agent_runtime"
 }
 
 func (reader *historySQL) summary(ctx context.Context, session historySession, messages []historyMessage) (sdk.SessionSourceSummary, error) {
@@ -47,14 +64,11 @@ func (reader *historySQL) summary(ctx context.Context, session historySession, m
 	known := true
 	for _, message := range messages {
 		if summary.Title == "" && historyRealUser(message.data) {
-			for _, part := range message.parts {
-				if part["type"] == "text" && strings.TrimSpace(historyString(part["text"])) != "" {
-					title := strings.Join(strings.Fields(historyString(part["text"])), " ")
-					runes := []rune(title)
-					summary.Title = string(runes[:min(len(runes), 180)])
-					break
-				}
+			title, err := reader.titleFromMessage(ctx, session.id, message.id)
+			if err != nil {
+				return sdk.SessionSourceSummary{}, err
 			}
+			summary.Title = title
 		}
 		if message.data["role"] != "assistant" {
 			continue
@@ -147,6 +161,9 @@ func historyTranscript(request sdk.StorageRequest, messages []historyMessage) (s
 		return nil
 	}
 	for _, message := range messages {
+		if historyHidden(message.data) {
+			continue
+		}
 		role := historyString(message.data["role"])
 		if role != "user" && role != "assistant" {
 			return sdk.StorageResult{}, errors.New("unsupported ZCode history message role")

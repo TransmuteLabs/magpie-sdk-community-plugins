@@ -326,13 +326,15 @@ func (owner *module) finishFlow(ctx context.Context, call sdk.Call, stream *sdk.
 		response, pollErr := owner.vendorRequest(ctx, stream, http.MethodGet,
 			owner.zcodeOrigin()+"/api/v1/oauth/cli/poll/"+url.PathEscape(flow.FlowID),
 			http.Header{"Authorization": {"Bearer " + flow.PollToken}}, nil)
+		code, validCode := finiteNumber(response.Data["code"])
+		expired := validCode && code == 3004
 		data, dataErr := responseData(response)
-		if response.Status >= 400 && response.Status < 500 && response.Status != 408 && response.Status != 429 {
+		if expired || response.Status >= 400 && response.Status < 500 && response.Status != 408 && response.Status != 429 {
 			flow.Phase = "failed"
 			if _, err := writeFlow(ctx, stream, continuation.ID, version, flow); err != nil {
 				return nil, err
 			}
-			if code, valid := finiteNumber(response.Data["code"]); response.Status == http.StatusBadRequest && valid && code == 3004 {
+			if expired {
 				return nil, &sdk.Error{Code: "expired", Message: "Authorization expired; start a new explicit flow", Outcome: "not-started"}
 			}
 			return nil, invalid("Authorization poll was rejected; start a new explicit flow")

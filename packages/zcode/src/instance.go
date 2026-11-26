@@ -27,6 +27,8 @@ type instance struct {
 	startGuard      *startGuard
 	giftRest        map[string]time.Time
 	giftHints       map[string]giftHint
+	catalogRelease  catalogRelease
+	catalogRead     uint64
 	nativeWorkspace *nativeWorkspace
 	nativeRuns      map[string]*nativeActive
 }

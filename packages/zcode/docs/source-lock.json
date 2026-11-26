@@ -2,7 +2,7 @@
   "schema": 1,
   "plugin": {
     "id": "zcode",
-    "version": "0.16.2",
+    "version": "0.16.3",
     "sdkMinimum": "1.20",
     "nativeABI": 1
   },
@@ -19,6 +19,29 @@
     ]
   },
   "sources": [
+    {
+      "id": "vendor-zcode-400-contract-delta",
+      "role": "public-catalog-native-foreground-and-rooted-history",
+      "repository": "https://github.com/zai-org/ZCode",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+      "tree": "c8a7d55a4a12b894795ffffda85db30172236d0b",
+      "version": "desktop 4.0.0 / CLI 0.18.0",
+      "checkedAt": "2026-11-26",
+      "comparedCommits": ["fec975905a2abd4c07e35c40d51fa097a2258ec9", "a4b4445141eb7d3b3e99eada9292775383bfc44e"],
+      "paths": ["packages/provider-node/src", "apps/zcode-cli/packages/bootstrap/src/zcode-protocol", "packages/shared/src/zcode-protocol-v4", "apps/zcode-cli/packages/adapters/src/storage/session-store/repositories/messages.ts", "packages/shared/src/conversation-message-projection-policy.ts"],
+      "checkedFiles": {
+        "packages/provider-node/src/zcode-builtin-download.ts": "e9b16bb8e623189d1e24f7208b13dca1a863c5388df37e827ddecaa90adcbbf7",
+        "packages/provider-node/src/zcode-builtin-remote-synchronizer.ts": "7e3eb01ea1fad56e0e6dfe1256223a23bc961cbc096d81375658ca5bc5b073e7",
+        "apps/zcode-cli/packages/bootstrap/src/zcode-protocol/workspace-model-runtime.ts": "ffe3fb5ddb08e5265ff484ca671f13015b117693df17def3f86e9462a3c85c2b",
+        "apps/zcode-cli/packages/bootstrap/src/zcode-protocol/server-operations.ts": "251ace0bc69f4465bdb8cdd3b55091ada90603d326a40de15f8f67a2ee66e353",
+        "packages/shared/src/zcode-protocol/index.ts": "69e09034cdde8bf954692b3baf155856cca7c924aa1edd42cba523eff38206ad",
+        "packages/shared/src/zcode-protocol-v4/snapshot.ts": "0c22dfcdcf171884550c7b76b33b0a40a37960fb8441d2ef263d6748eb309a94",
+        "apps/zcode-cli/packages/core/src/runtime/methods/runtime-reminder-persistence.ts": "9abfff53a8615c2a1188e068bbb36863d09831f89debe921d666f149bc07cbf6",
+        "apps/zcode-cli/packages/adapters/src/storage/session-store/repositories/messages.ts": "6932bf770bc4984b958c3078fd854777a6b347fcf83de699d6dd55ee7862049e",
+        "packages/shared/src/conversation-message-projection-policy.ts": "0b51aa30c8e9dc1cb9255cb1a75a2ba4f00157238d774a5599965910867fe638"
+      },
+      "limits": ["Source and synthetic compatibility only; the complete actual CLI lifecycle and the 4.0.0 wire client identity are not verified."]
+    },
     {
       "id": "community-zcode-0170",
       "role": "ready-poll-without-selected-oauth-access-refusal",
@@ -37,6 +60,21 @@
       "limits": ["Explicit paid sign-in only; confirmed Start remains eligible for Automatic/Start."]
     },
     {
+      "id": "community-zcode-0170-test-gate",
+      "role": "start-concurrency-test-synchronization-only",
+      "repository": "https://github.com/magpie-community/plugins",
+      "commit": "bf0258a585134980e1a19348c71b8d1a91bf5cc3",
+      "observedMain": "6534218bc3b759023d53193a89f268dd67d05031",
+      "observedZcodeTree": "f5d3fa724b13f1dd5f7500ede458f5ce21c55bf0",
+      "version": "0.1.70",
+      "checkedAt": "2026-11-26",
+      "paths": ["packages/zcode/start.test.mjs"],
+      "checkedFiles": {
+        "packages/zcode/start.test.mjs": "51111d64d5f4bb06e473442d544eeb4fadd4830fc0cb1fd25077c29d9ca0c31c"
+      },
+      "limits": ["No product change or local retry port."]
+    },
+    {
       "id": "vendor-zcode-cli-oauth-expiry",
       "role": "server-rejected-oauth-flow-expiry",
       "repository": "https://github.com/zai-org/ZCode",
@@ -49,7 +87,7 @@
         "apps/zcode-cli/packages/bootstrap/src/auth-login.ts": "1c60b6abdcd3dae6dc08ce4d52ceeb40a66a69a8b9eefaeed6b6d94d6be16d1c",
         "packages/shared/src/credential-security/CONTRACT.md": "80f69475e1ba3dd323853672d0e5778eb8b293a5580b7d9f57815cd797c3bad8"
       },
-      "limits": ["HTTP 400 plus numeric code 3004 only. Does not read the protected credential store or change the wire client version."]
+      "limits": ["Numeric code 3004 is terminal independent of HTTP status during polling. Does not read the protected credential store or change the wire client version."]
     },
     {
       "id": "vendor-zcode-provider-code-shape",

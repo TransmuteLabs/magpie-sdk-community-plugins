@@ -163,7 +163,9 @@ func TestAutomaticHistoryRealWALProjectionAndSourcePreservation(t *testing.T) {
 	thinking, tool, last := strings.Index(body, "first reasoning"), strings.Index(body, "tool fixture"), strings.Index(body, "last block")
 	if !result.Cut || thinking < 0 || tool <= thinking || last <= tool ||
 		!strings.Contains(body, "[body unavailable]") || !strings.Contains(body, "media unavailable") ||
-		strings.Contains(body, "file:///must-not-open") || strings.Contains(body, "opaque-synthetic-signature") {
+		!strings.Contains(body, "Visible timeline marker") || strings.Contains(body, "Private continuation marker") ||
+		strings.Contains(body, "Private inherited timeline") || strings.Contains(body, "file:///must-not-open") ||
+		strings.Contains(body, "opaque-synthetic-signature") {
 		t.Fatal("ordered native transcript or opaque external boundaries changed:", body)
 	}
 	if err := reader.Close(); err != nil {
@@ -174,6 +176,53 @@ func TestAutomaticHistoryRealWALProjectionAndSourcePreservation(t *testing.T) {
 		if writer.initial[name] != after[name] {
 			t.Fatal("automatic reader wrote original SQLite family:", name)
 		}
+	}
+}
+
+func TestAutomaticHistoryIndexDoesNotLoadToolBodies(t *testing.T) {
+	writer, directory := automaticDatabase(t)
+	writer.ask(t, "large-tool")
+	request := automaticRequest()
+	request.Lease.Limits.MaxTextBytes = 320 << 10
+	reader, _, err := automaticOpen(t, directory, request.Lease.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listing, err := reader.result(t.Context(), request)
+	if err != nil || len(listing.Entries) != 5 {
+		t.Fatal("tool body blocked the index:", err, len(listing.Entries))
+	}
+	var child sdk.StorageEntry
+	for _, entry := range listing.Entries {
+		if entry.Locator.SessionID == "ses_child" {
+			child = entry
+		}
+	}
+	if child.Summary.Title != "Actual child title" || len(child.Summary.Usage) != 1 || child.Summary.Usage[0].Input != 5 {
+		t.Fatal("index body elision changed title or usage:", child.Summary)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request.Limit, request.Locator, request.Mode = 0, &child.Locator, "summary"
+	reader, _, err = automaticOpen(t, directory, request.Lease.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := reader.result(t.Context(), request)
+	if err != nil || summary.Summary == nil || string(raw(summary.Summary)) != string(raw(child.Summary)) {
+		t.Fatal("selected summary differs from the bounded listing:", err, summary.Summary)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request.Mode = "transcript"
+	reader, _, err = automaticOpen(t, directory, request.Lease.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.result(t.Context(), request); err == nil || !strings.Contains(err.Error(), "projection budget") {
+		t.Fatal("full transcript ignored its unchanged read boundary:", err)
 	}
 }
 

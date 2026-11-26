@@ -29,10 +29,11 @@ func nativeToken(value string, limit int) bool {
 }
 
 type nativeRunRequest struct {
-	SessionID string `json:"sessionId"`
-	CommandID string `json:"commandId"`
-	Model     string `json:"model"`
-	Text      string `json:"text"`
+	SessionID      string `json:"sessionId"`
+	CommandID      string `json:"commandId"`
+	Model          string `json:"model"`
+	ReasoningLevel string `json:"reasoningLevel,omitempty"`
+	Text           string `json:"text"`
 }
 
 type nativeStopRequest struct {
@@ -63,6 +64,7 @@ func (owner *module) nativeRun(ctx context.Context, call sdk.Call, stream *sdk.S
 	}
 	if !nativeToken(request.SessionID, 256) || strings.HasPrefix(request.SessionID, "-") ||
 		!nativeToken(request.CommandID, 256) || !nativeToken(request.Model, 1024) ||
+		request.ReasoningLevel != "" && !nativeToken(request.ReasoningLevel, 64) ||
 		strings.TrimSpace(request.Text) == "" || len(request.Text) > 64<<10 {
 		return nil, invalid("Native run requires a bounded session, command, gateway model and text")
 	}
@@ -140,8 +142,12 @@ func (owner *module) nativeRun(ctx context.Context, call sdk.Call, stream *sdk.S
 	if err := wire.subscribe(ctx); err != nil {
 		return nil, err
 	}
+	selection := map[string]any{"providerId": "magpie", "modelId": request.Model}
+	if request.ReasoningLevel != "" {
+		selection["options"] = map[string]string{"reasoningLevel": request.ReasoningLevel}
+	}
 	ack, err := wire.command(ctx, request.CommandID, "sendText", map[string]any{
-		"text": request.Text, "modelSelection": map[string]string{"providerId": "magpie", "modelId": request.Model},
+		"text": request.Text, "modelSelection": selection,
 	})
 	if err != nil || !nativeAck(ack, request.CommandID) {
 		return nil, errors.New("native input acknowledgment is unconfirmed")
@@ -174,7 +180,7 @@ func (owner *module) nativeRun(ctx context.Context, call sdk.Call, stream *sdk.S
 		if err != nil {
 			return nil, err
 		}
-		if terminal != "" {
+		if terminal != "" && !wire.backgroundRunning && wire.partialProjection.body == nil {
 			if err := wire.close(ctx); err != nil {
 				return nil, err
 			}

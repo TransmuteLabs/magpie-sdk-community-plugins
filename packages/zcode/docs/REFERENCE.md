@@ -6,7 +6,7 @@ commands and layout are in [../README.md](../README.md). Source-level names
 elsewhere in the reference are relative to `src/` unless stated otherwise.
 
 External native Go module for `TransmuteLabs/magpie-sdk-plugin-protocol-zcode`.
-The ordinary **0.16.2** package includes provider, controller, owned agent
+The ordinary **0.16.3** package includes provider, controller, owned agent
 and UI in one native installation. It uses the shared SDK **1.20**
 contract and native ABI **1**, and imports only public SDK packages.
 The SDK owns registration and C glue. No community plugin or Bun worker
@@ -27,7 +27,7 @@ The earlier native browser-auth consumer packet is archived unchanged in
 and pending review statements describe that historical checkpoint.
 The SDK host can ship independently. This module consumes the parent's
 shared public contracts and requires no community runtime.
-The explicit `--headless` artifact provides the 0.7.5
+The explicit `--headless` artifact provides the 0.7.6
 provider-only composition and runtime floor 1.20. Historical API4/API9
 verification refers to earlier source snapshots.
 

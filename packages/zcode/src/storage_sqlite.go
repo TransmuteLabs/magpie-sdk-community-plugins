@@ -299,7 +299,7 @@ func (reader *historySQL) sessions(ctx context.Context, id string) ([]historySes
 	return result, false, rows.Err()
 }
 
-func (reader *historySQL) messages(ctx context.Context, session string) ([]historyMessage, error) {
+func (reader *historySQL) messages(ctx context.Context, session string, transcript bool) ([]historyMessage, error) {
 	order := "time_created,rowid"
 	if reader.columns["message"]["sequence"] {
 		order = "sequence IS NULL,sequence," + order
@@ -327,18 +327,16 @@ func (reader *historySQL) messages(ctx context.Context, session string) ([]histo
 			rows.Close()
 			return nil, err
 		}
-		indices[message.id] = len(messages)
+		if transcript {
+			indices[message.id] = len(messages)
+		}
 		messages = append(messages, message)
 	}
 	err = errors.Join(rows.Err(), rows.Close())
-	if err != nil {
-		return nil, err
+	if err != nil || !transcript {
+		return messages, err
 	}
-	order = "time_created,id"
-	if reader.columns["part"]["sequence"] {
-		order = "sequence IS NULL,sequence," + order
-	}
-	rows, err = reader.tx.QueryContext(ctx, "SELECT id,message_id,data FROM part WHERE session_id=? ORDER BY message_id,"+order+" LIMIT ?",
+	rows, err = reader.tx.QueryContext(ctx, "SELECT id,message_id,data FROM part WHERE session_id=? ORDER BY message_id,"+reader.partOrder()+" LIMIT ?",
 		session, reader.limits.MaxParts+1)
 	if err != nil {
 		return nil, err
@@ -362,6 +360,44 @@ func (reader *historySQL) messages(ctx context.Context, session string) ([]histo
 		messages[index].parts = append(messages[index].parts, part)
 	}
 	return messages, rows.Err()
+}
+
+func (reader *historySQL) partOrder() string {
+	if reader.columns["part"]["sequence"] {
+		return "sequence IS NULL,sequence,time_created,id"
+	}
+	return "time_created,id"
+}
+
+func (reader *historySQL) titleFromMessage(ctx context.Context, session, message string) (string, error) {
+	rows, err := reader.tx.QueryContext(ctx, "SELECT id,data FROM part WHERE message_id=? AND session_id=? ORDER BY "+reader.partOrder()+" LIMIT ?",
+		message, session, reader.limits.MaxParts+1)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			return "", err
+		}
+		count++
+		if !historyID(id) || count > reader.limits.MaxParts {
+			return "", errors.New("ZCode history title part has an invalid identity or exceeds its bounds")
+		}
+		part, err := reader.object(data)
+		if err != nil {
+			return "", err
+		}
+		if part["type"] == "text" {
+			runes := []rune(strings.Join(strings.Fields(historyString(part["text"])), " "))
+			if len(runes) != 0 {
+				return string(runes[:min(len(runes), 180)]), nil
+			}
+		}
+	}
+	return "", rows.Err()
 }
 
 func (reader *historySQL) object(data string) (map[string]any, error) {
@@ -393,7 +429,7 @@ func (reader *historySQL) result(ctx context.Context, request sdk.StorageRequest
 	}
 	entries := []sdk.StorageEntry{}
 	for _, session := range sessions {
-		messages, err := reader.messages(ctx, session.id)
+		messages, err := reader.messages(ctx, session.id, request.Mode == "transcript")
 		if err != nil {
 			return sdk.StorageResult{}, err
 		}

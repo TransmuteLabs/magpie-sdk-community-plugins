@@ -25,6 +25,7 @@ export interface NativeInput {
   sessionId: string;
   commandId: string;
   model: string;
+  reasoningLevel?: string;
   text: string;
 }
 
@@ -199,6 +200,7 @@ export class ZcodeControl {
       !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
     if (!token(input.sessionId, 256) || input.sessionId.startsWith("-") ||
         !token(input.commandId, 256) || !token(input.model, 1024) ||
+        (input.reasoningLevel !== undefined && !token(input.reasoningLevel, 64)) ||
         typeof input.text !== "string" || !input.text.trim() || new TextEncoder().encode(input.text).length > 65536) {
       throw new Error("Enter a bounded native session, command ID, gateway model and text");
     }

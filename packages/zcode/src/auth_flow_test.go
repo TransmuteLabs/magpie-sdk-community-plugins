@@ -29,9 +29,13 @@ func TestBrowserPollStopsWithoutPaidOAuthOrOnExpiredFlow(t *testing.T) {
 		{"zai_paid_without_oauth", "zai", "individual", "reauthorization_required", "Z.ai sign-in: the poll answered ready without an OAuth access token; sign in again", http.StatusOK, 0},
 		{"bigmodel_team_without_oauth", "bigmodel", "team", "reauthorization_required", "BigModel sign-in: the poll answered ready without an OAuth access token; sign in again", http.StatusOK, 0},
 		{"server_expired", "zai", "individual", "expired", "Authorization expired; start a new explicit flow", http.StatusBadRequest, 3004},
+		{"server_expired_with_success_status", "zai", "individual", "expired", "Authorization expired; start a new explicit flow", http.StatusOK, 3004},
+		{"server_expired_with_gone_status", "zai", "individual", "expired", "Authorization expired; start a new explicit flow", http.StatusGone, 3004},
+		{"server_expired_with_retryable_status", "zai", "individual", "expired", "Authorization expired; start a new explicit flow", http.StatusServiceUnavailable, 3004},
 		{"unrelated_rejection", "zai", "individual", "invalid_params", "Authorization poll was rejected; start a new explicit flow", http.StatusBadRequest, 3005},
 		{"untyped_business_code", "zai", "individual", "invalid_params", "Authorization poll was rejected; start a new explicit flow", http.StatusBadRequest, "3004"},
-		{"rate_limited_poll", "zai", "individual", "", "", http.StatusTooManyRequests, 3004},
+		{"rate_limited_poll", "zai", "individual", "", "", http.StatusTooManyRequests, 1302},
+		{"retryable_status_with_untyped_expiry", "zai", "individual", "", "", http.StatusServiceUnavailable, "3004"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			var polls, other atomic.Int32
@@ -48,7 +52,7 @@ func TestBrowserPollStopsWithoutPaidOAuthOrOnExpiredFlow(t *testing.T) {
 					polls.Add(1)
 					writer.WriteHeader(scenario.status)
 					poll := map[string]any{"code": scenario.pollCode}
-					if scenario.status == http.StatusOK {
+					if scenario.status == http.StatusOK && scenario.pollCode == 0 {
 						otherSite := "bigmodel"
 						if scenario.site == otherSite {
 							otherSite = "zai"

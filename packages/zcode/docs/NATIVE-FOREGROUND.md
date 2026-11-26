@@ -32,8 +32,10 @@ Neither module actions nor window inputs can override executable, argv,
 process cwd, environment or profile. This contract does not prove that
 arbitrary source cwd can become process cwd.
 
-`native.run` takes `sessionId`, `commandId`, gateway `model` (`provider/model`)
-and bounded `text`. It requires a current selected account/generation and
+`native.run` takes `sessionId`, `commandId`, gateway `model` (`provider/model`),
+bounded `text`, and an explicit `reasoningLevel` when the CLI requires it.
+Use a value supported by the selected model (for example `disabled` when
+listed); the adapter does not guess model options. It requires a current selected account/generation and
 host operation. `page.native-run` exposes the same action through the
 ordinary selected-account window binding. The page confirms one input,
 locks account/financial controls during the wait and retains the command ID
@@ -48,25 +50,37 @@ The run and stop actions are foreground operations, not a scheduler.
 
 ## Wire, completion and uncertainty
 
-The module consumes bounded LF/CRLF JSON frames, including split UTF-8 and
-large snapshots below the 16 MiB frame bound. Stdout and stderr are drained
-independently. String and integer reverse RPC identities are returned with
+The module consumes bounded LF/CRLF JSON frames. For official V4 wire version
+3 it checks both outer and logical ownership, processes complete frames, and
+assembles ordered base64 fragments up to 16 MiB with CRC32 and UTF-8 validation
+before publishing any logical frame. The CLI can rebase an overflowing
+subscription with a newer online snapshot in the same epoch. The adapter
+does not request recovery frames or switch formats mid-subscription.
+Stdout and stderr are drained independently.
+String and integer reverse RPC identities are returned with
 their original JSON type. Subscription ACK precedes the separately
 correlated initial snapshot. Session/subscription/epoch/sequence and command
 query keys must agree before control state or completion is used.
 
-Only `magpie` runtime-header requests for the exact selected workspace,
-session and model are supported. Their correlated reply is
+The `magpie` runtime-header request must match the exact selected workspace,
+session and model. Its correlated reply is
 `{"headersApplied":false}`: the child keeps its existing connected profile
 configuration. No account credential is returned over this reverse channel.
+For the selected session only, the CLI preference reads get
+`{"language":null}` or the documented nonfatal no-runtime-preferences
+reply. They neither read host settings nor expand the workspace.
 Unknown interactions fail closed; permission/tool approval is not automatic.
 Cancellation notifications must name a previously correlated request.
 
 Before any process write, the existing private controller store saves a
 separate native command intent. Exactly one `sendText` is permitted. Its ACK
 does not establish completion: the exact `v4/commands/query` result must
-report `completedSuccess`, `completedInterrupted` or `failed`. The module
-closes the process and requires joined cleanup before publishing completion.
+report `completedSuccess`, `completedInterrupted` or `failed`. Observed
+running background work also blocks process closure and success publication.
+The official reducer can retain `resultPending` after the worker stops; this
+guard does not prove delivery of the resulting message or own detached work.
+The same operation deadline applies; there is no automatic replay. The module closes the
+process and requires joined cleanup before publishing completion.
 After a successful close it drains and joins outstanding read callback
 replies within the same bounded five-second close window. Canceling those
 read waits early can leave a host callback outstanding when success is

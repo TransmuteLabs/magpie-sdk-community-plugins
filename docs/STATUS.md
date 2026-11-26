@@ -15,7 +15,7 @@ Community-плагины и исходники harness служат рефере
 | [OpenCode](../packages/opencode/README.md) | `0.8.5` | `1.12` + `provider-signin` | Go, Zen и Zen Free подключаются через Providers. Исходные pins `011f9043e8` и `zen-free` `0.1.28` сохранены; `anomalyco/opencode` `2.4.1` (`24449184`) проверен 24 ноября (`/zen/go/v1/usage` и фильтрация non-chat/retired подтверждены) |
 | [Qoder](../packages/qoder/README.md) | `0.1.0` | `1.12` + `provider-signin`, `provider-saved-signin`, `request-policy` | Community `0.2.73` (`e967ba4d`). Qoder, Qoder CN, QwenWork и QwenWork Enterprise, PKCE/PAT, enterprise VPC и check-in |
 | [WorkBuddy](../packages/workbuddy/README.md) | `0.1.0` | `1.12` + `provider-signin`, `provider-saved-signin`, `request-policy` | Community `0.2.37` (`96467464` C33, upstream `e967ba4d`). WorkBuddy и WorkBuddy AI, OAuth/desktop `.info`, кредиты, 24h free-window и check-in |
-| [ZCode](../packages/zcode/README.md) | `0.16.2` | `1.20` + `provider-signin`, `provider-saved-signin` | Community `0.1.70` (`64de548`): отказ paid OAuth без токена; Desktop `4.0.0` / CLI `0.18.0` (`a4b44451`): OAuth истёк при HTTP 400/3004, clock skew, форма кода провайдера. Wire-профиль `3.18.2` и владение Desktop-follow не изменены |
+| [ZCode](../packages/zcode/README.md) | `0.16.3` | `1.20` + `provider-signin`, `provider-saved-signin` | [Сверка ZCode 4.0.0 / CLI 0.18.0](../packages/zcode/docs/VENDOR-DIFF-4.0.0.md): OAuth 3004, CDN, обратные вызовы, фоновые результаты, история. Wire-профиль `3.18.2` и владение Desktop-follow не изменены |
 
 Версия пакета, минимальная ревизия API и версия референса независимы. Все пакеты используют
 native ABI `1`. Точные исходные коммиты, версии, переносимое поведение,

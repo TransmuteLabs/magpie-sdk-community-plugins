@@ -25,6 +25,7 @@ export function mountControlPage(
   const nativeSession = element<HTMLInputElement>("native-session");
   const nativeCommand = element<HTMLInputElement>("native-command");
   const nativeModel = element<HTMLInputElement>("native-model");
+  const nativeReasoning = element<HTMLInputElement>("native-reasoning");
   const nativeText = element<HTMLTextAreaElement>("native-text");
   const nativeStop = element<HTMLButtonElement>("native-stop");
   const nativeStatus = element<HTMLParagraphElement>("native-status");
@@ -58,7 +59,7 @@ export function mountControlPage(
     plan.disabled = pending || state.busy || !state.selected;
     window.disabled = plan.disabled;
     for (const button of Object.values(actions)) button.disabled = plan.disabled;
-    for (const input of [nativeSession, nativeCommand, nativeModel, nativeText]) input.disabled = plan.disabled;
+    for (const input of [nativeSession, nativeCommand, nativeModel, nativeReasoning, nativeText]) input.disabled = plan.disabled;
     nativeStop.disabled = !nativeActive || nativeStopping || disposed;
     output.textContent = state.last === undefined ? "Пока нет данных." : JSON.stringify(state.last, null, 2);
     account.value = state.selected?.id ?? "";
@@ -114,7 +115,8 @@ export function mountControlPage(
     if (pending || disposed || !control.snapshot().selected) return;
     const selected = control.snapshot().selected!;
     const input = { sessionId: nativeSession.value, commandId: nativeCommand.value,
-      model: nativeModel.value, text: nativeText.value };
+      model: nativeModel.value, text: nativeText.value,
+      ...(nativeReasoning.value ? { reasoningLevel: nativeReasoning.value } : {}) };
     void run(async () => {
       if (!await confirmWrite(`Отправить один ввод в CLI-сессию ${input.sessionId} для счёта ${selected.id}?`) || disposed) return cancelled;
       nativeActive = true;

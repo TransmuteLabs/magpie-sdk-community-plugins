@@ -1,7 +1,7 @@
 # ZCode
 
 One native package with the ZCode provider, controller, agent profile, a Settings
-control panel and rooted CLI history. The default artifact is **0.16.2**,
+control panel and rooted CLI history. The default artifact is **0.16.3**,
 public SDK minimum **1.20**, native ABI **1**. SQLite and runtime behavior are
 preserved from the independently reviewed standalone source.
 
@@ -31,7 +31,7 @@ For an optional release archive, the direct builder also accepts
 `--archive /tmp/zcode-archives`; this writes the platform ZIP and checksums
 outside the installable directory.
 
-The provider-only **0.7.5** composition remains explicit: add `--headless`
+The provider-only **0.7.6** composition remains explicit: add `--headless`
 and use a separate output directory. Both current compositions require
 SDK **1.20** for confirmed check-in pauses and `request-handoff` for local
 queue exhaustion. Update Magpie to a host supporting SDK 1.20 before
@@ -65,6 +65,8 @@ desktop attachment is not claimed.
 - `web/`: active browser sources; `tests/`: verification entry points.
 - [Detailed reference](docs/REFERENCE.md), [sources](docs/SOURCES.md) and
   [source lock](docs/source-lock.json).
+- [Desktop 4.0.0 / CLI 0.18.0 delta](docs/VENDOR-DIFF-4.0.0.md): ports,
+  preserved contracts, and remaining compatibility checks.
 - [Relocation and verification](docs/migration/RELOCATION.md); historical
   plans/receipts in [docs/history](docs/history/README.md).
 

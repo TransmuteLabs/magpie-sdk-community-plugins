@@ -56,7 +56,9 @@ INSERT INTO zcode_database_identity VALUES('session','synthetic-database-generat
 
     tokens = {"input": 9007199254740993, "output": 7, "reasoning": 3, "cache": {"read": 11, "write": 2}}
     message("msg_user", "ses_one", "user", 0, semantics={"origin": "real_user", "kind": "user_prompt"})
-    message("msg_original", "ses_one", "assistant", 1, modelId="GLM-5.3", tokens=tokens)
+    message("msg_original", "ses_one", "assistant", 1, modelId="GLM-5.3", tokens=tokens,
+            semantics={"origin": "agent_runtime", "kind": "assistant_response", "uiVisibility": "visible",
+                       "providerVisibility": "visible", "transcriptVisibility": "visible"})
     part("part_user", "msg_user", "ses_one", 0, type="text", text="Original user text")
     part("part_last", "msg_original", "ses_one", 0, type="text", text="last block", blockIndex=2)
     part("part_reasoning", "msg_original", "ses_one", 1, type="reasoning", text="first reasoning",
@@ -66,6 +68,15 @@ INSERT INTO zcode_database_identity VALUES('session','synthetic-database-generat
     part("part_media", "msg_original", "ses_one", 3, type="file", mime="image/png", filename="external.png",
          url="file:///must-not-open")
     part("part_body", "msg_original", "ses_one", 4, type="reasoning", bodyRef="external-body", blockIndex=3)
+    message("msg_continuation", "ses_one", "user", 2, synthetic=True, visibility="model-only",
+            semantics={"origin": "agent_runtime", "kind": "system_reminder", "source": "output_token_continuation",
+                       "uiVisibility": "hidden", "providerVisibility": "visible", "transcriptVisibility": "hidden"})
+    part("part_continuation", "msg_continuation", "ses_one", 0, type="text", text="Private continuation marker")
+    message("msg_inherited_timeline", "ses_one", "user", 5,
+            semantics={"kind": "timeline_event", "uiVisibility": "hidden", "providerVisibility": "visible"})
+    part("part_inherited_timeline", "msg_inherited_timeline", "ses_one", 0, type="timeline", text="Private inherited timeline")
+    message("msg_visible_timeline", "ses_one", "user", 6, semantics={"kind": "timeline_event", "uiVisibility": "visible"})
+    part("part_visible_timeline", "msg_visible_timeline", "ses_one", 0, type="timeline", text="Visible timeline marker")
     message("msg_copy", "ses_child", "assistant", 0, modelId="GLM-5.3", tokens=tokens,
             metadata={"forkOrigin": {"sessionId": "ses_one", "messageId": "msg_original"}})
     message("msg_runtime", "ses_child", "user", 1, synthetic=True, semantics={"origin": "agent_runtime"})
@@ -105,6 +116,11 @@ INSERT INTO zcode_database_identity VALUES('session','synthetic-database-generat
         elif command == "uncommitted":
             message("msg_uncommitted", "ses_one", "user", 4)
             part("part_uncommitted", "msg_uncommitted", "ses_one", 0, type="text", text="uncommitted secret")
+        elif command == "large-tool":
+            for index in range(6):
+                part(f"part_large_tool_{index}", "msg_child_new", "ses_child", index, type="tool", tool="Read",
+                     state={"status": "completed", "input": {}, "output": "x" * (96 << 10)})
+            database.commit()
         elif command == "rollback":
             database.rollback()
         elif command == "checkpoint":
