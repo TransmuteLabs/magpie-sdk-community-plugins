@@ -482,6 +482,7 @@ func coreManifest(siteCN, siteAI Site) sdk.Manifest {
 				sdk.ModelDiscovery,
 				sdk.UsageReporter,
 				sdk.RequestPolicy,
+				sdk.RequestHandoff,
 				sdk.ProviderSignIn,
 				sdk.ProviderSavedSignIn,
 				sdk.ModuleRPC,

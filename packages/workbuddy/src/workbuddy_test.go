@@ -523,10 +523,14 @@ func TestModelsPromotionsAndFreeOnly(t *testing.T) {
 		},
 	}
 	var chatHits atomic.Int32
+	var catalogUnavailable atomic.Bool
 	factory := func(string) (Doer, func(), error) {
 		return testDoer(func(req *http.Request) (*http.Response, error) {
 			switch req.URL.Path {
 			case "/v3/config":
+				if catalogUnavailable.Load() {
+					return jsonResponse(http.StatusServiceUnavailable, map[string]any{"error": "config offline"}, nil), nil
+				}
 				return jsonResponse(200, configPayload, nil), nil
 			case "/v2/chat/completions":
 				chatHits.Add(1)
@@ -557,26 +561,57 @@ func TestModelsPromotionsAndFreeOnly(t *testing.T) {
 		t.Fatalf("free_only should list only always-free model (excluding night-free), got: %+v", modelsRes.Models)
 	}
 
-	execFrame, execData := harness.invoke(sdk.MethodProviderExecute, sdk.Scope{
+	scope := sdk.Scope{
 		Provider:   ProviderWorkBuddy,
 		Account:    "acct-100",
 		Generation: 1,
-	}, sdk.ExecuteRequest{
-		Protocol: "chat",
-		Model:    "glm-5.0-night",
-		Body:     []byte(`{"model":"glm-5.0-night","messages":[{"role":"user","content":"hi"}]}`),
-	}, &cred)
-	if execFrame.Error != nil {
-		t.Fatalf("execute returned protocol error instead of 404 payload: %v", execFrame.Error)
 	}
-	var execRes sdk.ExecuteResult
-	_ = json.Unmarshal(execFrame.Result, &execRes)
-	if execRes.Status != 404 || execRes.Headers.Get("X-Magpie-Sign-In") != "kept" {
-		t.Fatalf("expected 404 with X-Magpie-Sign-In: kept, got status=%d hdr=%v body=%s", execRes.Status, execRes.Headers, string(execData))
+	execute := func(selected sdk.Scope, model string, credential *Credential) (sdk.ExecuteResult, []byte) {
+		t.Helper()
+		frame, body := harness.invoke(sdk.MethodProviderExecute, selected, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    model,
+			Body:     rawJSON(map[string]any{"model": model, "messages": []map[string]string{{"role": "user", "content": "hi"}}}),
+		}, credential)
+		var result sdk.ExecuteResult
+		if err := json.Unmarshal(frame.Result, &result); frame.Error != nil || err != nil {
+			t.Fatalf("execute returned invalid result: rpc=%v decode=%v", frame.Error, err)
+		}
+		return result, body
 	}
-	if chatHits.Load() != 0 {
-		t.Fatalf("paid model request should never be sent when free_only is on; hits=%d", chatHits.Load())
+	for _, scenario := range []struct {
+		name, code, model string
+		cold              bool
+	}{
+		{name: "paid model", code: "workbuddy-model-not-free", model: "glm-5.0-night"},
+		{name: "unavailable catalog", code: "workbuddy-catalog-unavailable", model: "deepseek-v4.1-flash", cold: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			selected, credential := scope, cred
+			if scenario.cold {
+				selected.Account = "acct-200"
+				credential.UID = "uid-200"
+				catalogUnavailable.Store(true)
+				defer catalogUnavailable.Store(false)
+			}
+			eventsBefore := len(harness.events)
+			result, body := execute(selected, scenario.model, &credential)
+			if chatHits.Load() != 0 {
+				t.Fatalf("free-only admission dispatched a chat: %d", chatHits.Load())
+			}
+			if result.Status != http.StatusTooManyRequests || result.Outcome != "not-started" || result.Refusal == nil ||
+				result.Refusal.Facts.Phase != "admission" || result.Refusal.Facts.Code != scenario.code ||
+				len(harness.events) != eventsBefore || len(body) != 0 {
+				t.Fatalf("free-only refusal did not hand off before output: status=%d outcome=%q events=%d", result.Status, result.Outcome, len(harness.events)-eventsBefore)
+			}
+		})
 	}
+	t.Run("confirmed free model", func(t *testing.T) {
+		result, _ := execute(scope, "deepseek-v4.1-flash", &cred)
+		if result.Status != http.StatusOK || result.Outcome != "completed" || chatHits.Load() != 1 {
+			t.Fatalf("confirmed free model: status=%d outcome=%q sends=%d", result.Status, result.Outcome, chatHits.Load())
+		}
+	})
 }
 
 func TestRequestRewritesRetriesAndTelemetry(t *testing.T) {

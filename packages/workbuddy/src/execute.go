@@ -23,38 +23,6 @@ type syntheticReply struct {
 	Body    []byte
 }
 
-func notFreePayload(site Site, model, why string) syntheticReply {
-	label := model
-	if label == "" {
-		label = "(none)"
-	}
-	var msg, code string
-	status := http.StatusNotFound
-	if why != "" {
-		status = http.StatusServiceUnavailable
-		code = "free_only_unknown"
-		msg = fmt.Sprintf(`%s's model list couldn't be read (%s), so whether model %s is free is unknown; with "Free models only" on it isn't sent`, site.Name, why, label)
-	} else {
-		code = "model_not_found"
-		msg = fmt.Sprintf(`model %s is not available while "Free models only" is on: %s charges for it. Turn the switch off in %s's provider settings to use it`, label, site.Name, site.Name)
-	}
-	body, _ := json.Marshal(map[string]any{
-		"error": map[string]any{
-			"message": msg,
-			"type":    "invalid_request_error",
-			"code":    code,
-		},
-	})
-	return syntheticReply{
-		Status: status,
-		Headers: http.Header{
-			"Content-Type":     {"application/json"},
-			"X-Magpie-Sign-In": {"kept"},
-		},
-		Body: body,
-	}
-}
-
 func emitSyntheticReply(ctx context.Context, stream *sdk.Stream, opID string, reply syntheticReply) (sdk.ExecuteResult, error) {
 	hdr := cloneHeaders(reply.Headers)
 	if hdr.Get("Content-Type") == "" {
@@ -460,7 +428,11 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	if owner.freeOnly(ctx, site) {
 		list, listErr := owner.listedModels(ctx, stream, site, active, false)
 		if listErr != nil {
-			return emitSyntheticReply(ctx, stream, call.Scope.Operation, notFreePayload(site, modelID, listErr.Error()))
+			if err := ctx.Err(); err != nil {
+				return sdk.ExecuteResult{}, err
+			}
+			return sdk.HandoffExecution("workbuddy-free-only", "workbuddy-catalog-unavailable",
+				"WorkBuddy cannot verify that this model is free while its catalog is unavailable", nil), nil
 		}
 		isFree := false
 		for _, item := range list {
@@ -470,7 +442,8 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 			}
 		}
 		if !isFree {
-			return emitSyntheticReply(ctx, stream, call.Scope.Operation, notFreePayload(site, modelID, ""))
+			return sdk.HandoffExecution("workbuddy-free-only", "workbuddy-model-not-free",
+				"WorkBuddy does not list this model as free under the Free models only setting", nil), nil
 		}
 	}
 
