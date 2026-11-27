@@ -157,23 +157,50 @@ type creditBatch struct {
 }
 
 type accountState struct {
-	mu               sync.Mutex
-	benefitModels    map[string]bool
-	benefitModelsGen uint64
-	hasBenefitSet    bool
-	benefit          map[string]bool
-	hasActiveBen     bool
-	regular          map[string]bool
-	hasRegular       bool
-	noBenefit        map[string]bool
-	aliasRefusals    map[string]bool
-	claim            *claimState
-	daily            *dailyReadState
-	dailyRead        *dailyReadState
-	agentID          string
-	batches          []creditBatch
-	batchesAt        int64
-	gate             chan struct{}
+	mu                         sync.Mutex
+	benefitModels              map[string]bool
+	benefitModelsGen           uint64
+	hasBenefitSet              bool
+	benefit                    map[string]bool
+	hasActiveBen               bool
+	regular                    map[string]bool
+	hasRegular                 bool
+	noBenefit                  map[string]bool
+	aliasRefusals              map[string]bool
+	claim                      *claimState
+	daily                      *dailyReadState
+	dailyRead                  *dailyReadState
+	paidDownshiftGen           uint64
+	paidDownshiftDay           string
+	paidDownshiftModels        map[string]bool
+	paidDownshiftStoredRegular map[string]bool
+	agentID                    string
+	batches                    []creditBatch
+	batchesAt                  int64
+	gate                       chan struct{}
+}
+
+type accountStateKey struct {
+	account    string
+	generation uint64
+}
+
+func (st *accountState) mergePaidDownshiftLocked(gen uint64, day string, models map[string]bool, replace bool, storedRegular bool) {
+	reset := st.paidDownshiftGen != gen || st.paidDownshiftDay != day
+	if reset || replace || st.paidDownshiftModels == nil {
+		st.paidDownshiftModels = make(map[string]bool, len(models))
+	}
+	if reset || (replace && storedRegular) || st.paidDownshiftStoredRegular == nil {
+		st.paidDownshiftStoredRegular = make(map[string]bool, len(models))
+	}
+	st.paidDownshiftGen = gen
+	st.paidDownshiftDay = day
+	for id := range models {
+		st.paidDownshiftModels[id] = true
+		if storedRegular {
+			st.paidDownshiftStoredRegular[id] = true
+		}
+	}
 }
 
 type oaRatesEntry struct {
@@ -197,7 +224,7 @@ type oauthPending struct {
 type module struct {
 	options   ModuleOptions
 	mu        sync.Mutex
-	accounts  map[string]*accountState
+	accounts  map[accountStateKey]*accountState
 	oaRates   map[string]oaRatesEntry
 	phones    map[string]phoneEntry
 	oauthFlow map[string]*oauthPending
@@ -259,7 +286,7 @@ func NewModule(options ModuleOptions) sdk.Module {
 	}
 	owner := &module{
 		options:   options,
-		accounts:  map[string]*accountState{},
+		accounts:  map[accountStateKey]*accountState{},
 		oaRates:   map[string]oaRatesEntry{},
 		phones:    map[string]phoneEntry{},
 		oauthFlow: map[string]*oauthPending{},
@@ -301,7 +328,7 @@ func coreManifest() sdk.Manifest {
 		Runtime: "native",
 		Entry:   entry,
 		Contract: sdk.Contract{
-			Version: sdk.APIVersion{Major: 1, Minor: 12},
+			Version: sdk.APIVersion{Major: 1, Minor: sdk.UsageStateCASAPIMinor},
 			Capabilities: []sdk.Capability{
 				sdk.AccountAuth,
 				sdk.OutboundExecutor,
@@ -314,7 +341,7 @@ func coreManifest() sdk.Manifest {
 				sdk.ModuleRPC,
 			},
 		},
-		Compatibility: &sdk.Compatibility{HostAPI: "^1.12", NativeABI: 1},
+		Compatibility: &sdk.Compatibility{HostAPI: "^1.21", NativeABI: 1},
 		Actions: []sdk.ActionDescriptor{
 			{
 				ID:          "account.checkin",
@@ -392,10 +419,11 @@ func (owner *module) stationOf(cred *CodeArtsCredential) Station {
 	return DefaultStations()["mainland"]
 }
 
-func (owner *module) stateFor(key string) *accountState {
+func (owner *module) stateFor(key string, gen uint64) *accountState {
 	owner.mu.Lock()
 	defer owner.mu.Unlock()
-	if st, ok := owner.accounts[key]; ok {
+	stateKey := accountStateKey{account: key, generation: gen}
+	if st, ok := owner.accounts[stateKey]; ok {
 		return st
 	}
 	st := &accountState{
@@ -403,7 +431,7 @@ func (owner *module) stateFor(key string) *accountState {
 		aliasRefusals: map[string]bool{},
 		gate:          make(chan struct{}, AccountMaxInflight),
 	}
-	owner.accounts[key] = st
+	owner.accounts[stateKey] = st
 	return st
 }
 

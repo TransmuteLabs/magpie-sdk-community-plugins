@@ -3,7 +3,7 @@
   "plugin": {
     "id": "codearts",
     "version": "0.1.0",
-    "sdkMinimum": "1.12",
+    "sdkMinimum": "1.21",
     "nativeABI": 1
   },
   "sources": [

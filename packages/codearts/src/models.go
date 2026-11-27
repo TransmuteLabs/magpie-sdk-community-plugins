@@ -850,6 +850,6 @@ func (owner *module) models(ctx context.Context, call sdk.Call, stream *sdk.Stre
 		return sdk.ModelsResult{Models: codeArtsFallbackModels()}, nil
 	}
 	id, _ := AccountIdentityOf(cred)
-	st := owner.stateFor(firstOf(call.Scope.Account, id, cred.AccessKeyID))
+	st := owner.stateFor(firstOf(call.Scope.Account, id, cred.AccessKeyID), call.Scope.Generation)
 	return sdk.ModelsResult{Models: owner.fetchCodeArtsModels(ctx, stream, cred, st)}, nil
 }

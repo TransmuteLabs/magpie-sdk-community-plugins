@@ -52,9 +52,15 @@ func (st *accountState) isRegularModel(model string) bool {
 	return st.regular[model]
 }
 
-func (st *accountState) isDailyExhaustedForAuto(model string, useBenefit bool, day string) (exhausted bool, allowedPaid bool) {
+func (st *accountState) isDailyExhaustedForAuto(model string, useBenefit bool, gen uint64, day string) (exhausted bool, allowedPaid bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if st.paidDownshiftGen == gen && st.paidDownshiftDay == day && st.paidDownshiftModels[model] {
+		if st.hasRegular {
+			return true, st.regular[model]
+		}
+		return true, st.paidDownshiftStoredRegular[model]
+	}
 	if (useBenefit || (st.hasActiveBen && st.benefit[model])) &&
 		st.daily != nil && st.daily.Day == day && st.daily.Window != nil && st.daily.Window.Used >= 100 {
 		return true, st.hasRegular && st.regular[model]
@@ -173,7 +179,7 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 	}
 
 	id, _ := AccountIdentityOf(cred)
-	st := owner.stateFor(firstOf(call.Scope.Account, id, cred.AccessKeyID))
+	st := owner.stateFor(firstOf(call.Scope.Account, id, cred.AccessKeyID), call.Scope.Generation)
 	release, err := st.acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -197,7 +203,19 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 		}
 		exhausted, allowedPaid := false, true
 		if !benefitOnly {
-			exhausted, allowedPaid = st.isDailyExhaustedForAuto(model, useBenefit, day)
+			if hasDurableScope(stream, call.Scope) {
+				_, persistedModels, persistedErr := readPaidDownshift(ctx, stream, day)
+				if persistedErr != nil {
+					if attempt == 0 {
+						return benefitHandoff(), nil
+					}
+					return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusNotFound, "", benefitUnavailableMessage, nil)
+				}
+				st.mu.Lock()
+				st.mergePaidDownshiftLocked(call.Scope.Generation, day, persistedModels, true, true)
+				st.mu.Unlock()
+			}
+			exhausted, allowedPaid = st.isDailyExhaustedForAuto(model, useBenefit, call.Scope.Generation, day)
 			if exhausted && !allowedPaid {
 				if attempt == 0 {
 					return benefitHandoff(), nil
