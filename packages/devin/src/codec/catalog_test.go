@@ -266,7 +266,10 @@ func TestCatalogReplyKeepsMagpieLabelsAndRouteIDs(t *testing.T) {
 		{"id":"beta/shared","object":"model","display_name":"Shared","magpie_label":"Shared · Beta"},
 		{"id":"group/shared","object":"model","display_name":"Shared","magpie_label":"Shared · routing group"},
 		{"id":"alias","object":"model","display_name":"Alias","magpie_label":null},
-		{"id":"fallback","object":"model","magpie_label":"Only Magpie label"}
+		{"id":"fallback","object":"model","magpie_label":"Only Magpie label"},
+		{"id":"alpha/bare","object":"model","display_name":"Bare","magpie_label":"Bare · Alpha"},
+		{"id":"bare","object":"model","display_name":"Bare","magpie_label":"Bare · Alpha"},
+		{"id":"reserved","object":"model","magpie_label":"Bare · Alpha · alpha/bare"}
 	]}`
 	for _, kind := range []CatalogKind{CliModels, CommandModels} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -285,6 +288,9 @@ func TestCatalogReplyKeepsMagpieLabelsAndRouteIDs(t *testing.T) {
 				{"Shared · routing group", "group/shared"},
 				{"Alias", "alias"},
 				{"Only Magpie label", "fallback"},
+				{"Bare · Alpha · alpha/bare (2)", "alpha/bare"},
+				{"Bare · Alpha · bare", "bare"},
+				{"Bare · Alpha · alpha/bare", "reserved"},
 			}
 			root, err := readMessage(writer.Body.Bytes(), map[int]int{1: 2 | repeated})
 			if err != nil || writer.Code != http.StatusOK || len(root[1]) != len(want) {

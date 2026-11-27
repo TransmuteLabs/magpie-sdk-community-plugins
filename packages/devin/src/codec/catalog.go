@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -392,7 +393,17 @@ func encodeCatalog(body []byte, kind CatalogKind) ([]byte, error) {
 	if json.Unmarshal(root["data"], &rows) != nil || rows == nil {
 		return nil, errors.New("expected canonical model list data array")
 	}
-	var native []byte
+	type catalogModel struct {
+		id, label, description string
+		window, output         int32
+		images                 bool
+	}
+	var entries []catalogModel
+	var labels map[string]int
+	if kind != ModelStatuses {
+		entries = make([]catalogModel, 0, len(rows))
+		labels = make(map[string]int, len(rows))
+	}
 	seen := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		model, err := catalogObject(row)
@@ -434,27 +445,46 @@ func encodeCatalog(body []byte, kind CatalogKind) ([]byte, error) {
 		if kind == ModelStatuses {
 			continue
 		}
+		entries = append(entries, catalogModel{
+			id: id, label: label, description: description,
+			window: window, output: output, images: images,
+		})
+		labels[label]++
+	}
+	var native []byte
+	for _, entry := range entries {
+		label := entry.label
+		// A bare alias may intentionally reuse its qualified route's label.
+		// Reserve the catalog's original labels before adding route suffixes.
+		if labels[label] > 1 {
+			base := label + " · " + entry.id
+			label = base
+			for suffix := 2; labels[label] != 0; suffix++ {
+				label = base + " (" + strconv.Itoa(suffix) + ")"
+			}
+			labels[label] = 1
+		}
 		config := addText(nil, 1, label)
 		config = addNumber(config, 4, 0)
 		supportsImages := uint64(0)
-		if images {
+		if entry.images {
 			supportsImages = 1
 		}
 		config = addNumber(config, 5, supportsImages)
-		if window > 0 {
-			config = addNumber(config, 18, uint64(window))
+		if entry.window > 0 {
+			config = addNumber(config, 18, uint64(entry.window))
 		}
-		config = addText(config, 22, id)
+		config = addText(config, 22, entry.id)
 		var info []byte
-		if window > 0 {
-			info = addNumber(info, 4, uint64(window))
+		if entry.window > 0 {
+			info = addNumber(info, 4, uint64(entry.window))
 		}
-		if output > 0 {
-			info = addNumber(info, 13, uint64(output))
+		if entry.output > 0 {
+			info = addNumber(info, 13, uint64(entry.output))
 		}
 		info = addNumber(info, 25, 0)
 		config = addBytes(config, 23, info)
-		config = addText(config, 27, description)
+		config = addText(config, 27, entry.description)
 		size := 1 + len(binary.AppendUvarint(nil, uint64(len(config)))) + len(config)
 		if size > maxBody-len(native) {
 			return nil, &sdk.Error{Status: 413, Message: "native model catalog exceeds limit"}
