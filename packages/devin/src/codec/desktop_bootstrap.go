@@ -176,6 +176,14 @@ func DesktopLocalUserStatus() []byte {
 	return addBytes(addBytes(nil, 1, user), 2, plan)
 }
 
+func DesktopProfileKey(body []byte) (string, error) {
+	fields, err := readMessage(body, map[int]int{1: textField})
+	if err != nil || fields.text(1) == "" {
+		return "", errors.New("invalid Desktop profile request")
+	}
+	return fields.text(1), nil
+}
+
 func DesktopRegistrationCode(body []byte) (string, error) {
 	fields, err := readMessage(body, map[int]int{1: textField})
 	if err != nil || fields.text(1) == "" {

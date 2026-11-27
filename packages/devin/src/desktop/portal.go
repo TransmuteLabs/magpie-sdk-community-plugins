@@ -25,6 +25,8 @@ const (
 	nativePrefix  = "/_route/api_server"
 	healthPath    = "/api/healthz"
 	pingPath      = "/exa.api_server_pb.ApiServerService/Ping"
+	statusPath    = "/exa.api_server_pb.ApiServerService/GetStatus"
+	profilePath   = "/exa.seat_management_pb.SeatManagementService/GetProfileData"
 	maxUnaryBody  = 1 << 20
 	maxStreamBody = (16 << 20) + 5
 )
@@ -154,7 +156,7 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	}
 	status, streaming := path == codec.UserStatus.Path(), path == codec.Path
 	ping := path == pingPath
-	localAccount := status || path == codec.TeamSettings.Path()
+	localAccount := status || path == codec.TeamSettings.Path() || path == statusPath || path == profilePath
 	if request.URL.Path != healthPath && !ping && !localAccount && !streaming && !desktopCatalog(path) ||
 		request.URL.RawQuery != "" || request.URL.ForceQuery {
 		http.NotFound(writer, request)
@@ -229,6 +231,8 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	var credential string
 	switch path {
 	case codec.CliModelsSitePath, codec.CommandModelsSitePath, codec.CascadeModelsSitePath:
+	case profilePath:
+		credential, err = codec.DesktopProfileKey(body)
 	default:
 		if streaming && len(body) > 0 && body[0] == 1 &&
 			!strings.EqualFold(request.Header.Get("Connect-Content-Encoding"), "gzip") {
@@ -236,10 +240,10 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 			return
 		}
 		credential, body, err = codec.DesktopRequest(body, streaming)
-		if err != nil {
-			connectError(writer, http.StatusBadRequest, "invalid_argument")
-			return
-		}
+	}
+	if err != nil {
+		connectError(writer, http.StatusBadRequest, "invalid_argument")
+		return
 	}
 	if !portal.authorized(request.Header, credential) {
 		connectError(writer, http.StatusUnauthorized, "unauthenticated")

@@ -52,6 +52,8 @@ Replace `all` with exact model or group IDs to restrict that catalog.
 The key's other account and group policies still apply. Keep the gateway
 on loopback. The portal sends the dedicated Magpie key for both catalog
 and chat. The Desktop credential stays at the portal.
+The portal returns empty local status notices and profile data after validating
+the Desktop credential. These requests do not reach the Magpie gateway.
 Receipt `af61b471` verifies the ordinary install, stdin key creation
 and that scope through the standalone portal: one listed model, no
 provider dispatch for the excluded model and one successful native turn.

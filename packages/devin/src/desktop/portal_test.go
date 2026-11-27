@@ -152,6 +152,11 @@ func TestDesktopPortalNativeAuthorizationAndUnaryGzip(t *testing.T) {
 	}
 	nativeAuth := "Basic " + clientKey + "-" + clientKey
 	nativeBody := compressed(metadataMessage(clientKey))
+	profileBody := func(key string) []byte {
+		return append(binary.AppendUvarint([]byte{0x0a}, uint64(len(key))), key...)
+	}
+	const localStatus = "/exa.api_server_pb.ApiServerService/GetStatus"
+	const localProfile = "/exa.seat_management_pb.SeatManagementService/GetProfileData"
 	for _, test := range []struct {
 		name, path, authorization, encoding string
 		body                                []byte
@@ -159,6 +164,13 @@ func TestDesktopPortalNativeAuthorizationAndUnaryGzip(t *testing.T) {
 	}{
 		{"native user status", codec.UserStatus.Path(), nativeAuth, "", metadataMessage(clientKey), http.StatusOK},
 		{"native gzip catalog", codec.CommandModelsPath, nativeAuth, "gzip", nativeBody, http.StatusOK},
+		{"local status", nativePrefix + localStatus, nativeAuth, "gzip", nativeBody, http.StatusOK},
+		{"local status wrong key", localStatus, "", "gzip", compressed(metadataMessage(gatewayKey)), http.StatusUnauthorized},
+		{"local profile", localProfile, nativeAuth, "", profileBody(clientKey), http.StatusOK},
+		{"local profile body key", nativePrefix + localProfile, "", "", profileBody(clientKey), http.StatusOK},
+		{"local profile wrong key", localProfile, nativeAuth, "", profileBody(gatewayKey), http.StatusUnauthorized},
+		{"local profile missing key", localProfile, nativeAuth, "", nil, http.StatusBadRequest},
+		{"local profile repeated key", localProfile, nativeAuth, "", append(profileBody(clientKey), profileBody(clientKey)...), http.StatusBadRequest},
 		{"mismatched native key", codec.UserStatus.Path(), "Basic " + clientKey + "-" + gatewayKey, "", metadataMessage(clientKey), http.StatusUnauthorized},
 		{"mismatched metadata", codec.UserStatus.Path(), nativeAuth, "", metadataMessage(gatewayKey), http.StatusUnauthorized},
 		{"malformed gzip", codec.CommandModelsPath, nativeAuth, "gzip", nativeBody[:len(nativeBody)-1], http.StatusBadRequest},
@@ -167,7 +179,9 @@ func TestDesktopPortalNativeAuthorizationAndUnaryGzip(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := portalRequest(t, t.Context(), frontend.URL+test.path, test.body, false)
-			request.Header.Set("Authorization", test.authorization)
+			if test.authorization != "" {
+				request.Header.Set("Authorization", test.authorization)
+			}
 			if test.encoding != "" {
 				request.Header.Set("Content-Encoding", test.encoding)
 			}
@@ -178,6 +192,16 @@ func TestDesktopPortalNativeAuthorizationAndUnaryGzip(t *testing.T) {
 			defer response.Body.Close()
 			if response.StatusCode != test.want {
 				t.Fatalf("status = %d, want %d", response.StatusCode, test.want)
+			}
+			if test.want == http.StatusOK &&
+				(request.URL.Path == localProfile || request.URL.Path == nativePrefix+localProfile ||
+					request.URL.Path == nativePrefix+localStatus) {
+				payload, err := io.ReadAll(response.Body)
+				if err != nil || len(payload) != 0 ||
+					response.Header.Get("Content-Type") != "application/proto" ||
+					response.Header.Get("Cache-Control") != "no-store" {
+					t.Fatalf("want empty uncached unary protobuf, got %d bytes, read error %v", len(payload), err)
+				}
 			}
 		})
 	}
