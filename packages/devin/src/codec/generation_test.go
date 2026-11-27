@@ -156,6 +156,91 @@ func TestDesktopResumeIgnoresOnlyAssistantGenerationModel(t *testing.T) {
 	}
 }
 
+func TestDesktopSwitchModelKeepsVisibleHistory(t *testing.T) {
+	const selected = "fixture/next-model"
+	const previous = "fixture/first-model"
+	const oldThought = "old private thought"
+	const oldSignature = "old private signature"
+	const unsignedThought = "old unsigned thought"
+	toolCall := join(fixtureText(1, "read-1"), fixtureText(2, "read"), fixtureText(3, `{}`))
+	signed := func(model, content, thought, signature string, extra ...[]byte) []byte {
+		parts := append([][]byte{fixtureText(11, thought), fixtureText(12, signature), fixtureText(18, "sealed")}, extra...)
+		if model != "" {
+			parts = append(parts, fixtureText(22, model))
+		}
+		return fixtureText(3, string(fixturePrompt(2, content, parts...)))
+	}
+	for _, test := range []struct {
+		name        string
+		origin      string
+		retainClaim bool
+	}{
+		{name: "different model"},
+		{name: "history also includes the selected model", origin: selected, retainClaim: true},
+		{name: "history also includes an ambiguous origin", retainClaim: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			parts := [][]byte{fixtureText(21, selected),
+				signed(previous, "", oldThought, oldSignature),
+				signed(previous, "visible answer", oldThought, oldSignature, fixtureText(6, string(toolCall))),
+				fixtureText(3, string(fixturePrompt(4, "visible tool result", fixtureText(7, "read-1")))),
+				fixtureText(3, string(fixturePrompt(2, "visible unsigned answer", fixtureText(11, unsignedThought), fixtureText(22, previous)))),
+			}
+			if test.retainClaim {
+				parts = append(parts, signed(test.origin, "retained answer", "retained thought", "retained signature"))
+			}
+			parts = append(parts, fixtureText(3, string(fixturePrompt(1, "continue after switch"))))
+			body := fixtureFrame(0, fixtureRequest(parts...))
+			request, envelope, err := DecodeDesktopChat(t.Context(), fixtureHeaders(), body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, forbidden := range []string{oldThought, oldSignature, unsignedThought, previous} {
+				if strings.Contains(string(request.Body), forbidden) || strings.Contains(string(envelope.Payload), forbidden) {
+					t.Fatalf("previous model's private history was retained: %q", forbidden)
+				}
+			}
+			var canonical struct {
+				Model    string
+				Messages []struct {
+					Role, Content string
+					ToolCallID    string                `json:"tool_call_id"`
+					ToolCalls     []struct{ ID string } `json:"tool_calls"`
+				}
+			}
+			if err := json.Unmarshal(request.Body, &canonical); err != nil {
+				t.Fatal(err)
+			}
+			count := 5
+			if test.retainClaim {
+				count++
+			}
+			if canonical.Model != selected || len(canonical.Messages) != count ||
+				canonical.Messages[1].Role != "assistant" || canonical.Messages[1].Content != "visible answer" ||
+				len(canonical.Messages[1].ToolCalls) != 1 || canonical.Messages[1].ToolCalls[0].ID != "read-1" ||
+				canonical.Messages[2].Role != "tool" || canonical.Messages[2].Content != "visible tool result" ||
+				canonical.Messages[2].ToolCallID != "read-1" || canonical.Messages[3].Content != "visible unsigned answer" ||
+				canonical.Messages[count-1].Content != "continue after switch" {
+				t.Fatalf("ordinary Desktop history changed: %s", request.Body)
+			}
+			if test.retainClaim {
+				if len(envelope.Claims) != 1 || envelope.Claims[0].Model != test.origin ||
+					envelope.Claims[0].Digest != SignatureDigest([]byte("retained signature")) ||
+					!strings.Contains(string(envelope.Payload), "retained signature") ||
+					!strings.Contains(string(envelope.Payload), "visible unsigned answer") ||
+					!strings.Contains(string(envelope.Payload), "visible tool result") {
+					t.Fatal("same-model or ambiguous origin no longer requires native verification")
+				}
+			} else if len(envelope.Claims) != 0 || len(envelope.Payload) != 0 {
+				t.Fatal("explicit model switch still requires the previous native executor")
+			}
+			if _, err := (Adapter{}).Decode(t.Context(), fixtureHeaders(), body); err == nil {
+				t.Fatal("ordinary Devin ingress accepted unverified signed history")
+			}
+		})
+	}
+}
+
 func TestRecoveredSessionTrajectoryAndPlanner(t *testing.T) {
 	reference := join(fixtureText(1, "trace-fixture"), fixtureNumber(2, 3), fixtureNumber(3, 4), fixtureNumber(4, 14))
 	body := fixtureFrame(0, fixtureRequest(

@@ -33,23 +33,25 @@ provider in this Magpie profile. See the [account guide](ONBOARDING.md).
 The Desktop enrollment code authenticates only to the portal; it does
 not sign the provider in or give it a Devin account.
 
-Choose a single model listed by `magpie models`. Create a separate gateway
-key using a private random value already held in `MAGPIE_GATEWAY_KEY`.
+Create a separate gateway key using a private random value already held
+in `MAGPIE_GATEWAY_KEY`. Desktop gets the chat catalog that Magpie lists
+for this key, including available providers, aliases and routing groups.
 The add command echoes the key, so discard its output. Obtain
 `DESKTOP_KEY_ID` from the ID column of the `Desktop portal` row, not from
-the key itself. Set `DESKTOP_MODEL` to its exact `provider/model` value:
+the key itself.
 
 ```sh
 printf '%s\n' "$MAGPIE_GATEWAY_KEY" |
   magpie gateway-key add 'Desktop portal' --key - >/dev/null
 magpie gateway-key list
-magpie gateway-key models "$DESKTOP_KEY_ID" "$DESKTOP_MODEL"
+magpie gateway-key models "$DESKTOP_KEY_ID" all
 MAGPIE_ADDR=127.0.0.1:3425 magpie serve
 ```
 
-Keep that process running in its own terminal. Do not run an unscoped
-portal key. The portal forwards the scoped Magpie key and not the
-Desktop credential; the catalog and chat both use the same policy.
+Replace `all` with exact model or group IDs to restrict that catalog.
+The key's other account and group policies still apply. Keep the gateway
+on loopback. The portal sends the dedicated Magpie key for both catalog
+and chat. The Desktop credential stays at the portal.
 Receipt `af61b471` verifies the ordinary install, stdin key creation
 and that scope through the standalone portal: one listed model, no
 provider dispatch for the excluded model and one successful native turn.
@@ -124,8 +126,8 @@ it does not register a Desktop agent or start either program.
    hexadecimal digits) in the portal's environment only. The portal
    must answer `GET /api/healthz` on both ports before you open Desktop.
    In Desktop's manual token form enter the single-use **local** code,
-   not a vendor credential. The model picker should show only the
-   selected Magpie model.
+   not a vendor credential. The model picker should show the chat catalog
+   returned by Magpie's `/v1/models` for the portal key.
 
 ## Open a local session
 
@@ -257,8 +259,12 @@ same signed history with its public model alias. The SDK requires its
 own executor and the current selected account, generation, caller and
 admitted model to match the earlier origin. It restores the verified
 native model UID, preserving the signed fields without forwarding the
-local alias, trajectory or portal credential. Unsigned requests retain
-ordinary routing. The restarted turn produced the exact native reply;
+local alias, trajectory or portal credential. When Desktop explicitly
+selects a different public model ID, only visible text and tools from
+replies tagged with the previous model follow it. Requests that still include
+signed history for the selected or an unspecified model require the
+original executor and its origin check. Unsigned requests keep ordinary
+routing. The restarted turn produced the exact native reply;
 Stop Devin reached the provider. See GUI receipt `9943fa49de0b` and
 Linux development kit `02c682559ffb`. This proves a development
 configuration using a synthetic provider, not integration with a live

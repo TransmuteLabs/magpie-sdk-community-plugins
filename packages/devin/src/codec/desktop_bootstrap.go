@@ -15,6 +15,13 @@ const desktopLocalName = "Magpie Local"
 
 type DesktopChatAdapter struct{ Adapter }
 
+type desktopHistory struct {
+	model          string
+	claims         []NativeClaim
+	foreignPrompts map[int]bool // prompt index; true when no visible content remains
+	signed         bool
+}
+
 func (DesktopChatAdapter) ID() string   { return "devin.desktop-local" }
 func (DesktopChatAdapter) Path() string { return DesktopChatPath }
 
@@ -29,6 +36,45 @@ func DecodeDesktopChat(ctx context.Context, header http.Header, body []byte) (pr
 		return protocolext.Request{}, NativeEnvelope{}, err
 	}
 	return request, envelope, nil
+}
+
+func desktopNativePayload(payload []byte, foreignPrompts map[int]bool) ([]byte, error) {
+	chunks, err := orderedChunks(payload)
+	if err != nil {
+		return nil, err
+	}
+	var result []byte
+	index := 0
+	for _, chunk := range chunks {
+		if chunk.number == 1 || chunk.number == 15 {
+			continue
+		}
+		if chunk.number == 3 {
+			empty, omit := foreignPrompts[index]
+			index++
+			if omit {
+				if empty {
+					continue
+				}
+				parts, err := orderedChunks(chunk.value)
+				if err != nil {
+					return nil, err
+				}
+				var visible []byte
+				for _, part := range parts {
+					switch part.number {
+					case 11, 12, 18, 22: // thinking, signature, format and origin
+					default:
+						visible = append(visible, part.raw...)
+					}
+				}
+				result = addBytes(result, 3, visible)
+				continue
+			}
+		}
+		result = append(result, chunk.raw...)
+	}
+	return result, nil
 }
 
 func ReplaceDesktopHistoryAliases(payload []byte, publicModel, nativeModel string, origins map[string]string) ([]byte, error) {

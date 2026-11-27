@@ -66,11 +66,11 @@ func decodeChat(ctx context.Context, h http.Header, body []byte, localDesktop bo
 	if err != nil {
 		return protocolext.Request{}, refusal(400, err.Error())
 	}
-	var claims *[]NativeClaim
+	var history *desktopHistory
 	if native != nil {
-		claims = &native.Claims
+		history = &desktopHistory{}
 	}
-	c, session, err := decodeRequestForClient(b, localDesktop, claims)
+	c, session, err := decodeRequestForClient(b, localDesktop, history)
 	if err != nil {
 		return protocolext.Request{}, refusal(400, "unsupported or malformed Devin request: "+err.Error())
 	}
@@ -81,16 +81,13 @@ func decodeChat(ctx context.Context, h http.Header, body []byte, localDesktop bo
 	if len(encoded) > maxBody {
 		return protocolext.Request{}, refusal(413, "translated conversation exceeds limit")
 	}
-	if native != nil && len(native.Claims) != 0 {
-		chunks, err := orderedChunks(b)
+	if history != nil && len(history.claims) != 0 {
+		payload, err := desktopNativePayload(b, history.foreignPrompts)
 		if err != nil {
 			return protocolext.Request{}, refusal(400, "invalid Desktop native request")
 		}
-		for _, chunk := range chunks {
-			if chunk.number != 1 && chunk.number != 15 {
-				native.Payload = append(native.Payload, chunk.raw...)
-			}
-		}
+		native.Payload = payload
+		native.Claims = history.claims
 		native.Projection = encoded
 		native.Model = c["model"].(string)
 		native.Session = session
@@ -125,7 +122,7 @@ func decodeRequest(b []byte) (map[string]any, string, error) {
 	return decodeRequestForClient(b, false, nil)
 }
 
-func decodeRequestForClient(b []byte, localDesktop bool, claims *[]NativeClaim) (map[string]any, string, error) {
+func decodeRequestForClient(b []byte, localDesktop bool, history *desktopHistory) (map[string]any, string, error) {
 	m, err := readMessage(b, map[int]int{1: 2, 2: textField, 3: 2 | repeated, 5: 0, 6: 0, 7: 0, 8: 2, 10: 2 | repeated, 11: 0, 12: 2, 13: 2, 14: textField, 15: 2, 16: textField, 17: textField, 18: 0, 19: 0, 20: 0, 21: textField, 22: textField, 27: textField, 28: textField})
 	if err != nil {
 		return nil, "", err
@@ -154,6 +151,9 @@ func decodeRequestForClient(b []byte, localDesktop bool, claims *[]NativeClaim) 
 	if strings.TrimSpace(model) == "" || strings.TrimSpace(model) != model || strings.ContainsAny(model, "\r\n\x00") {
 		return nil, "", fmt.Errorf("explicit model name or UID required; enum-only models are unsupported")
 	}
+	if history != nil {
+		history.model = model
+	}
 	if len(m[3]) > 2048 || len(m[10]) > 256 {
 		return nil, "", fmt.Errorf("too many prompts or tools")
 	}
@@ -176,10 +176,14 @@ func decodeRequestForClient(b []byte, localDesktop bool, claims *[]NativeClaim) 
 	// Validate call/result associations instead of manufacturing missing results.
 	pending, seen := map[string]bool{}, map[string]bool{}
 	conversation := false
-	for _, f := range m[3] {
-		msg, err := decodePromptForClient(f.b, localDesktop, claims)
+	for index, f := range m[3] {
+		msg, err := decodePromptForClient(f.b, localDesktop, history, index)
 		if err != nil {
 			return nil, "", err
+		}
+		if msg == nil {
+			conversation = true
+			continue
 		}
 		role := msg["role"].(string)
 		if role == "system" {
@@ -209,7 +213,7 @@ func decodeRequestForClient(b []byte, localDesktop bool, claims *[]NativeClaim) 
 		}
 		msgs = append(msgs, msg)
 	}
-	if claims != nil && len(*claims) != 0 && (m.number(5) != 0 || m.number(6) != 0) {
+	if history != nil && history.signed && (m.number(5) != 0 || m.number(6) != 0) {
 		return nil, "", fmt.Errorf("native internal-model or sampling selection is unsupported")
 	}
 	if len(msgs) == 0 || len(pending) > 0 {
@@ -324,26 +328,32 @@ func cacheOptions(b []byte) (map[string]string, error) {
 }
 
 func decodePrompt(b []byte) (map[string]any, error) {
-	return decodePromptForClient(b, false, nil)
+	return decodePromptForClient(b, false, nil, 0)
 }
 
-func decodePromptForClient(b []byte, localDesktop bool, claims *[]NativeClaim) (map[string]any, error) {
+func decodePromptForClient(b []byte, localDesktop bool, history *desktopHistory, index int) (map[string]any, error) {
 	m, err := readMessage(b, map[int]int{1: textField, 2: 0, 3: textField, 4: 0, 5: 0, 6: 2 | repeated, 7: textField, 8: 2, 9: 0, 10: 2 | repeated, 11: textField, 12: textField, 13: 0, 15: textField, 16: textField, 17: 2, 18: textField, 19: textField, 22: textField})
 	if err != nil {
 		return nil, err
 	}
 	// The canonical Chat parser reconstructs thinking text without its
 	// signature. Refuse signed history before a cross-protocol route can
-	// silently discard that state; unsigned thinking remains representable.
+	// silently discard that state. A Desktop model change explicitly
+	// discards thinking for the prior model, preserving its visible reply.
+	origin := m.text(22)
+	foreignModel := history != nil && m.number(2) == 2 && origin != "" && origin != history.model
 	if m.text(12) != "" || m.text(18) != "" {
-		if !localDesktop || claims == nil {
+		if history == nil {
 			return nil, fmt.Errorf("signed thinking history is unsupported by the Chat bridge")
 		}
 		if m.number(2) != 2 || m.text(11) == "" || m.text(12) == "" || m.text(18) != "sealed" {
 			return nil, fmt.Errorf("unsupported signed Desktop assistant history")
 		}
-		*claims = append(*claims, NativeClaim{Kind: "signature", Digest: SignatureDigest(m.data(12)),
-			Format: m.text(18), Model: m.text(22)})
+		history.signed = true
+		if !foreignModel {
+			history.claims = append(history.claims, NativeClaim{Kind: "signature", Digest: SignatureDigest(m.data(12)),
+				Format: m.text(18), Model: origin})
+		}
 	}
 	if m.number(4) > math.MaxUint32 || m.number(5) > 1 {
 		return nil, fmt.Errorf("invalid native prompt token count or telemetry flag")
@@ -427,7 +437,7 @@ func decodePromptForClient(b []byte, localDesktop bool, claims *[]NativeClaim) (
 	if len(calls) > 0 {
 		out["tool_calls"] = calls
 	}
-	if m.text(11) != "" {
+	if m.text(11) != "" && !foreignModel {
 		out["reasoning_content"] = m.text(11)
 	}
 	if len(m[8]) > 0 {
@@ -437,6 +447,16 @@ func decodePromptForClient(b []byte, localDesktop bool, claims *[]NativeClaim) (
 		}
 		if cache != nil {
 			out["cache_control"] = cache
+		}
+	}
+	if foreignModel {
+		if history.foreignPrompts == nil {
+			history.foreignPrompts = make(map[int]bool)
+		}
+		empty := m.text(3) == "" && len(calls) == 0
+		history.foreignPrompts[index] = empty
+		if empty {
+			return nil, nil
 		}
 	}
 	return out, nil
