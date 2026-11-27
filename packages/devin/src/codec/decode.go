@@ -82,7 +82,7 @@ func decodeChat(ctx context.Context, h http.Header, body []byte, localDesktop bo
 		return protocolext.Request{}, refusal(413, "translated conversation exceeds limit")
 	}
 	if history != nil && len(history.claims) != 0 {
-		payload, err := desktopNativePayload(b, history.foreignPrompts)
+		payload, err := desktopNativePayload(b, history.omitThinking)
 		if err != nil {
 			return protocolext.Request{}, refusal(400, "invalid Desktop native request")
 		}
@@ -336,13 +336,12 @@ func decodePromptForClient(b []byte, localDesktop bool, history *desktopHistory,
 	if err != nil {
 		return nil, err
 	}
-	// The canonical Chat parser reconstructs thinking text without its
-	// signature. Refuse signed history before a cross-protocol route can
-	// silently discard that state. A Desktop model change explicitly
-	// discards thinking for the prior model, preserving its visible reply.
+	// Signed Desktop thinking stays in the native envelope. The Chat
+	// projection is available to every provider selected for the turn.
 	origin := m.text(22)
 	foreignModel := history != nil && m.number(2) == 2 && origin != "" && origin != history.model
-	if m.text(12) != "" || m.text(18) != "" {
+	signed := m.text(12) != "" || m.text(18) != ""
+	if signed {
 		if history == nil {
 			return nil, fmt.Errorf("signed thinking history is unsupported by the Chat bridge")
 		}
@@ -437,7 +436,7 @@ func decodePromptForClient(b []byte, localDesktop bool, history *desktopHistory,
 	if len(calls) > 0 {
 		out["tool_calls"] = calls
 	}
-	if m.text(11) != "" && !foreignModel {
+	if m.text(11) != "" && !localDesktop {
 		out["reasoning_content"] = m.text(11)
 	}
 	if len(m[8]) > 0 {
@@ -449,15 +448,17 @@ func decodePromptForClient(b []byte, localDesktop bool, history *desktopHistory,
 			out["cache_control"] = cache
 		}
 	}
-	if foreignModel {
-		if history.foreignPrompts == nil {
-			history.foreignPrompts = make(map[int]bool)
+	empty := m.text(3) == "" && len(calls) == 0
+	// Unsigned thinking cannot be attributed to an executor when a
+	// group keeps its public model ID across providers.
+	if foreignModel || history != nil && !signed && m.text(11) != "" {
+		if history.omitThinking == nil {
+			history.omitThinking = make(map[int]bool)
 		}
-		empty := m.text(3) == "" && len(calls) == 0
-		history.foreignPrompts[index] = empty
-		if empty {
-			return nil, nil
-		}
+		history.omitThinking[index] = empty
+	}
+	if empty && (foreignModel || localDesktop && m.text(11) != "") {
+		return nil, nil
 	}
 	return out, nil
 }

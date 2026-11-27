@@ -16,10 +16,10 @@ const desktopLocalName = "Magpie Local"
 type DesktopChatAdapter struct{ Adapter }
 
 type desktopHistory struct {
-	model          string
-	claims         []NativeClaim
-	foreignPrompts map[int]bool // prompt index; true when no visible content remains
-	signed         bool
+	model        string
+	claims       []NativeClaim
+	omitThinking map[int]bool // prompt index; true when no visible content remains
+	signed       bool
 }
 
 func (DesktopChatAdapter) ID() string   { return "devin.desktop-local" }
@@ -38,7 +38,7 @@ func DecodeDesktopChat(ctx context.Context, header http.Header, body []byte) (pr
 	return request, envelope, nil
 }
 
-func desktopNativePayload(payload []byte, foreignPrompts map[int]bool) ([]byte, error) {
+func desktopNativePayload(payload []byte, omitThinking map[int]bool) ([]byte, error) {
 	chunks, err := orderedChunks(payload)
 	if err != nil {
 		return nil, err
@@ -50,7 +50,7 @@ func desktopNativePayload(payload []byte, foreignPrompts map[int]bool) ([]byte, 
 			continue
 		}
 		if chunk.number == 3 {
-			empty, omit := foreignPrompts[index]
+			empty, omit := omitThinking[index]
 			index++
 			if omit {
 				if empty {

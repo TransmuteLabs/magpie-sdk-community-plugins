@@ -72,6 +72,12 @@ func (store *bridgeStore) get(id string) (*nativeBridge, error) {
 	return bridge, nil
 }
 
+func (bridge *nativeBridge) releaseClaim() {
+	bridge.mu.Lock()
+	bridge.claimed = false
+	bridge.mu.Unlock()
+}
+
 func (store *bridgeStore) remove(bridge *nativeBridge) {
 	store.mu.Lock()
 	if store.rows[bridge.id] == bridge {
@@ -208,8 +214,12 @@ func (call *pairedCall) Decode(ctx context.Context, header http.Header, body []b
 	metadata, _ := json.Marshal(struct {
 		Handle string `json:"handle"`
 	}{bridge.id})
-	return protocolext.Request{Protocol: protocolext.Chat, Body: envelope.Projection, Session: envelope.Session, RequestID: bridge.id, Metadata: metadata,
-		Timeout: envelope.Timeout, Executor: protocolext.SameModuleExecutor}, nil
+	request := protocolext.Request{Protocol: protocolext.Chat, Body: envelope.Projection, Session: envelope.Session,
+		RequestID: bridge.id, Metadata: metadata, Timeout: envelope.Timeout}
+	if !call.desktop {
+		request.Executor = protocolext.SameModuleExecutor
+	}
+	return request, nil
 }
 func (call *pairedCall) Reply(writer http.ResponseWriter) protocolext.Response {
 	fallback := (codec.Adapter{}).Reply(writer)
@@ -234,7 +244,7 @@ func (reply *pairedReply) WriteHeader(status int) {
 }
 func (reply *pairedReply) Unwrap() http.ResponseWriter { return reply.writer }
 func (reply *pairedReply) Flush() {
-	if reply.call.desktop && reply.call.bridge == nil {
+	if reply.call.desktop && !reply.raw {
 		if flusher, ok := reply.fallback.(http.Flusher); ok {
 			flusher.Flush()
 		}

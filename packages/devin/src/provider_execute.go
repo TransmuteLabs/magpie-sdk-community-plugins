@@ -240,28 +240,47 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 		return result, final
 	}
 	var summary codec.NativeSummary
+	var bridge, releaseOnReturn *nativeBridge
+	var desktopAlias string
+	var aliases map[string]string
 	if len(options.Native) > 0 && string(options.Native) != "null" {
-		if !chat {
-			return nil, &sdk.Error{Code: "unsupported", Message: "Native Devin bridges require Chat transport", Outcome: "not-started"}
-		}
 		var reference struct {
 			Handle string `json:"handle"`
 		}
 		if decodeParams(options.Native, &reference) != nil || reference.Handle == "" {
 			return denyNativeOrigin(writer, nil)
 		}
-		bridge, err := state.bridges.get(reference.Handle)
+		bridge, err = state.bridges.get(reference.Handle)
 		if err != nil {
 			return denyNativeOrigin(writer, nil)
 		}
-		desktopAlias := ""
+		releaseOnReturn = bridge
+		defer func() {
+			if releaseOnReturn != nil {
+				releaseOnReturn.releaseClaim()
+			}
+		}()
 		if bridge.envelope.Desktop {
 			desktopAlias = bridge.envelope.Model
 		}
-		aliases, err := resolveNativeOrigins(ctx, stream, call, options, request.Model, desktopAlias, bridge.envelope.Claims)
-		if err != nil {
-			return denyNativeOrigin(writer, bridge)
+		if chat {
+			aliases, err = resolveNativeOrigins(ctx, stream, call, options, request.Model, desktopAlias, bridge.envelope.Claims)
+			if err != nil && (desktopAlias == "" || err != errNativeOriginMissing) {
+				releaseOnReturn = nil // The native refusal owns the response.
+				return denyNativeOrigin(writer, bridge)
+			}
+		} else if desktopAlias == "" {
+			return nil, &sdk.Error{Code: "unsupported", Message: "Native Devin bridges require Chat transport", Outcome: "not-started"}
 		}
+		// A Desktop request already carries its visible history in the
+		// canonical body. Use that body before any send if this selection
+		// cannot replay the native envelope.
+		if !chat || err == errNativeOriginMissing {
+			bridge.releaseClaim()
+			bridge, releaseOnReturn = nil, nil
+		}
+	}
+	if bridge != nil {
 		payload, err := codec.ApplyNativeOutputLimit(bridge.envelope.Payload, request.Body)
 		if err != nil {
 			return nil, &sdk.Error{Code: "invalid_params", Message: "Invalid native output limit", Outcome: "not-started"}
@@ -286,12 +305,11 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 			}
 		}
 		sentModel = nativeModel
+		releaseOnReturn = nil // Only a verified no-effect refusal may reopen the bridge after dispatch.
 		summary, err = owner.executeNative(ctx, call, stream, client, credentials, request, options, bridge, payload, nativeModel, writer, accept, note)
 		if err != nil {
 			if result, final := refused(err); final {
-				bridge.mu.Lock()
-				bridge.claimed = false
-				bridge.mu.Unlock()
+				bridge.releaseClaim()
 				return result, nil
 			}
 			return nil, moduleFailure(err, "uncertain")

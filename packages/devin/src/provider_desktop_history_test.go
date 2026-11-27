@@ -13,7 +13,6 @@ import (
 	codec "github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/codec"
 	"github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/outbound"
 	sdk "github.com/yetone/magpie/pkg/extension"
-	"github.com/yetone/magpie/pkg/protocolext"
 )
 
 func TestDesktopSealedHistoryUsesOnlyItsOriginalDevinAuthority(t *testing.T) {
@@ -26,12 +25,22 @@ func TestDesktopSealedHistoryUsesOnlyItsOriginalDevinAuthority(t *testing.T) {
 	const previousModel = "group/previous-model"
 	const previousThought = "other model's private reasoning"
 	const previousAnswer = "visible reply from the previous model"
+	const toolResult = "visible Desktop tool result"
+	const toolID = "desktop-tool-1"
 	signedPrompt := func(value, generationModel string) []byte {
 		return nativeFields(nativeNumber(2, 2), nativeText(3, "first answer"), nativeText(11, "thinking"),
 			nativeText(12, value), nativeText(18, "sealed"), nativeText(22, generationModel))
 	}
 	unsignedPrevious := nativeFields(nativeNumber(2, 2), nativeText(3, previousAnswer),
 		nativeText(11, previousThought), nativeText(22, previousModel))
+	callPrompt := nativeFields(nativeNumber(2, 2), nativeText(6, string(nativeFields(
+		nativeText(1, toolID), nativeText(2, "read"), nativeText(3, "{}")))))
+	resultPrompt := nativeFields(nativeNumber(2, 4), nativeText(3, toolResult), nativeText(7, toolID))
+	type dispatch struct {
+		auth   string
+		signed bool
+	}
+	sends := make(chan dispatch, 1)
 	var dispatches atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
@@ -41,10 +50,10 @@ func TestDesktopSealedHistoryUsesOnlyItsOriginalDevinAuthority(t *testing.T) {
 				nativeText(22, "fixture-model"), nativeNumber(18, 32768)))))
 		case outbound.ChatPath:
 			writer.Header().Set("Content-Type", "application/connect+proto")
-			if request.Header.Get("Authorization") != "Basic selected-fixture-secret" {
-				t.Error("native send did not use the selected account")
-			}
 			if dispatches.Add(1) == 1 {
+				if request.Header.Get("Authorization") != "Basic selected-fixture-secret" {
+					t.Error("first native send did not use the selected account")
+				}
 				_, _ = writer.Write(nativeFrame(0, nativeFields(nativeText(9, "thinking"),
 					nativeText(10, signature), nativeText(16, "thinking-part"), nativeText(21, "sealed"), nativeText(23, nativeUID))))
 				_, _ = writer.Write(nativeFrame(0, nativeFields(nativeText(3, "first answer"), nativeNumber(5, 2))))
@@ -56,14 +65,29 @@ func TestDesktopSealedHistoryUsesOnlyItsOriginalDevinAuthority(t *testing.T) {
 				t.Error("invalid upstream Connect body", err)
 			}
 			fields, err := codec.RawFields(payload)
+			signed := bytes.Contains(fields[3], signedPrompt(signature, nativeUID))
 			if err != nil || fields[15] != nil || bytes.Contains(payload, []byte(trajectory)) ||
 				bytes.Contains(payload, []byte(credential)) || bytes.Contains(payload, []byte(alias)) ||
 				bytes.Contains(payload, []byte(previousModel)) || bytes.Contains(payload, []byte(previousThought)) ||
-				!bytes.Contains(payload, []byte(previousAnswer)) ||
-				!bytes.Contains(fields[3], signedPrompt(signature, nativeUID)) {
-				t.Error("native continuation changed the sealed prompt or sent local authority")
+				!bytes.Contains(payload, []byte(previousAnswer)) || !bytes.Contains(payload, []byte(toolResult)) ||
+				bytes.Count(payload, []byte(toolID)) != 2 {
+				t.Error("continuation lost visible tool history or sent local authority")
 			}
-			_, _ = io.WriteString(writer, string(nativeFrame(2, []byte(`{"error":{"code":"resource_exhausted","message":"Reached free model rate limit. Your limit will reset in 42 seconds"}}`))))
+			if !signed && (bytes.Contains(payload, []byte("thinking")) || bytes.Contains(payload, []byte(signature)) ||
+				bytes.Contains(payload, []byte("unknown-signature"))) {
+				t.Error("portable continuation sent private reasoning")
+			}
+			select {
+			case sends <- dispatch{auth: request.Header.Get("Authorization"), signed: signed}:
+			default:
+				t.Error("multiple continuation sends")
+			}
+			if signed {
+				_, _ = io.WriteString(writer, string(nativeFrame(2, []byte(`{"error":{"code":"resource_exhausted","message":"Reached free model rate limit. Your limit will reset in 42 seconds"}}`))))
+				return
+			}
+			_, _ = writer.Write(nativeFrame(0, nativeFields(nativeText(3, "portable continuation reply"), nativeNumber(5, 2))))
+			_, _ = writer.Write(nativeFrame(2, []byte(`{}`)))
 		default:
 			t.Errorf("unexpected native fixture method: %s", request.URL.Path)
 			writer.WriteHeader(http.StatusNotFound)
@@ -123,13 +147,17 @@ func TestDesktopSealedHistoryUsesOnlyItsOriginalDevinAuthority(t *testing.T) {
 		signature  string
 		generation uint64
 		other      bool
-		wantSend   bool
+		native     bool
+		refuse     bool
+		preflight  bool
 	}{
 		{name: "forged_signature", caller: caller, signature: "unknown-signature", generation: 3},
 		{name: "wrong_caller", caller: "different-desktop-caller", signature: signature, generation: 3},
 		{name: "wrong_account_generation", caller: caller, signature: signature, generation: 4},
 		{name: "wrong_account", caller: caller, signature: signature, generation: 3, other: true},
-		{name: "selected_origin", caller: caller, signature: signature, generation: 3, wantSend: true},
+		{name: "alternate_after_preflight_refusal", caller: caller, signature: signature, generation: 3, other: true, preflight: true},
+		{name: "missing_caller", signature: signature, generation: 3, refuse: true},
+		{name: "selected_origin", caller: caller, signature: signature, generation: 3, native: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			pathID := "devin.desktop-local"
@@ -139,43 +167,64 @@ func TestDesktopSealedHistoryUsesOnlyItsOriginalDevinAuthority(t *testing.T) {
 				nativeText(3, string(nativeFields(nativeNumber(2, 1), nativeText(3, "first turn")))),
 				nativeText(3, string(unsignedPrevious)),
 				nativeText(3, string(signedPrompt(test.signature, alias))),
+				nativeText(3, string(callPrompt)), nativeText(3, string(resultPrompt)),
 				nativeText(3, string(nativeFields(nativeNumber(2, 1), nativeText(3, "second turn")))))
 			decodedResult, _ := peer.call(t, sdk.MethodInboundDecode, sdk.NativeRequest{
 				ID: pathID, ResponseID: test.name, Headers: chatHeaders(), Body: nativeFrame(0, body),
 			})
 			var decoded sdk.DecodedRequest
 			if decodedResult.Error != nil || json.Unmarshal(decodedResult.Result, &decoded) != nil ||
-				decoded.Executor != protocolext.SameModuleExecutor || len(decoded.Metadata) == 0 ||
+				decoded.Executor != "" || len(decoded.Metadata) == 0 ||
 				decoded.Session != "same-desktop-session" {
-				t.Fatal("Desktop signed history did not obtain its own executor", decodedResult.Error)
+				t.Fatal("Desktop signed history did not keep a private continuation on an ordinary route", decodedResult.Error)
 			}
-			for _, value := range []string{test.signature, credential, trajectory, "sealed"} {
+			for _, value := range []string{test.signature, credential, trajectory, "sealed", "reasoning_content", "thinking"} {
 				if bytes.Contains(decoded.Body, []byte(value)) || bytes.Contains(decoded.Metadata, []byte(value)) {
 					t.Fatal("native-only history or credentials leaked to the canonical route")
 				}
 			}
 			selectAccount(peer, server.URL)
+			admitted := bytes.Replace(decoded.Body, []byte(`"model":"`+alias+`"`), []byte(`"model":"fixture-model"`), 1)
+			before := dispatches.Load()
+			options := sdk.ExecuteOptions{CallerID: test.caller, Native: decoded.Metadata}
+			if test.preflight {
+				invalid := append(bytes.Clone(admitted[:len(admitted)-1]), []byte(`,"max_tokens":-1}`)...)
+				refused, events := peer.call(t, sdk.MethodProviderExecute, fixtureExecute(invalid, options))
+				if refused.Error == nil || refused.Error.Code != "invalid_params" ||
+					refused.Error.Outcome != "not-started" || len(events) != 0 || dispatches.Load() != before {
+					t.Fatal("original account did not refuse the invalid output limit before dispatch")
+				}
+			}
 			peer.scope.Generation = test.generation
+			key := "selected-fixture-secret"
 			if test.other {
-				other := outbound.Credentials{Key: "different-fixture-account-key"}
+				key = "different-fixture-account-key"
+				other := outbound.Credentials{Key: key}
 				peer.auth, _ = json.Marshal(other)
 				peer.scope.Account = other.AccountID(server.URL)
 			}
-			before := dispatches.Load()
-			admitted := bytes.Replace(decoded.Body, []byte(`"model":"`+alias+`"`), []byte(`"model":"fixture-model"`), 1)
 			execution, events := peer.call(t, sdk.MethodProviderExecute,
-				fixtureExecute(admitted, sdk.ExecuteOptions{CallerID: test.caller, Native: decoded.Metadata}))
+				fixtureExecute(admitted, options))
 			var executed sdk.ExecuteResult
-			if execution.Error != nil || json.Unmarshal(execution.Result, &executed) != nil ||
-				executed.Outcome != "not-started" {
-				t.Fatal("expected a pre-output refusal, not a successful completion", execution.Error)
+			outcome := "completed"
+			if test.native || test.refuse {
+				outcome = "not-started"
 			}
-			if test.wantSend {
+			if execution.Error != nil || json.Unmarshal(execution.Result, &executed) != nil ||
+				executed.Outcome != outcome {
+				t.Fatalf("want %s, got %+v (%v)", outcome, executed, execution.Error)
+			}
+			if !test.refuse {
 				if dispatches.Load() != before+1 {
-					t.Fatal("verified native continuation never reached the selected account")
+					t.Fatal("continuation did not reach the selected account once")
 				}
-				if bytes.Contains(decoded.Body, []byte(previousThought)) {
-					t.Error("canonical continuation retained another model's thinking")
+				select {
+				case received := <-sends:
+					if received.auth != "Basic "+key || received.signed != test.native {
+						t.Error("continuation got the wrong account or signed payload")
+					}
+				default:
+					t.Error("continuation had no wire observation")
 				}
 			} else {
 				if dispatches.Load() != before {
@@ -188,11 +237,51 @@ func TestDesktopSealedHistoryUsesOnlyItsOriginalDevinAuthority(t *testing.T) {
 				}
 			}
 			peer.auth, peer.scope = nil, sdk.Scope{}
-			finished, frames := peer.call(t, sdk.MethodInboundResponse, sdk.ResponseEvent{ID: pathID, ResponseID: test.name, Action: sdk.ResponseFinish})
 			var reply nativeResult
+			if !test.native && !test.refuse {
+				var flushed bool
+				for _, event := range events {
+					response := sdk.ResponseEvent{ID: pathID, ResponseID: test.name}
+					switch event.Event {
+					case "headers":
+						var headers sdk.HeadersEvent
+						if err := json.Unmarshal(event.Data, &headers); err != nil {
+							t.Fatal(err)
+						}
+						response.Action, response.Status, response.Headers = sdk.ResponseStart, headers.Status, headers.Headers
+					case "data":
+						response.Action = sdk.ResponseWrite
+						if err := json.Unmarshal(event.Data, &response.Body); err != nil {
+							t.Fatal(err)
+						}
+					case "flush":
+						response.Action = sdk.ResponseFlush
+					default:
+						continue
+					}
+					written, frames := peer.call(t, sdk.MethodInboundResponse, response)
+					if written.Error != nil {
+						t.Fatalf("portable reply %s: %v", response.Action, written.Error)
+					}
+					for _, frame := range frames {
+						if response.Action == sdk.ResponseFlush && frame.Event == "flush" {
+							flushed = true
+						}
+					}
+					reply.events(t, frames)
+				}
+				if reply.status != http.StatusOK || !flushed || !bytes.Contains(reply.body, nativeText(3, "portable continuation reply")) {
+					t.Fatal("portable reply with a retained bridge did not stream before Finish")
+				}
+			}
+			finished, frames := peer.call(t, sdk.MethodInboundResponse, sdk.ResponseEvent{ID: pathID, ResponseID: test.name, Action: sdk.ResponseFinish})
 			reply.events(t, frames)
-			if !test.wantSend && (finished.Error != nil || !strings.Contains(string(reply.body), "permission_denied")) {
+			if test.refuse && (finished.Error != nil || !strings.Contains(string(reply.body), "permission_denied")) {
 				t.Fatal("local refusal did not preserve the signed-origin error")
+			}
+			if !test.native && !test.refuse && (finished.Error != nil ||
+				!bytes.HasSuffix(reply.body, nativeFrame(2, []byte(`{"metadata":{}}`)))) {
+				t.Fatal("portable reply did not end with one clean Connect terminal")
 			}
 		})
 	}

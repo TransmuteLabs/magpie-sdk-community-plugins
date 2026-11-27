@@ -39,6 +39,8 @@ func originDenied() error {
 	return &sdk.Error{Code: "permission_denied", Message: "Native signed history has no matching Devin account, caller and model origin", Outcome: "not-started"}
 }
 
+var errNativeOriginMissing = originDenied()
+
 func loadOrigins(ctx context.Context, stream *sdk.Stream, key string) (originBucket, string, error) {
 	var value sdk.StateValue
 	if err := stream.HostCall(ctx, sdk.MethodStateGet, sdk.StateGetRequest{Key: key}, &value); err != nil {
@@ -99,7 +101,7 @@ func resolveNativeOrigins(ctx context.Context, stream *sdk.Stream, call sdk.Call
 			}
 		}
 		if !valid {
-			return nil, originDenied()
+			return nil, errNativeOriginMissing
 		}
 	}
 	return aliases, nil

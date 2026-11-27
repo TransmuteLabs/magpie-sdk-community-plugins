@@ -162,6 +162,9 @@ func TestDesktopSwitchModelKeepsVisibleHistory(t *testing.T) {
 	const oldThought = "old private thought"
 	const oldSignature = "old private signature"
 	const unsignedThought = "old unsigned thought"
+	const currentUnsigned = "current unsigned thought"
+	const signedOnly = "current signed thought without visible content"
+	const signedOnlySignature = "signed-only fixture signature"
 	toolCall := join(fixtureText(1, "read-1"), fixtureText(2, "read"), fixtureText(3, `{}`))
 	signed := func(model, content, thought, signature string, extra ...[]byte) []byte {
 		parts := append([][]byte{fixtureText(11, thought), fixtureText(12, signature), fixtureText(18, "sealed")}, extra...)
@@ -185,9 +188,12 @@ func TestDesktopSwitchModelKeepsVisibleHistory(t *testing.T) {
 				signed(previous, "visible answer", oldThought, oldSignature, fixtureText(6, string(toolCall))),
 				fixtureText(3, string(fixturePrompt(4, "visible tool result", fixtureText(7, "read-1")))),
 				fixtureText(3, string(fixturePrompt(2, "visible unsigned answer", fixtureText(11, unsignedThought), fixtureText(22, previous)))),
+				fixtureText(3, string(fixturePrompt(2, "visible current answer", fixtureText(11, currentUnsigned), fixtureText(22, selected)))),
+				fixtureText(3, string(fixturePrompt(2, "", fixtureText(11, currentUnsigned), fixtureText(22, selected)))),
 			}
 			if test.retainClaim {
-				parts = append(parts, signed(test.origin, "retained answer", "retained thought", "retained signature"))
+				parts = append(parts, signed(test.origin, "retained answer", "retained thought", "retained signature"),
+					signed(test.origin, "", signedOnly, signedOnlySignature))
 			}
 			parts = append(parts, fixtureText(3, string(fixturePrompt(1, "continue after switch"))))
 			body := fixtureFrame(0, fixtureRequest(parts...))
@@ -195,10 +201,13 @@ func TestDesktopSwitchModelKeepsVisibleHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, forbidden := range []string{oldThought, oldSignature, unsignedThought, previous} {
+			for _, forbidden := range []string{oldThought, oldSignature, unsignedThought, currentUnsigned, previous} {
 				if strings.Contains(string(request.Body), forbidden) || strings.Contains(string(envelope.Payload), forbidden) {
 					t.Fatalf("previous model's private history was retained: %q", forbidden)
 				}
+			}
+			if strings.Contains(string(request.Body), signedOnly) || strings.Contains(string(request.Body), "retained thought") {
+				t.Fatal("portable body retained selected-model signed reasoning")
 			}
 			var canonical struct {
 				Model    string
@@ -211,7 +220,7 @@ func TestDesktopSwitchModelKeepsVisibleHistory(t *testing.T) {
 			if err := json.Unmarshal(request.Body, &canonical); err != nil {
 				t.Fatal(err)
 			}
-			count := 5
+			count := 6
 			if test.retainClaim {
 				count++
 			}
@@ -220,13 +229,16 @@ func TestDesktopSwitchModelKeepsVisibleHistory(t *testing.T) {
 				len(canonical.Messages[1].ToolCalls) != 1 || canonical.Messages[1].ToolCalls[0].ID != "read-1" ||
 				canonical.Messages[2].Role != "tool" || canonical.Messages[2].Content != "visible tool result" ||
 				canonical.Messages[2].ToolCallID != "read-1" || canonical.Messages[3].Content != "visible unsigned answer" ||
+				canonical.Messages[4].Content != "visible current answer" ||
 				canonical.Messages[count-1].Content != "continue after switch" {
 				t.Fatalf("ordinary Desktop history changed: %s", request.Body)
 			}
 			if test.retainClaim {
-				if len(envelope.Claims) != 1 || envelope.Claims[0].Model != test.origin ||
+				if len(envelope.Claims) != 2 || envelope.Claims[0].Model != test.origin ||
 					envelope.Claims[0].Digest != SignatureDigest([]byte("retained signature")) ||
+					envelope.Claims[1].Digest != SignatureDigest([]byte(signedOnlySignature)) ||
 					!strings.Contains(string(envelope.Payload), "retained signature") ||
+					!strings.Contains(string(envelope.Payload), signedOnly) ||
 					!strings.Contains(string(envelope.Payload), "visible unsigned answer") ||
 					!strings.Contains(string(envelope.Payload), "visible tool result") {
 					t.Fatal("same-model or ambiguous origin no longer requires native verification")

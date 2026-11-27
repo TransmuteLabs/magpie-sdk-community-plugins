@@ -52,6 +52,10 @@ Replace `all` with exact model or group IDs to restrict that catalog.
 The key's other account and group policies still apply. Keep the gateway
 on loopback. The portal sends the dedicated Magpie key for both catalog
 and chat. The Desktop credential stays at the portal.
+The same group can continue with another model or account using the
+visible conversation and local tool results. Signed reasoning stays in
+the Devin worker and is sent only when the selected account, login
+generation, caller and model match the recorded origin.
 The portal returns empty local status notices and profile data after validating
 the Desktop credential. These requests do not reach the Magpie gateway.
 Receipt `af61b471` verifies the ordinary install, stdin key creation
@@ -292,16 +296,15 @@ or enrollment from an unchanged Desktop profile.
 A separate run on the same host and isolated profile exercised sealed
 assistant history. The first response delivered the reasoning once, with
 its exact signature and format. After Desktop restarted, it sent the
-same signed history with its public model alias. The SDK requires its
-own executor and the current selected account, generation, caller and
-admitted model to match the earlier origin. It restores the verified
+same signed history with its public model alias. In that run the SDK
+required its own executor and the selected account, generation, caller
+and admitted model to match the earlier origin. It restored the verified
 native model UID, preserving the signed fields without forwarding the
 local alias, trajectory or portal credential. When Desktop explicitly
 selects a different public model ID, only visible text and tools from
-replies tagged with the previous model follow it. Requests that still include
-signed history for the selected or an unspecified model require the
-original executor and its origin check. Unsigned requests keep ordinary
-routing. The restarted turn produced the exact native reply;
+replies tagged with the previous model follow it. In that run signed
+history for the selected or an unspecified model required the original
+executor and its origin check. The restarted turn produced the exact native reply;
 Stop Devin reached the provider. See GUI receipt `9943fa49de0b` and
 Linux development kit `02c682559ffb`. This proves a development
 configuration using a synthetic provider, not integration with a live
