@@ -260,6 +260,50 @@ func TestCatalogReplyKnownFieldsOnly(t *testing.T) {
 	}
 }
 
+func TestCatalogReplyKeepsMagpieLabelsAndRouteIDs(t *testing.T) {
+	const body = `{"object":"list","data":[
+		{"id":"alpha/shared","object":"model","display_name":"Shared","magpie_label":"Shared · Alpha"},
+		{"id":"beta/shared","object":"model","display_name":"Shared","magpie_label":"Shared · Beta"},
+		{"id":"group/shared","object":"model","display_name":"Shared","magpie_label":"Shared · routing group"},
+		{"id":"alias","object":"model","display_name":"Alias","magpie_label":null},
+		{"id":"fallback","object":"model","magpie_label":"Only Magpie label"}
+	]}`
+	for _, kind := range []CatalogKind{CliModels, CommandModels} {
+		t.Run(string(kind), func(t *testing.T) {
+			writer := httptest.NewRecorder()
+			reply := (CatalogAdapter{Kind: kind}).Reply(writer)
+			reply.Header().Set("Content-Type", "application/json")
+			if _, err := io.WriteString(reply, body); err != nil {
+				t.Fatal(err)
+			}
+			if err := reply.Finish(nil); err != nil {
+				t.Fatal(err)
+			}
+			want := [][2]string{
+				{"Shared · Alpha", "alpha/shared"},
+				{"Shared · Beta", "beta/shared"},
+				{"Shared · routing group", "group/shared"},
+				{"Alias", "alias"},
+				{"Only Magpie label", "fallback"},
+			}
+			root, err := readMessage(writer.Body.Bytes(), map[int]int{1: 2 | repeated})
+			if err != nil || writer.Code != http.StatusOK || len(root[1]) != len(want) {
+				t.Fatalf("wanted %d native model configs, got %d with status %d: %v", len(want), len(root[1]), writer.Code, err)
+			}
+			for index, item := range root[1] {
+				config, err := readMessage(item.b, map[int]int{1: textField, 4: 0, 5: 0, 22: textField, 23: 2, 27: textField})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := [2]string{config.text(1), config.text(22)}
+				if got != want[index] {
+					t.Errorf("model %d has label and route %q, want %q", index, got, want[index])
+				}
+			}
+		})
+	}
+}
+
 func TestCatalogReplyEmptyConfigsAndStatuses(t *testing.T) {
 	for _, kind := range []CatalogKind{CliModels, CommandModels, ModelStatuses} {
 		bodies := []string{`{"object":"list","data":[]}`}

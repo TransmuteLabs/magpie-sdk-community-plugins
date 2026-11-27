@@ -2,6 +2,7 @@ package devin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -407,13 +408,13 @@ func encodeCatalog(body []byte, kind CatalogKind) ([]byte, error) {
 			return nil, errors.New("invalid or duplicate canonical model id")
 		}
 		seen[id] = true
-		label, err := catalogString(model, "display_name")
+		displayName, err := catalogString(model, "display_name")
 		if err != nil {
 			return nil, err
 		}
-		if label == "" {
-			label = id
-		}
+		// Older catalogs may omit this display hint.
+		magpieLabel, _ := catalogString(model, "magpie_label")
+		label := cmp.Or(magpieLabel, displayName, id)
 		description, err := catalogString(model, "description")
 		if err != nil {
 			return nil, err

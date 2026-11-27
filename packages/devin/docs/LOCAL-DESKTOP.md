@@ -127,7 +127,9 @@ it does not register a Desktop agent or start either program.
    must answer `GET /api/healthz` on both ports before you open Desktop.
    In Desktop's manual token form enter the single-use **local** code,
    not a vendor credential. The model picker should show the chat catalog
-   returned by Magpie's `/v1/models` for the portal key.
+   returned by Magpie's `/v1/models` for the portal key. It uses Magpie's
+   display label so routes with the same model name can show their providers
+   or group. The selected model ID is sent to Magpie unchanged.
 
 ## Open a local session
 
