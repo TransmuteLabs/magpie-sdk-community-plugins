@@ -10,6 +10,7 @@ PACKAGE = Path(__file__).resolve().parents[1]
 DESKTOP_AGENT = "desktop-agent.json"
 DESKTOP_SUPERVISOR = "scripts/desktop_launch.py"
 DESKTOP_SUPERVISOR_NAME = "devin-desktop-magpie"
+DESKTOP_DEVELOPMENT_PLATFORMS = ("linux/amd64", "darwin/arm64")
 sys.path.insert(0, str(PACKAGE.parents[1] / "scripts"))
 
 from _workspace import build_environment
@@ -32,8 +33,10 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
         manifest = json.loads((source / manifest_name).read_text())
         if platform not in manifest["compatibility"]["platforms"]:
             raise SystemExit("unsupported native distribution platform: " + platform)
-        if desktop_development and (inbound_only or not agent or platform != "linux/amd64"):
-            raise SystemExit("Desktop development requires the complete linux/amd64 distribution")
+        if desktop_development and (inbound_only or not agent or platform not in DESKTOP_DEVELOPMENT_PLATFORMS):
+            raise SystemExit(
+                "Desktop development requires the complete linux/amd64 or darwin/arm64 distribution"
+            )
         if desktop_development:
             if supervisor_source.is_symlink() or not supervisor_source.is_file():
                 raise SystemExit("Desktop development requires " + DESKTOP_SUPERVISOR)
@@ -90,7 +93,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--desktop-development", action="store_true",
-                        help="also package the private Linux Desktop profile tools")
+                        help="also package the private Desktop profile tools")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inbound-only", action="store_true")
     mode.add_argument("--paired-only", action="store_true")

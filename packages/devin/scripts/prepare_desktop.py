@@ -1,12 +1,15 @@
-"""Prepare a separate Linux Desktop profile without changing the application."""
+"""Prepare a separate Linux or macOS Desktop profile without changing the application."""
 
 import argparse
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import shutil
 import sqlite3
+import stat
 import struct
 import subprocess
 import tarfile
@@ -17,6 +20,16 @@ RESTORED = b"if(e){try{globalThis._VSCODE_NLS_MESSAGES="
 LIMIT = 4 << 20
 APP_ROOT = PurePosixPath("usr/share/devin-desktop")
 LOCAL_SETTINGS_EXTENSION_FOLDER = "codeium.codeium-dev-0.0.1"
+DARWIN_UNIX_SOCKET_LIMIT = 104
+DARWIN_IPC_SOCKET_RESERVE = 20
+DARWIN_LS_PIPE_RESERVE = 25
+DARWIN_INFO_PLIST = Path("Contents/Info.plist")
+DARWIN_PRODUCT_JSON = Path("Contents/Resources/app/product.json")
+DARWIN_BOOTSTRAP_FORK = Path("Contents/Resources/app/out/bootstrap-fork.js")
+DARWIN_REQUIRED_EXTENSIONS = (
+    Path("Contents/Resources/app/extensions/windsurf-auth/dist/extension.js"),
+    Path("Contents/Resources/app/extensions/windsurf/dist/extension.js"),
+)
 
 
 def bootstrap_overlay(source, controls):
@@ -30,6 +43,187 @@ def bootstrap_overlay(source, controls):
     if hashlib.sha256(overlay).hexdigest() != controls["developmentProfile"]["bootstrapOverlaySHA256"]:
         raise ValueError("overlay does not match the verified Desktop profile")
     return overlay
+
+
+def _write_inert_local_settings_extension(extensions_dir):
+    # The published client recognizes this extension identity when
+    # reading local URLs. The descriptor has no executable entry.
+    marker = extensions_dir / LOCAL_SETTINGS_EXTENSION_FOLDER
+    marker.mkdir(mode=0o700)
+    (marker / "package.json").write_text(json.dumps({
+        "name": "codeium-dev",
+        "publisher": "Codeium",
+        "version": "0.0.1",
+        "displayName": "Magpie Local Settings",
+        "engines": {"vscode": "^1.0.0"},
+    }, sort_keys=True) + "\n")
+
+
+def _seed_cloud_migration_state(user_dir):
+    # Desktop 3.15.14's first-run migration drops an explicit false
+    # for Devin Cloud. Seed only that marker in the new private profile.
+    storage = user_dir / "globalStorage"
+    storage.mkdir(mode=0o700)
+    state = storage / "state.vscdb"
+    state.touch(mode=0o600, exist_ok=False)
+    with closing(sqlite3.connect(state)) as db, db:
+        db.execute("PRAGMA user_version = 1")
+        db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+        db.execute("INSERT INTO ItemTable (key, value) VALUES (?, ?)",
+                   ("devin.acp.devinCloudForceEnableMigrationComplete", "true"))
+
+
+def _require_regular_bundle_file(path, label):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"macOS Desktop bundle is missing {label}")
+    return path
+
+
+def validate_darwin_socket_paths(profile_dir, tmp_dir):
+    if len(os.fsencode(profile_dir)) + DARWIN_IPC_SOCKET_RESERVE > DARWIN_UNIX_SOCKET_LIMIT:
+        raise ValueError(
+            "private profile path is too long for macOS Unix domain sockets (104-byte sun_path limit); "
+            "choose a shorter --output path"
+        )
+    if len(os.fsencode(tmp_dir)) + DARWIN_LS_PIPE_RESERVE > DARWIN_UNIX_SOCKET_LIMIT:
+        raise ValueError(
+            "private TMPDIR path is too long for macOS language-server pipes (104-byte sun_path limit); "
+            "choose a shorter --output path"
+        )
+
+
+def inspect_darwin_app(app_bundle):
+    if app_bundle.is_symlink() or not app_bundle.is_dir():
+        raise ValueError("macOS Desktop app bundle must be an existing directory (not a symlink)")
+    bundle = app_bundle.resolve()
+    plist_path = _require_regular_bundle_file(bundle / DARWIN_INFO_PLIST, "Contents/Info.plist")
+    try:
+        info = plistlib.loads(plist_path.read_bytes())
+    except (OSError, plistlib.InvalidFileException, ValueError) as error:
+        raise ValueError("cannot parse macOS Desktop Info.plist") from error
+    if not isinstance(info, dict):
+        raise ValueError("invalid macOS Desktop Info.plist")
+    identifier = info.get("CFBundleIdentifier")
+    executable_name = info.get("CFBundleExecutable")
+    if not isinstance(identifier, str) or not identifier.strip():
+        raise ValueError("macOS Desktop Info.plist is missing CFBundleIdentifier")
+    if (not isinstance(executable_name, str)
+            or not executable_name
+            or any(ch in executable_name for ch in ("/", "\\", "\x00"))
+            or executable_name in (".", "..")):
+        raise ValueError("macOS Desktop Info.plist has an invalid CFBundleExecutable")
+    executable = bundle / "Contents/MacOS" / executable_name
+    if executable.is_symlink() or not executable.is_file():
+        raise ValueError("macOS Desktop executable is missing inside Contents/MacOS")
+    exec_stat = executable.lstat()
+    if not stat.S_ISREG(exec_stat.st_mode) or exec_stat.st_mode & 0o111 == 0:
+        raise ValueError("macOS Desktop executable is not executable")
+
+    product_path = _require_regular_bundle_file(bundle / DARWIN_PRODUCT_JSON, "product.json")
+    try:
+        product = json.loads(product_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("cannot parse macOS Desktop product.json") from error
+    if not isinstance(product, dict):
+        raise ValueError("invalid macOS Desktop product.json")
+    version = product.get("windsurfVersion") or info.get("CFBundleShortVersionString") or product.get("version")
+    commit = product.get("commit")
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("macOS Desktop bundle is missing a version string")
+    if not isinstance(commit, str) or not commit.strip():
+        raise ValueError("macOS Desktop product.json is missing a commit string")
+
+    bootstrap_path = _require_regular_bundle_file(bundle / DARWIN_BOOTSTRAP_FORK, "out/bootstrap-fork.js")
+    with bootstrap_path.open("rb") as bootstrap:
+        original = bootstrap.read(LIMIT + 1)
+    if len(original) > LIMIT or original.count(GUARD) != 1:
+        raise ValueError("macOS Desktop bootstrap-fork.js does not have the expected unmodified NLS guard")
+    bootstrap_sha256 = hashlib.sha256(original).hexdigest()
+
+    for rel in DARWIN_REQUIRED_EXTENSIONS:
+        _require_regular_bundle_file(bundle / rel, str(rel))
+
+    return {
+        "path": str(bundle),
+        "executable": str(executable),
+        "identifier": identifier,
+        "version": version,
+        "commit": commit,
+        "bootstrapForkSHA256": bootstrap_sha256,
+    }
+
+
+def write_darwin_profile(destination, bundle_info):
+    profile = destination / "profile"
+    extensions = destination / "extensions"
+    shared_data = destination / "shared-data"
+    crash_dumps = destination / "crash-dumps"
+    user = profile / "User"
+    directories = {
+        "HOME": "home",
+        "XDG_CONFIG_HOME": "config",
+        "XDG_CACHE_HOME": "cache",
+        "XDG_DATA_HOME": "data",
+        "XDG_STATE_HOME": "state",
+        "TMPDIR": "tmp",
+    }
+    validate_darwin_socket_paths(profile, destination / directories["TMPDIR"])
+    writable = [
+        profile, extensions, shared_data, crash_dumps,
+        *(destination / name for name in directories.values()),
+    ]
+    for path in writable:
+        path.mkdir(mode=0o700)
+    user.mkdir(mode=0o700)
+    (user / "settings.json").write_text(json.dumps({
+        "codeium.apiServerUrl": "http://localhost:50001",
+        "codeium.inferenceApiServerUrl": "http://localhost:50001",
+        "codeiumDev.website": "http://localhost:3001",
+        "telemetry.telemetryLevel": "off",
+        "update.mode": "none",
+        "extensions.autoCheckUpdates": False,
+        "devin.acp.enabledAgents": {"devin-cli": True, "devin-cloud": False},
+        "devin.acp.remoteHosts.enabled": False,
+        "devin.acp.remoteHosts.autoConnect": False,
+    }, indent=2) + "\n")
+    _write_inert_local_settings_extension(extensions)
+    _seed_cloud_migration_state(user)
+    launch = {
+        "platform": "darwin",
+        "executable": bundle_info["executable"],
+        "bundle": {
+            "path": bundle_info["path"],
+            "identifier": bundle_info["identifier"],
+            "version": bundle_info["version"],
+            "commit": bundle_info["commit"],
+            "bootstrapForkSHA256": bundle_info["bootstrapForkSHA256"],
+        },
+        "argv": [
+            f"--user-data-dir={profile}",
+            f"--extensions-dir={extensions}",
+            f"--shared-data-dir={shared_data}",
+            f"--crash-reporter-directory={crash_dumps}",
+            "--force-disable-user-env",
+            "--disable-updates",
+            "--disable-telemetry",
+            "--disable-crash-reporter",
+        ],
+        "environment": {name: str(destination / path) for name, path in directories.items()},
+    }
+    (destination / "launch.json").write_text(json.dumps(launch, indent=2) + "\n")
+
+
+def prepare_darwin_app(app_bundle, destination):
+    bundle_info = inspect_darwin_app(app_bundle)
+    raw_dest = destination.absolute()
+    destination = raw_dest.parent.resolve() / raw_dest.name
+    validate_darwin_socket_paths(destination / "profile", destination / "tmp")
+    destination.mkdir(mode=0o700)
+    try:
+        write_darwin_profile(destination, bundle_info)
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
 
 
 def write_profile(destination, overlay=None):
@@ -69,28 +263,8 @@ def write_profile(destination, overlay=None):
         (destination / "bootstrap-fork.js").write_bytes(overlay)
         launch["argv"].append('--extensionEnvironment={"VSCODE_DEV":"1"}')
     else:
-        # The published client recognizes this extension identity when
-        # reading local URLs. The descriptor has no executable entry.
-        marker = destination / "extensions" / LOCAL_SETTINGS_EXTENSION_FOLDER
-        marker.mkdir(mode=0o700)
-        (marker / "package.json").write_text(json.dumps({
-            "name": "codeium-dev",
-            "publisher": "Codeium",
-            "version": "0.0.1",
-            "displayName": "Magpie Local Settings",
-            "engines": {"vscode": "^1.0.0"},
-        }, sort_keys=True) + "\n")
-        # Desktop 3.15.14's first-run migration drops an explicit false
-        # for Devin Cloud. Seed only that marker in the new private profile.
-        storage = user / "globalStorage"
-        storage.mkdir(mode=0o700)
-        state = storage / "state.vscdb"
-        state.touch(mode=0o600, exist_ok=False)
-        with closing(sqlite3.connect(state)) as db, db:
-            db.execute("PRAGMA user_version = 1")
-            db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
-            db.execute("INSERT INTO ItemTable (key, value) VALUES (?, ?)",
-                       ("devin.acp.devinCloudForceEnableMigrationComplete", "true"))
+        _write_inert_local_settings_extension(destination / "extensions")
+        _seed_cloud_migration_state(user)
         launch["executable"] = "/published/devin-desktop"
         launch["readOnlyBinds"] = [
             [str(destination / "app"), "/published"],
@@ -209,18 +383,22 @@ def main():
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--deb", type=Path, help="the original pinned Linux AMD64 Debian package")
     inputs.add_argument("--bootstrap", type=Path, help="prepare only the profile and overlay from an extracted bootstrap")
+    inputs.add_argument("--app", type=Path, help="an unmodified signed macOS Devin.app bundle")
     parser.add_argument("--output", type=Path, required=True, help="a new, private profile directory")
     args = parser.parse_args()
-    lock = Path(__file__).with_name("source-lock.json")
-    if not lock.is_file():
-        lock = lock.parent.parent / "docs/source-lock.json"
     try:
-        provenance = json.loads(lock.read_text())
-        controls = provenance["desktopLocalPortal"]["publishedLinuxControls"]
-        if args.deb is not None:
-            prepare_package(args.deb, args.output, controls)
+        if args.app is not None:
+            prepare_darwin_app(args.app, args.output)
         else:
-            prepare(args.bootstrap, args.output, controls)
+            lock = Path(__file__).with_name("source-lock.json")
+            if not lock.is_file():
+                lock = lock.parent.parent / "docs/source-lock.json"
+            provenance = json.loads(lock.read_text())
+            controls = provenance["desktopLocalPortal"]["publishedLinuxControls"]
+            if args.deb is not None:
+                prepare_package(args.deb, args.output, controls)
+            else:
+                prepare(args.bootstrap, args.output, controls)
     except (KeyError, OSError, ValueError, tarfile.TarError, struct.error) as error:
         parser.error(str(error))
 

@@ -463,9 +463,10 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual((destination / name).read_bytes(), (repository / ("docs/history" if name.endswith("-EVIDENCE.md") else "docs") / name).read_bytes())
             if desktop:
                 portal_call = compile_native.call_args_list[1]
-                self.assertEqual(portal_call.args[0][-3:], [
-                    "-o", str(destination / "desktop-portal"), "./cmd/desktop-portal",
-                ])
+                self.assertEqual(portal_call.args[0][-3], "-o")
+                self.assertEqual(portal_call.args[0][-1], "./cmd/desktop-portal")
+                assert_same_directory(self, Path(portal_call.args[0][-2]).parent, destination)
+                self.assertEqual(Path(portal_call.args[0][-2]).name, "desktop-portal")
                 self.assertEqual(portal_call.kwargs, native_call.kwargs)
                 for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py"):
                     self.assertEqual((destination / Path(name).name).read_bytes(),
@@ -497,6 +498,48 @@ class DistributionTests(unittest.TestCase):
             {key: value for key, value in desktop_manifest.items() if key != "agents"},
             {key: value for key, value in base_manifest.items() if key != "agents"},
         )
+
+    def test_desktop_development_supports_darwin_arm64_and_rejects_unsupported_targets(self):
+        with tempfile.TemporaryDirectory(prefix="devin-darwin-build-") as temporary:
+            root = Path(temporary)
+            sdk = root / "sdk"
+            (sdk / "pkg/extension").mkdir(parents=True)
+            (sdk / "pkg/extension/contract.go").write_text("package extension\n")
+            destination = root / "dist-darwin"
+            with mock.patch("subprocess.check_output", return_value=json.dumps({
+                "GOOS": "darwin", "GOARCH": "arm64", "CGO_ENABLED": "1",
+            })), mock.patch("subprocess.run") as compile_native:
+                build(destination, sdk=sdk, desktop_development=True)
+            self.assertEqual(compile_native.call_count, 2)
+            native_cmd = compile_native.call_args_list[0].args[0]
+            portal_cmd = compile_native.call_args_list[1].args[0]
+            self.assertEqual(native_cmd[-1], "./cmd/native-agent-desktop")
+            self.assertEqual(Path(native_cmd[-2]).name, "plugin.dylib")
+            self.assertEqual(portal_cmd[-1], "./cmd/desktop-portal")
+            self.assertEqual(Path(portal_cmd[-2]).name, "desktop-portal")
+            manifest = json.loads((destination / "magpie-plugin.json").read_text())
+            self.assertEqual(manifest["entry"], "plugin.dylib")
+            self.assertEqual(manifest["compatibility"]["platforms"], ["darwin/arm64"])
+            desktop_agent = json.loads((PACKAGE / "src/desktop-agent.json").read_text())
+            self.assertIn(desktop_agent, manifest["agents"])
+            supervisor = destination / "devin-desktop-magpie"
+            self.assertEqual(supervisor.read_bytes(), (PACKAGE / "scripts/desktop_launch.py").read_bytes())
+            self.assertEqual(stat.S_IMODE(supervisor.stat().st_mode), 0o755)
+            self.assertEqual(
+                (destination / "prepare_desktop.py").read_bytes(),
+                (PACKAGE / "scripts/prepare_desktop.py").read_bytes(),
+            )
+
+            for goos, goarch in (("darwin", "amd64"), ("linux", "arm64"), ("windows", "amd64")):
+                with self.subTest(target=f"{goos}/{goarch}"):
+                    rejected = root / f"dist-{goos}-{goarch}"
+                    with mock.patch("subprocess.check_output", return_value=json.dumps({
+                        "GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "1",
+                    })), mock.patch("subprocess.run") as no_compile, \
+                            self.assertRaisesRegex(SystemExit, "linux/amd64 or darwin/arm64"):
+                        build(rejected, sdk=sdk, desktop_development=True)
+                    self.assertEqual(no_compile.call_count, 0)
+                    self.assertFalse(rejected.exists())
 
     def test_desktop_development_requires_regular_supervisor_script(self):
         for mode in ("missing", "symlink"):

@@ -65,7 +65,7 @@ The separate GUI receipt is the evidence for Desktop itself.
 
 ## Prepare the private profile
 
-Build the optional Linux AMD64 kit on isolated usbox from the SDK workspace
+Build the optional Linux AMD64 or macOS Apple Silicon (`darwin/arm64`) kit from the SDK workspace
 with `python3 packages/devin/scripts/build.py --desktop-development --sdk
 /path/to/magpie --output /path/to/new/devin`. It adds `desktop-portal`,
 `prepare_desktop.py`, `devin-desktop-magpie` (installed from
@@ -149,6 +149,64 @@ Desktop devkit files.
    returned by Magpie's `/v1/models` for the portal key. It uses Magpie's
    display label so routes with the same model name can show their providers
    or group. The selected model ID is sent to Magpie unchanged.
+
+### macOS Apple Silicon (`darwin/arm64`) private profile
+
+1. Point `prepare_desktop.py` directly at an unmodified signed bundle such as
+   `/Applications/Devin.app` and choose a short private output directory so
+   Electron IPC sockets and language-server pipes stay within macOS's 104-byte
+   Unix domain socket `sun_path` limit:
+
+   ```sh
+   python3 prepare_desktop.py --app /Applications/Devin.app --output /tmp/mp-devin
+   ```
+
+   Preparation keeps the `.app` bundle, code signature and `out/bootstrap-fork.js`
+   unmodified. It checks the original NLS guard, records the bundle identity,
+   version, commit and bootstrap SHA-256 in `launch.json`, writes the pinned
+   inert `Codeium.codeium-dev` descriptor inside the private `extensions`
+   folder, seeds `devin.acp.devinCloudForceEnableMigrationComplete` in
+   `profile/User/globalStorage/state.vscdb`, and disables `devin-cloud` and
+   `devin.acp.remoteHosts.*` in `profile/User/settings.json`.
+2. Launch through the ordinary `devin-desktop` agent (`magpie devin-desktop connect`
+   and `magpie devin-desktop run --launch /tmp/mp-devin/launch.json`). The
+   supervisor launches the signed bundle executable directly with
+   `--user-data-dir`, `--extensions-dir`, `--shared-data-dir`,
+   `--crash-reporter-directory`, `--force-disable-user-env`, `--disable-updates`,
+   `--disable-telemetry`, `--disable-crash-reporter` and `--no-proxy-server`,
+   inside a stripped environment with private `XDG_*`, `TMPDIR` and working
+   directory. Normal launches set the Desktop child's `HOME` to the macOS
+   account home resolved by UID for Keychain discovery. The caller's `HOME`,
+   login-shell variables and host proxy variables are excluded.
+3. Normal relaunch keeps Electron persistent secret storage enabled. Encrypted
+   session entries stay in `<output>/profile/User/globalStorage/state.vscdb`,
+   encrypted using the active macOS account's login Keychain. Use a dedicated
+   macOS user when the Keychain and the account home must also be isolated.
+   Desktop uses the prepared application profile and storage directories. After first-run
+   enrollment with `MAGPIE_DEVIN_DESKTOP_LOGIN_CODE`, subsequent launches omit
+   the login code and reuse the stored session. Reserve
+   `--inmemory-secretstorage` for one-shot smoke tests. It uses the prepared
+   `HOME` and requires a fresh one-time login code on each run.
+4. macOS network isolation and runtime boundaries:
+   - macOS lacks unprivileged Linux network namespaces (`bwrap --unshare-net`).
+     By default the launcher strips proxy environment variables and passes
+     `--no-proxy-server`. Passing `--deny-proxy 127.0.0.1:<port>` routes
+     proxy-aware clients through a local loopback deny-proxy with
+     `127.0.0.1;localhost;[::1]` bypass, providing an advisory user-space guard
+     without kernel-level socket blocking.
+   - AppKit and `CFPreferences` resolve the account home through
+     `getpwuid`/`NSHomeDirectory()`, so macOS may still write window metadata
+     under `~/Library/Preferences/com.exafunction.windsurf.plist` or
+     `Saved Application State`.
+   - LaunchServices routes system `devin://` and `windsurf://` URLs to the
+     registered bundle; complete first-run enrollment by pasting the local
+     `ott$` code into Desktop's manual auth token prompt.
+   - Upgrading or replacing `/Applications/Devin.app` changes the recorded bundle
+     version, commit or bootstrap SHA-256 and causes the launcher to fail closed
+     until the profile is re-prepared.
+   - Live macOS Apple Silicon GUI enrollment, Keychain relaunch persistence,
+     language-server/CLI loopback transport and filesystem postflight require a
+     disposable macOS GUI user session.
 
 ## Launch from Magpie
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Supervise the local Devin Desktop portal and a prepared Linux Desktop profile."""
+"""Supervise the local Devin Desktop portal and a prepared Linux or macOS Desktop profile."""
 
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from dataclasses import dataclass
 import errno
 import hashlib
@@ -12,17 +13,19 @@ import json
 import math
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import re
 from selectors import DefaultSelector, EVENT_READ
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
 import threading
 import time
 import unicodedata
-from urllib.parse import urlsplit
+from urllib.parse import quote as url_quote, urlsplit
 
 
 PROG = "devin-desktop-magpie"
@@ -67,6 +70,58 @@ REQUIRED_ENV_KEYS = (
     "XDG_RUNTIME_DIR",
     "TMPDIR",
 )
+DARWIN_LAUNCH_KEYS = frozenset({
+    "platform",
+    "executable",
+    "bundle",
+    "argv",
+    "environment",
+})
+DARWIN_BUNDLE_KEYS = frozenset({
+    "path",
+    "identifier",
+    "version",
+    "commit",
+    "bootstrapForkSHA256",
+})
+DARWIN_ENV_KEYS = (
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "TMPDIR",
+)
+DARWIN_STATIC_FLAGS = (
+    "--force-disable-user-env",
+    "--disable-updates",
+    "--disable-telemetry",
+    "--disable-crash-reporter",
+)
+DARWIN_UNIX_SOCKET_LIMIT = 104
+DARWIN_IPC_SOCKET_RESERVE = 20
+DARWIN_LS_PIPE_RESERVE = 25
+DARWIN_BOOTSTRAP_LIMIT = 4 << 20
+DARWIN_NLS_GUARD = b"if(!(process.env.VSCODE_DEV||!e)){try{globalThis._VSCODE_NLS_MESSAGES="
+DARWIN_INFO_PLIST = Path("Contents/Info.plist")
+DARWIN_PRODUCT_JSON = Path("Contents/Resources/app/product.json")
+DARWIN_BOOTSTRAP_FORK = Path("Contents/Resources/app/out/bootstrap-fork.js")
+DARWIN_REQUIRED_EXTENSIONS = (
+    Path("Contents/Resources/app/extensions/windsurf-auth/dist/extension.js"),
+    Path("Contents/Resources/app/extensions/windsurf/dist/extension.js"),
+)
+DARWIN_CLOUD_MIGRATION_KEY = "devin.acp.devinCloudForceEnableMigrationComplete"
+DARWIN_SAFE_ENV_PASSTHROUGH = (
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "__CF_USER_TEXT_ENCODING",
+    "TERM",
+)
+LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1"
+DARWIN_LOOPBACK_BYPASS_LIST = "127.0.0.1;localhost;[::1]"
 EXPECTED_EXECUTABLE = "/published/devin-desktop"
 EXPECTED_DEV_FLAG = '--extensionEnvironment={"VSCODE_DEV":"1"}'
 LOCAL_SETTINGS_EXTENSION = "codeium.codeium-dev"
@@ -80,11 +135,16 @@ EXPECTED_RO_TARGETS = (
 FORBIDDEN_DESKTOP_ARG_PREFIXES = (
     "--user-data-dir",
     "--extensions-dir",
+    "--shared-data-dir",
+    "--crash-reporter-directory",
+    "--force-disable-user-env",
+    "--use-inmemory-secretstorage",
     "--extensionEnvironment",
     "--extensionDevelopmentPath",
     "--proxy-server",
     "--proxy-pac-url",
     "--proxy-bypass-list",
+    "--no-proxy-server",
 )
 SECRET_ENV_NAMES = (
     "MAGPIE_GATEWAY_KEY",
@@ -107,6 +167,7 @@ FORBIDDEN_DESKTOP_ENV_NAMES = frozenset({
     "all_proxy",
     "SSH_AUTH_SOCK",
     "DBUS_SESSION_BUS_ADDRESS",
+    "VSCODE_DEV",
 })
 LOGIN_CODE_RE = re.compile(r"^ott\$[0-9a-fA-F]{64}$")
 DISPLAY_RE = re.compile(r"^:([0-9]+)(?:\.[0-9]+)?$")
@@ -137,12 +198,14 @@ class PreparedLaunch:
     environment: dict[str, str]
     read_only_binds: tuple[tuple[str, str], ...]
     read_write_binds: tuple[tuple[str, str], ...]
+    platform: str = "linux"
+    bundle_path: Path | None = None
 
 
 @dataclass(frozen=True)
 class LaunchPlan:
     portal_path: Path
-    bwrap_path: Path
+    bwrap_path: Path | None
     gateway_url: str
     listen: LoopbackEndpoint
     web_listen: LoopbackEndpoint | None
@@ -441,6 +504,8 @@ def _validate_settings(
     user_data_dir: Path,
     listen: LoopbackEndpoint,
     web_listen: LoopbackEndpoint | None,
+    *,
+    require_remote_hosts_disabled: bool = False,
 ) -> None:
     settings_path = user_data_dir / "User" / "settings.json"
     if settings_path.is_symlink() or not settings_path.is_file():
@@ -472,8 +537,234 @@ def _validate_settings(
     enabled_agents = settings.get("devin.acp.enabledAgents")
     if not isinstance(enabled_agents, dict) or enabled_agents.get("devin-cloud") is not False:
         raise ValueError("prepared settings.json must keep devin-cloud disabled")
+    if require_remote_hosts_disabled:
+        if settings.get("devin.acp.remoteHosts.enabled") is not False:
+            raise ValueError("prepared settings.json must keep devin.acp.remoteHosts.enabled disabled")
+        if settings.get("devin.acp.remoteHosts.autoConnect") is not False:
+            raise ValueError("prepared settings.json must keep devin.acp.remoteHosts.autoConnect disabled")
     if settings.get("http.proxy"):
         raise ValueError("prepared settings.json must not configure an external http.proxy")
+
+
+def _validate_darwin_socket_paths(profile_dir: Path, tmp_dir: Path) -> None:
+    if len(os.fsencode(profile_dir)) + DARWIN_IPC_SOCKET_RESERVE > DARWIN_UNIX_SOCKET_LIMIT:
+        raise ValueError(
+            "prepared profile path exceeds macOS 104-byte Unix domain socket sun_path limit"
+        )
+    if len(os.fsencode(tmp_dir)) + DARWIN_LS_PIPE_RESERVE > DARWIN_UNIX_SOCKET_LIMIT:
+        raise ValueError(
+            "prepared TMPDIR path exceeds macOS 104-byte language-server pipe sun_path limit"
+        )
+
+
+def _require_regular_bundle_file(path: Path, label: str) -> Path:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"macOS Desktop bundle is missing {label}")
+    return path
+
+
+def _validate_darwin_bundle(bundle_raw: object, executable_raw: object) -> tuple[Path, str]:
+    if not isinstance(bundle_raw, dict) or set(bundle_raw.keys()) != DARWIN_BUNDLE_KEYS:
+        raise ValueError("prepared Darwin launch.json bundle metadata is invalid")
+    for key in DARWIN_BUNDLE_KEYS:
+        value = bundle_raw[key]
+        if not isinstance(value, str) or not value.strip() or not _is_clean_text(value):
+            raise ValueError(f"prepared Darwin launch.json bundle.{key} is invalid")
+    if not isinstance(executable_raw, str) or not executable_raw.startswith("/") or not _is_clean_text(executable_raw):
+        raise ValueError("prepared Darwin launch.json executable must be an absolute path")
+    bundle_str = bundle_raw["path"]
+    if not bundle_str.startswith("/"):
+        raise ValueError("prepared Darwin launch.json bundle.path must be an absolute path")
+    bundle_path = Path(bundle_str)
+    if bundle_path.is_symlink() or not bundle_path.is_dir():
+        raise ValueError("prepared macOS Desktop app bundle is missing or replaced by a symlink")
+    resolved_bundle = bundle_path.resolve()
+    plist_path = _require_regular_bundle_file(resolved_bundle / DARWIN_INFO_PLIST, "Contents/Info.plist")
+    try:
+        info = plistlib.loads(plist_path.read_bytes())
+    except (OSError, plistlib.InvalidFileException, ValueError) as error:
+        raise ValueError("cannot parse macOS Desktop Info.plist") from error
+    if not isinstance(info, dict):
+        raise ValueError("invalid macOS Desktop Info.plist")
+    identifier = info.get("CFBundleIdentifier")
+    executable_name = info.get("CFBundleExecutable")
+    if identifier != bundle_raw["identifier"]:
+        raise ValueError("prepared macOS Desktop bundle identifier does not match installed app")
+    if (not isinstance(executable_name, str)
+            or not executable_name
+            or any(ch in executable_name for ch in ("/", "\\", "\x00"))
+            or executable_name in (".", "..")):
+        raise ValueError("macOS Desktop Info.plist has an invalid CFBundleExecutable")
+    expected_executable = resolved_bundle / "Contents/MacOS" / executable_name
+    if Path(executable_raw) != expected_executable:
+        raise ValueError("prepared Darwin launch.json executable does not match bundle CFBundleExecutable")
+    if expected_executable.is_symlink() or not expected_executable.is_file():
+        raise ValueError("prepared macOS Desktop executable is missing or replaced by a symlink")
+    exec_stat = expected_executable.lstat()
+    if not stat.S_ISREG(exec_stat.st_mode) or exec_stat.st_mode & 0o111 == 0:
+        raise ValueError("prepared macOS Desktop executable is not executable")
+
+    product_path = _require_regular_bundle_file(resolved_bundle / DARWIN_PRODUCT_JSON, "product.json")
+    try:
+        product = json.loads(product_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("cannot parse macOS Desktop product.json") from error
+    if not isinstance(product, dict):
+        raise ValueError("invalid macOS Desktop product.json")
+    live_version = product.get("windsurfVersion") or info.get("CFBundleShortVersionString") or product.get("version")
+    live_commit = product.get("commit")
+    if live_version != bundle_raw["version"] or live_commit != bundle_raw["commit"]:
+        raise ValueError(
+            "prepared macOS Desktop profile is stale: installed bundle version or commit changed; "
+            "re-prepare the profile with prepare_desktop.py --app"
+        )
+
+    bootstrap_path = _require_regular_bundle_file(
+        resolved_bundle / DARWIN_BOOTSTRAP_FORK, "out/bootstrap-fork.js"
+    )
+    with bootstrap_path.open("rb") as bootstrap:
+        bootstrap_bytes = bootstrap.read(DARWIN_BOOTSTRAP_LIMIT + 1)
+    if len(bootstrap_bytes) > DARWIN_BOOTSTRAP_LIMIT or bootstrap_bytes.count(DARWIN_NLS_GUARD) != 1:
+        raise ValueError("macOS Desktop bootstrap-fork.js is modified or missing its original NLS guard")
+    if hashlib.sha256(bootstrap_bytes).hexdigest() != bundle_raw["bootstrapForkSHA256"]:
+        raise ValueError(
+            "prepared macOS Desktop profile is stale: bootstrap-fork.js digest changed; "
+            "re-prepare the profile with prepare_desktop.py --app"
+        )
+    for rel in DARWIN_REQUIRED_EXTENSIONS:
+        _require_regular_bundle_file(resolved_bundle / rel, str(rel))
+    return resolved_bundle, str(expected_executable)
+
+
+def _validate_darwin_state_vscdb(user_data_dir: Path) -> None:
+    state_path = user_data_dir / "User/globalStorage/state.vscdb"
+    if state_path.is_symlink() or not state_path.is_file():
+        raise ValueError("prepared macOS profile is missing User/globalStorage/state.vscdb")
+    resolved = state_path.resolve()
+    if not resolved.is_relative_to(user_data_dir.resolve()):
+        raise ValueError("User/globalStorage/state.vscdb must stay inside the prepared profile")
+    try:
+        with closing(sqlite3.connect(f"file:{url_quote(str(resolved))}?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "SELECT value FROM ItemTable WHERE key = ?",
+                (DARWIN_CLOUD_MIGRATION_KEY,),
+            ).fetchone()
+    except sqlite3.Error as error:
+        raise ValueError("prepared User/globalStorage/state.vscdb is unreadable") from error
+    if row is None or row[0] not in ("true", b"true"):
+        raise ValueError(
+            "prepared macOS profile is missing the devin-cloud disable migration marker in state.vscdb"
+        )
+
+
+def validate_darwin_launch_manifest(
+    launch_path: Path,
+    listen: LoopbackEndpoint,
+    web_listen: LoopbackEndpoint | None,
+    *,
+    caller_home: str = "",
+    login_home: str = "",
+) -> PreparedLaunch:
+    if launch_path.is_symlink() or not launch_path.is_file():
+        raise ValueError("prepared launch.json must be an existing regular file")
+    base_dir = launch_path.parent.resolve()
+    for home in dict.fromkeys((caller_home, login_home)):
+        if not home:
+            continue
+        try:
+            resolved_home = Path(home).resolve()
+            if resolved_home == base_dir or resolved_home.is_relative_to(base_dir):
+                raise ValueError("prepared profile directory must be separate from caller and login HOME")
+            forbidden_global_roots = (
+                resolved_home / "Library/Application Support/Devin",
+                resolved_home / "Library/Application Support/Devin - Next",
+                resolved_home / ".devin",
+                resolved_home / ".devin-shared",
+                resolved_home / ".codeium",
+            )
+            for root in forbidden_global_roots:
+                if base_dir == root or base_dir.is_relative_to(root):
+                    raise ValueError(
+                        "prepared macOS profile directory must not overlap a global Devin or Codeium profile"
+                    )
+        except OSError:
+            pass
+    try:
+        raw = json.loads(launch_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("cannot parse prepared launch.json") from error
+    if not isinstance(raw, dict):
+        raise ValueError("prepared launch.json must be a JSON object")
+    if raw.get("platform") != "darwin" or set(raw.keys()) != DARWIN_LAUNCH_KEYS:
+        raise ValueError("prepared launch.json must come from prepare_desktop.py --app for macOS")
+
+    resolved_bundle, executable = _validate_darwin_bundle(raw["bundle"], raw["executable"])
+
+    argv = raw["argv"]
+    expected_prefixes = (
+        ("--user-data-dir=", "user-data-dir"),
+        ("--extensions-dir=", "extensions-dir"),
+        ("--shared-data-dir=", "shared-data-dir"),
+        ("--crash-reporter-directory=", "crash-reporter-directory"),
+    )
+    expected_len = len(expected_prefixes) + len(DARWIN_STATIC_FLAGS)
+    if (not isinstance(argv, list)
+            or len(argv) != expected_len
+            or not all(isinstance(item, str) and item and _is_clean_text(item) for item in argv)):
+        raise ValueError("prepared Darwin launch.json argv is invalid")
+    dir_paths: dict[str, Path] = {}
+    seen_resolved: set[Path] = set()
+    for index, (prefix, label) in enumerate(expected_prefixes):
+        if not argv[index].startswith(prefix):
+            raise ValueError(f"prepared Darwin launch.json argv[{index}] must set {prefix}")
+        raw_dir = argv[index].split("=", 1)[1]
+        directory = _require_path_within(raw_dir, base_dir, label, expect_dir=True)
+        resolved_dir = directory.resolve()
+        if resolved_dir in seen_resolved:
+            raise ValueError(f"prepared Darwin private directory for {label} overlaps another profile directory")
+        seen_resolved.add(resolved_dir)
+        dir_paths[label] = directory
+    if tuple(argv[len(expected_prefixes):]) != DARWIN_STATIC_FLAGS:
+        raise ValueError("prepared Darwin launch.json argv flags do not match the pinned isolation switches")
+
+    extensions_dir = dir_paths["extensions-dir"]
+    marker = extensions_dir / LOCAL_SETTINGS_EXTENSION_FOLDER
+    _require_path_within(str(marker), base_dir, "local settings extension", expect_dir=True)
+    manifest = marker / "package.json"
+    _require_path_within(str(manifest), base_dir, "extension descriptor", expect_dir=False)
+    with manifest.open("rb") as descriptor:
+        digest = hashlib.sha256(descriptor.read(1024)).hexdigest()
+    if digest != LOCAL_SETTINGS_SHA256 or set(marker.iterdir()) != {manifest}:
+        raise ValueError("prepared local settings extension must be the pinned inert descriptor")
+
+    env = raw["environment"]
+    if not isinstance(env, dict) or set(env.keys()) != set(DARWIN_ENV_KEYS):
+        raise ValueError("prepared Darwin launch.json environment must define the 6 private directories")
+    clean_env: dict[str, str] = {}
+    for key in DARWIN_ENV_KEYS:
+        value = env[key]
+        directory = _require_path_within(value, base_dir, f"environment.{key}", expect_dir=True)
+        resolved_dir = directory.resolve()
+        if resolved_dir in seen_resolved:
+            raise ValueError(f"prepared Darwin private directory for {key} overlaps another profile directory")
+        seen_resolved.add(resolved_dir)
+        clean_env[key] = value
+
+    user_data_dir = dir_paths["user-data-dir"]
+    _validate_darwin_socket_paths(user_data_dir, Path(clean_env["TMPDIR"]))
+    _validate_settings(user_data_dir, listen, web_listen, require_remote_hosts_disabled=True)
+    _validate_darwin_state_vscdb(user_data_dir)
+
+    return PreparedLaunch(
+        base_dir=base_dir,
+        executable=executable,
+        argv=tuple(argv),
+        environment=clean_env,
+        read_only_binds=(),
+        read_write_binds=(),
+        platform="darwin",
+        bundle_path=resolved_bundle,
+    )
 
 
 def validate_launch_manifest(
@@ -805,8 +1096,17 @@ def assert_no_secrets_in_desktop(
     secrets: tuple[str, ...],
     *,
     portal_argv: tuple[str, ...] = (),
+    allowed_loopback_proxy: str | None = None,
 ) -> None:
+    allowed_proxy_url = f"http://{allowed_loopback_proxy}" if allowed_loopback_proxy else None
     for key in desktop_env:
+        if key in ("NO_PROXY", "no_proxy"):
+            if desktop_env[key] != LOOPBACK_NO_PROXY:
+                raise ValueError(f"refusing to expose non-loopback {key} to Desktop")
+            continue
+        if allowed_proxy_url is not None:
+            if key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy") and desktop_env[key] == allowed_proxy_url:
+                continue
         if (key in SECRET_ENV_NAMES
                 or key in FORBIDDEN_DESKTOP_ENV_NAMES
                 or key.startswith(FORBIDDEN_DESKTOP_ENV_PREFIXES)):
@@ -890,6 +1190,68 @@ def build_bwrap_command(
     cmd.extend(["--chdir", desktop_env["HOME"], "--", prepared.executable])
     cmd.extend(prepared.argv)
     cmd.extend(compat_flags)
+    cmd.extend(extra_args)
+    return tuple(cmd)
+
+
+def darwin_login_home() -> str:
+    import pwd
+
+    uid = os.getuid()
+    if uid == 0 or uid != os.geteuid():
+        raise ValueError("persistent macOS Desktop requires a regular login user without elevated privileges")
+    try:
+        home = Path(pwd.getpwuid(uid).pw_dir)
+        if not home.is_absolute():
+            raise ValueError("macOS login user must have an absolute home directory")
+        home = home.resolve(strict=True)
+        details = home.stat()
+    except (KeyError, OSError) as error:
+        raise ValueError("could not resolve the macOS login user's home directory") from error
+    if not stat.S_ISDIR(details.st_mode) or details.st_uid != uid:
+        raise ValueError("macOS login home must be a directory owned by the login user")
+    return str(home)
+
+
+def build_darwin_desktop_environment(
+    prepared: PreparedLaunch,
+    caller_env: dict[str, str],
+    *,
+    deny_proxy: LoopbackEndpoint | None = None,
+) -> dict[str, str]:
+    desktop_env: dict[str, str] = {}
+    desktop_env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+    for key in DARWIN_SAFE_ENV_PASSTHROUGH:
+        val = caller_env.get(key, "")
+        if val and _is_clean_text(val):
+            desktop_env[key] = val
+    desktop_env.update(prepared.environment)
+    desktop_env["NO_PROXY"] = LOOPBACK_NO_PROXY
+    desktop_env["no_proxy"] = LOOPBACK_NO_PROXY
+    if deny_proxy is not None:
+        proxy_url = f"http://{deny_proxy.canonical}"
+        desktop_env["HTTP_PROXY"] = proxy_url
+        desktop_env["HTTPS_PROXY"] = proxy_url
+        desktop_env["http_proxy"] = proxy_url
+        desktop_env["https_proxy"] = proxy_url
+    return desktop_env
+
+
+def build_darwin_desktop_command(
+    prepared: PreparedLaunch,
+    extra_args: tuple[str, ...],
+    *,
+    inmemory_secretstorage: bool = False,
+    deny_proxy: LoopbackEndpoint | None = None,
+) -> tuple[str, ...]:
+    cmd: list[str] = [prepared.executable, *prepared.argv]
+    if deny_proxy is not None:
+        cmd.append(f"--proxy-server=http://{deny_proxy.canonical}")
+        cmd.append(f"--proxy-bypass-list={DARWIN_LOOPBACK_BYPASS_LIST}")
+    else:
+        cmd.append("--no-proxy-server")
+    if inmemory_secretstorage:
+        cmd.append("--use-inmemory-secretstorage")
     cmd.extend(extra_args)
     return tuple(cmd)
 
@@ -992,6 +1354,8 @@ def build_launch_plan(
     origin_raw: str = "",
     portal_path: Path | None = None,
     bwrap_path: Path | None = None,
+    inmemory_secretstorage: bool = False,
+    deny_proxy_raw: str | None = None,
     health_timeout: float = DEFAULT_HEALTH_TIMEOUT,
     shutdown_timeout: float = DEFAULT_SHUTDOWN_TIMEOUT,
     extra_desktop_args: list[str] | None = None,
@@ -1002,8 +1366,15 @@ def build_launch_plan(
     expected_uid: int | None = None,
 ) -> LaunchPlan:
     active_platform = sys.platform if platform is None else platform
-    if active_platform != "linux":
-        raise ValueError(f"{PROG} supports only Linux (detected {active_platform})")
+    if active_platform not in ("linux", "darwin"):
+        raise ValueError(f"{PROG} supports only Linux and macOS (detected {active_platform})")
+    if active_platform == "linux":
+        if inmemory_secretstorage:
+            raise ValueError("--inmemory-secretstorage is supported only on macOS smoke runs")
+        if deny_proxy_raw is not None:
+            raise ValueError("--deny-proxy is supported only on macOS smoke runs")
+    elif bwrap_path is not None:
+        raise ValueError("--bwrap is supported only on Linux")
 
     env_source = os.environ if caller_env is None else caller_env
     caller_dict = dict(env_source)
@@ -1048,17 +1419,23 @@ def build_launch_plan(
     health_t = _parse_positive_timeout(health_timeout, "--health-timeout", 120.0)
     shutdown_t = _parse_positive_timeout(shutdown_timeout, "--shutdown-timeout", 60.0)
 
+    deny_proxy: LoopbackEndpoint | None = None
+    if active_platform == "darwin":
+        if inmemory_secretstorage and not effective_login_code:
+            raise ValueError(
+                "--inmemory-secretstorage is for one-shot smoke enrollment and requires "
+                "MAGPIE_DEVIN_DESKTOP_LOGIN_CODE"
+            )
+        if deny_proxy_raw is not None:
+            deny_proxy = parse_loopback_address(deny_proxy_raw, "--deny-proxy")
+            used = {listen.canonical, gateway_endpoint.canonical}
+            if web_listen is not None:
+                used.add(web_listen.canonical)
+            if deny_proxy.canonical in used:
+                raise ValueError("--deny-proxy must be distinct from portal and gateway addresses")
+
     resolved_portal = resolve_portal_path(portal_path, caller_dict)
-    resolved_bwrap = resolve_bwrap_path(bwrap_path, caller_dict)
-
-    prepared = validate_launch_manifest(
-        effective_launch,
-        listen,
-        web_listen,
-        caller_home=caller_dict.get("HOME", ""),
-    )
     extra_args = validate_extra_desktop_args(extra_desktop_args or [])
-
     portal_argv = build_portal_command(resolved_portal, listen, gateway_url, web_listen, origin)
     portal_env = build_portal_environment(
         effective_gateway_key,
@@ -1066,22 +1443,56 @@ def build_launch_plan(
         effective_login_code,
     )
 
-    desktop_env, display_binds, pure_wayland = build_desktop_environment_and_display_binds(
-        prepared,
-        caller_dict,
-        x11_socket_dir=x11_socket_dir,
-        expected_uid=expected_uid,
-    )
-    compat_flags = build_electron_compat_flags(extra_args, pure_wayland=pure_wayland)
-    desktop_argv = build_bwrap_command(
-        resolved_bwrap,
-        prepared,
-        desktop_env,
-        display_binds,
-        compat_flags,
-        extra_args,
-        root_fs=root_fs,
-    )
+    if active_platform == "linux":
+        resolved_bwrap: Path | None = resolve_bwrap_path(bwrap_path, caller_dict)
+        prepared = validate_launch_manifest(
+            effective_launch,
+            listen,
+            web_listen,
+            caller_home=caller_dict.get("HOME", ""),
+        )
+        desktop_env, display_binds, pure_wayland = build_desktop_environment_and_display_binds(
+            prepared,
+            caller_dict,
+            x11_socket_dir=x11_socket_dir,
+            expected_uid=expected_uid,
+        )
+        compat_flags = build_electron_compat_flags(extra_args, pure_wayland=pure_wayland)
+        desktop_argv = build_bwrap_command(
+            resolved_bwrap,
+            prepared,
+            desktop_env,
+            display_binds,
+            compat_flags,
+            extra_args,
+            root_fs=root_fs,
+        )
+    else:
+        resolved_bwrap = None
+        login_home = "" if inmemory_secretstorage else darwin_login_home()
+        prepared = validate_darwin_launch_manifest(
+            effective_launch,
+            listen,
+            web_listen,
+            caller_home=caller_dict.get("HOME", ""),
+            login_home=login_home,
+        )
+        desktop_env = build_darwin_desktop_environment(
+            prepared,
+            caller_dict,
+            deny_proxy=deny_proxy,
+        )
+        if login_home:
+            # Keychain discovery follows HOME. The profile, application
+            # directories, and working directory still use the prepared paths.
+            desktop_env["HOME"] = login_home
+        desktop_argv = build_darwin_desktop_command(
+            prepared,
+            extra_args,
+            inmemory_secretstorage=inmemory_secretstorage,
+            deny_proxy=deny_proxy,
+        )
+
     assert_no_secrets_in_desktop(
         desktop_argv,
         desktop_env,
@@ -1094,6 +1505,7 @@ def build_launch_plan(
             config.login_code,
         ),
         portal_argv=portal_argv,
+        allowed_loopback_proxy=deny_proxy.canonical if deny_proxy is not None else None,
     )
 
     return LaunchPlan(
@@ -1201,11 +1613,15 @@ def supervise(
             )
             return _normalize_exit_code(portal_rc) or 1
 
-        bwrap_outer_env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+        desktop_proc_env = (
+            {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+            if getattr(plan, "bwrap_path", None) is not None
+            else plan.desktop_env
+        )
         desktop = subprocess.Popen(
             list(plan.desktop_argv),
-            env=bwrap_outer_env,
-            cwd=plan.desktop_env["HOME"],
+            env=desktop_proc_env,
+            cwd=plan.prepared.environment["HOME"],
             start_new_session=True,
         )
 
@@ -1254,11 +1670,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
         description=(
-            "Supervise desktop-portal and launch a prepared Linux Devin Desktop "
-            "profile in the same loopback network namespace as Magpie."
+            "Supervise desktop-portal and launch a prepared Linux or macOS Devin Desktop "
+            "profile against a loopback Magpie gateway."
         ),
     )
-    parser.add_argument("--version", action="version", version=f"{PROG} {VERSION} (linux-only)")
+    parser.add_argument("--version", action="version", version=f"{PROG} {VERSION} (linux, darwin)")
     parser.add_argument(
         "--launch",
         type=Path,
@@ -1295,7 +1711,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--bwrap",
         type=Path,
         default=None,
-        help="path to bwrap binary (defaults to MAGPIE_DEVIN_DESKTOP_BWRAP or PATH)",
+        help="path to bwrap binary on Linux (defaults to MAGPIE_DEVIN_DESKTOP_BWRAP or PATH)",
+    )
+    parser.add_argument(
+        "--inmemory-secretstorage",
+        action="store_true",
+        help=(
+            "macOS one-shot smoke flag: pass --use-inmemory-secretstorage so Electron skips "
+            "Keychain; requires a login code and does not persist sessions"
+        ),
+    )
+    parser.add_argument(
+        "--deny-proxy",
+        default=None,
+        help=(
+            "macOS advisory smoke flag: numeric loopback address of a local deny-proxy "
+            "(sets --proxy-server and HTTP_PROXY/HTTPS_PROXY with loopback bypass)"
+        ),
     )
     parser.add_argument(
         "--health-timeout",
@@ -1363,6 +1795,8 @@ def main(
             origin_raw=args.origin,
             portal_path=args.portal,
             bwrap_path=args.bwrap,
+            inmemory_secretstorage=args.inmemory_secretstorage,
+            deny_proxy_raw=args.deny_proxy,
             health_timeout=args.health_timeout,
             shutdown_timeout=args.shutdown_timeout,
             extra_desktop_args=extra_desktop_args,
