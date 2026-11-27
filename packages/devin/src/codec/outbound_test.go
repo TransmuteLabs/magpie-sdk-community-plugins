@@ -32,6 +32,9 @@ func TestOutboundRequestPreservesCanonicalSemantics(t *testing.T) {
 	if err != nil || fields.number(7) != 5 || fields.text(21) != "swe-2-high" || len(fields[3]) != 4 || fields.text(27) != "cache" {
 		t.Fatal("native request fields differ:", err)
 	}
+	if fields.number(20) != 1 {
+		t.Fatalf("native planner mode = %d, want 1", fields.number(20))
+	}
 	metadata, err := readMessage(fields.data(1), nil)
 	if err != nil || metadata.text(3) != key || metadata.text(12) != "chisel" || metadata.text(28) != "chisel" {
 		t.Fatal("credential metadata differed")

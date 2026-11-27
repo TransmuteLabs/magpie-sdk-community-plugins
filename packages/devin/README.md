@@ -1,9 +1,9 @@
 # Devin
 
-One native `devin-inbound` **0.8.3** package provides Devin ingress, Chat and
+One native `devin-inbound` **0.8.4** package provides Devin ingress, Chat and
 Messages execution, account sign-in, models, usage, agent bootstrap and
-account-managed bundle lookup. Requires SDK API **1.12**, `provider-signin`,
-`provider-saved-signin` and native ABI **1**. Paid cache keepalive remains off
+account-managed bundle lookup. Requires SDK API **1.16**, `final-retry-settings`,
+`provider-signin`, `provider-saved-signin` and native ABI **1**. Paid cache keepalive remains off
 by default. The package has no community runtime dependencies.
 
 Install the complete build directory with
@@ -19,8 +19,19 @@ builds.
 [Provider setup](docs/PROVIDER-PARITY.md) covers CLI commands, usage and current
 donor differences.
 
+In **Settings → Plugins → Devin → Options**, set **Same-account retries**
+and **Maximum retry wait (ms)**. Both default to `-1` (inherit Magpie).
+Use `0` retries to skip directly to an eligible fallback, or set a wait
+ceiling so a longer Devin reset moves on instead of being shortened.
+The settings only narrow Magpie's existing budget; they cannot override it.
+For CLI use, read `magpie plugin sdk config devin-inbound`, then save the
+same JSON object with `maxSameAccountRetries` and/or `maxRetryWaitMs` set,
+using `--expected` with the returned version. Keep unrelated keys, including
+`server`. Devin CLI TOML files are separate and are not read for retry
+settings. The paired-only compatibility build uses Magpie's global policy.
+
 From the monorepo root, on regular usbox with isolated HOME/XDG and pinned
-offline Go 1.26.8 caches:
+offline Go 1.27.4 caches:
 
 ```sh
 python3 scripts/check.py devin --sdk /path/to/magpie
@@ -33,6 +44,46 @@ SDK selection uses `--sdk`, then `MAGPIE_SDK_SOURCE`, then the adjacent host
 checkout. `--paired-only` (0.5.1/API 1.12) builds the provider without agent
 wiring and requires the same sign-in capabilities. `--inbound-only`
 (0.2.0/API 1.1) builds the codec-only variant. `--agent` aliases the default.
+
+### Local Desktop portal (development)
+
+`src/cmd/desktop-portal` is a separate development executable, not an
+installed agent launcher or part of the default native distribution. For
+the complete Linux AMD64 package with the portal and profile prep tool,
+build on isolated usbox:
+
+```sh
+python3 packages/devin/scripts/build.py --desktop-development --sdk /path/to/magpie --output /path/to/new/devin
+```
+
+Use a private Magpie instance with the default Devin SDK distribution and
+a dedicated, model-scoped Magpie gateway key. Pass that key via
+`MAGPIE_GATEWAY_KEY` and a separate random local key (at least 24 characters)
+via `MAGPIE_DEVIN_DESKTOP_KEY`. The prepared profile expects
+`--listen 127.0.0.1:50001 --gateway http://127.0.0.1:PORT`. An optional
+`--origin` restricts browser-origin requests to one exact origin;
+without it, the portal refuses requests with an Origin header.
+
+For enrollment, also pass `--web-listen 127.0.0.1:3001` and set
+`MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` to
+`ott$` plus 64 random hexadecimal digits. Enrollment is disabled without
+this variable. The code is valid once for up to ten minutes. On subsequent
+starts keep the portal key and Magpie profile, but omit the code and web
+listener unless enrolling a new profile.
+
+The browser listener only displays instructions; it does not return
+secrets or redirect. Stock Desktop sign-in is not supported yet. In a
+private Linux `3.15.14` profile with a separate localization overlay,
+enrollment, full-stack restart, history restoration and cancellation passed
+through Magpie. See [the Linux development setup](docs/LOCAL-DESKTOP.md) for the
+artifact pins and the difference from an unchanged client.
+
+The portal serves status and empty local team settings, and sends only
+supported catalog and chat requests to Magpie. It does not start an
+agent, create cloud sessions, issue vendor tokens, or make a cloud
+request. Do not point a working Desktop profile at this development
+executable.
+See [Desktop evidence and limits](docs/SOURCES.md#desktop-local-portal).
 
 Package-only Python units, from this directory:
 

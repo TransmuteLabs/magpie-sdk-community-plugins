@@ -43,12 +43,21 @@ SUBJECT_USERS = {**USERS, ROTATED: USERS[SELECTED]}
 ORG_IDS = dict.fromkeys(SAVED_KEYS, "fixture-org")
 ORG_IDS[ROTATED] = "fixture-second-org"
 CLI_CURRENT = "cog_fixture_devin_transfer_cli_current"
+CLI_REFRESHED = "cog_fixture_devin_transfer_cli_refreshed"
 ROTATED_KEY = "cog_fixture_devin_transfer_second_rotated"
 GATEWAY_KEY_NAME = "Fixture transfer caller"
 DENIED_KEY_NAME = "Fixture disjoint account caller"
 DENIED_KEY = "synthetic-denied-devin-transfer-key"
 CALLER_KEYS = {GATEWAY_KEY_NAME: CALLER_KEY, DENIED_KEY_NAME: DENIED_KEY}
-PRIVATE = (*SAVED_KEYS.values(), CLI_CURRENT, ROTATED_KEY, WEB_KEY, *CALLER_KEYS.values())
+PRIVATE = (*SAVED_KEYS.values(), CLI_CURRENT, CLI_REFRESHED, ROTATED_KEY, WEB_KEY, *CALLER_KEYS.values())
+INFERENCE_KEYS = {
+    "before-transfer": SAVED_KEYS[SELECTED],
+    "after-transfer": CLI_CURRENT,
+    "after-rollback": SAVED_KEYS[SELECTED],
+    "after-logout": CLI_CURRENT,
+    "after-refused-refresh": CLI_CURRENT,
+    "after-refresh": CLI_REFRESHED,
+}
 
 
 def public_output(value):
@@ -73,7 +82,7 @@ class Vendor(Handler):
                 key = fields(fields(body)[1][0])[3][0].decode()
             else:
                 key = self.headers.get("Authorization", "").removeprefix("Basic ")
-            saved_key = SELECTED if key == CLI_CURRENT else next(
+            saved_key = SELECTED if key in (CLI_CURRENT, CLI_REFRESHED) else next(
                 (name for name, token in SAVED_KEYS.items() if token == key), None,
             )
             if key == ROTATED_KEY:
@@ -106,10 +115,8 @@ class Vendor(Handler):
                     "wrong selected account or leaked caller key")
             messages = [fields(value) for value in request.get(3, [])]
             prompt = b"".join(message.get(3, [b""])[0] for message in messages).decode()
-            require(prompt in ("before-transfer", "after-transfer", "after-rollback", "after-logout"),
-                    "unexpected vendor prompt")
-            expected_key = CLI_CURRENT if prompt in ("after-transfer", "after-logout") else SAVED_KEYS[SELECTED]
-            require(key == expected_key, "the serving owner did not use its verified credential")
+            require(prompt in INFERENCE_KEYS, "unexpected vendor prompt")
+            require(key == INFERENCE_KEYS[prompt], "the serving owner did not use its verified credential")
             with self.server.lock:
                 self.server.calls.append({"prompt": prompt, "account": USERS[saved_key], "model": MODEL})
             usage = text_field(7, number_field(2, 7) + number_field(3, 3))
@@ -235,14 +242,14 @@ class TransferGateway(Gateway):
         return {"stage": stage, "status": status, "upstreamRequests": 0}
 
 
-def run(magpie, distribution, legacy, bun, artifacts):
+def run(magpie, distribution, legacy, bun, artifacts, expected_version):
     artifacts.mkdir()
     manifest = json.loads((distribution / "magpie-plugin.json").read_text())
     report = {"status": "failed", "hostSHA256": digest(magpie), "sdkSHA256": digest(distribution / manifest["entry"]),
               "legacySHA256": digest(legacy), "runnerSHA256": digest(__file__),
               "moduleVersion": manifest["version"], "checks": [], "accountACLRefusals": []}
     try:
-        require((manifest["id"], manifest["version"]) == (MODULE, "0.8.3"), "wrong Devin release")
+        require((manifest["id"], manifest["version"]) == (MODULE, expected_version), "wrong Devin release")
         with ExitStack() as stack:
             vendor = ThreadingHTTPServer(("127.0.0.1", 0), Vendor)
             vendor.lock, vendor.calls, vendor.failures = threading.Lock(), [], []
@@ -451,14 +458,47 @@ def run(magpie, distribution, legacy, bun, artifacts):
                     "SDK sign-out changed a source sign-in or ACL, or sent a request to the replacement server")
             gateway.configure_server(origin)
             gateway.infer("after-logout")
-            require([call["prompt"] for call in vendor.calls] ==
-                    ["before-transfer", "after-transfer", "after-rollback", "after-logout"],
-                    "unexpected inference attempts crossed the vendor boundary")
             report["replacementServerRequests"] = len(replacement.requests) + len(replacement.probes)
-            require(not vendor.failures and not proxy.requests and report["replacementServerRequests"] == 0,
-                    "offline fixture boundary failed")
             report["checks"].append("Providers refused stale owner and generation, signed out only the chosen account "
                                     "after a server change, and kept the surviving route")
+
+            refresh = ("plugin", "sdk", "auth", "refresh", MODULE, PROVIDER, selected["id"])
+            write_cli(ROTATED_KEY)
+            with vendor.lock:
+                status_start = len(vendor.status_accounts)
+            gateway.command(*refresh, refusal="extension operation not-started")
+            with vendor.lock:
+                require(ROTATED in vendor.status_accounts[status_start:],
+                        "refresh did not verify the foreign organization at the vendor")
+            refused = json.loads(gateway.command("plugin", "sdk", "accounts", MODULE, PROVIDER, "--json"))
+            require({item["id"]: item["generation"] for item in refused} ==
+                    {item["id"]: item["generation"] for item in remaining},
+                    "a foreign organization changed an account generation")
+            gateway.infer("after-refused-refresh")
+
+            write_cli(CLI_REFRESHED)
+            cli_before_refresh = cli.read_bytes()
+            gateway.command(*refresh)
+            updated = json.loads(gateway.command("plugin", "sdk", "accounts", MODULE, PROVIDER, "--json"))
+            require({item["id"]: item["generation"] for item in updated} ==
+                    {item["id"]: 2 if item["id"] == selected["id"] else item["generation"] for item in remaining},
+                    "refresh did not advance only the selected account generation")
+            refreshed_owner, = [item for item in json.loads(gateway.command("plugin", "sdk", "auth", "owners"))
+                                if item["publicID"] == PROVIDER and item["active"]]
+            refreshed = gateway.subscription(refreshed_owner["revision"])
+            require(check_logins(refreshed) == surviving and refreshed["accountUsers"] == signed_out["accountUsers"],
+                    "refresh changed the public account policy or verified labels")
+            gateway.infer("after-refresh")
+            require(source.read_bytes() == rotated_source and cli.read_bytes() == cli_before_refresh and
+                    acl.read_bytes() == original_acl and gateway.process.pid == pid,
+                    "refresh rewrote a source credential or ACL, or restarted Magpie")
+            require([call["prompt"] for call in vendor.calls] == list(INFERENCE_KEYS),
+                    "unexpected inference attempts crossed the vendor boundary")
+            require(not vendor.failures and not proxy.requests and report["replacementServerRequests"] == 0,
+                    "offline fixture boundary failed")
+            report["checks"].append("Follow-CLI refresh rejects another organization, keeps the last verified key, "
+                                    "and publishes only the selected generation for a verified new key")
+            report["cliRefresh"] = {"foreignOrganizationRefused": True, "selectedGeneration": 2}
             report["publicProvider"] = PROVIDER
             report["approvedAccount"] = allowed
             report["disjointAccount"] = disjoint
@@ -479,6 +519,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("magpie", "distribution", "legacy", "bun", "artifacts"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--expected-version", default=json.loads(
+        (Path(__file__).resolve().parents[1] / "package.json").read_text())["version"])
     args = parser.parse_args()
     run(args.magpie.resolve(), args.distribution.resolve(), args.legacy.resolve(), args.bun.resolve(),
-        args.artifacts.resolve())
+        args.artifacts.resolve(), args.expected_version)

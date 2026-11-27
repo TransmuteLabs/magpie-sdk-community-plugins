@@ -76,12 +76,12 @@ func nativeMetrics(fields message) (NativeSummary, error) {
 		actualModel: fields.text(23) != "", messageID: fields.text(1) != "",
 	}}
 	if len(fields[7]) != 0 {
-		usage, err := nativeUsage(fields.data(7))
+		usage, stats, err := nativeUsage(fields.data(7))
 		if err != nil {
 			return NativeSummary{}, err
 		}
 		result.Usage = usage
-		stats, _ := readMessage(fields.data(7), nil)
+		result.nativeTokenPair = len(stats[2]) != 0 && len(stats[3]) != 0
 		if stats.number(6) > math.MaxInt32 {
 			return NativeSummary{}, &NativeError{Code: "data_loss"}
 		}

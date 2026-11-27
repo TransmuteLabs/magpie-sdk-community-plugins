@@ -1,5 +1,147 @@
 {
   "schema": 1,
+  "desktopCloudReference": {
+    "checkedAt": "2026-11-26",
+    "commit": "c5469f1ef6b60d0c431098b59080f833e4d34d81",
+    "path": "platform",
+    "tree": "6fb36c949188af154306c155b3808368b571419b",
+    "desktopVersion": "3.14.30833",
+    "runtimePort": false,
+    "disposition": "Cloud reference only. Prior ACP transport and child-process experiments were withdrawn from the local Desktop portal.",
+    "platformSHA256": {
+      "main.go": "05650cc836825b64c80c3f5ab85d64f3c0deab53747099482872326469478295",
+      "acp.go": "2d06cb1c0ec100506e304c114b3a6a4501407cb95bb406616045d1c9f50494c1",
+      "infer.go": "0a5d2f8e1c688a8072e01213b37bd39265b70c9d84fe160e08efdc902731ce94",
+      "rest.go": "a41241a4f167cc64e7267d5bdadaddcccc5813584fa74847842c1f241d41a0f9",
+      "rbac.go": "7a00f3e70ae4622898ea601ebcf294ef850ad6327a0e9078c7ef858d1fce9c2f"
+    },
+    "desktopSHA256": {
+      "workbench.desktop.main.js": "0aa23d0359f2024baecd5388f6fe20299c22811ab8f4d5e8e84efeded5a6a284",
+      "devin-webapp-host/assets/chunk-app-initial-BDwdgn6V.js": "071e5eff6800e575529a1bb6c720e6b23a74f2547640a51bf622158ad9f7e261",
+      "devin-webapp-host/assets/chunk-app-initial-CE6gLE9r.js": "7b46c07e0d0947cfadd3e1b609245926f6ed9f5b2a79e0be620e83ca952caf58"
+    }
+  },
+  "desktopLocalPortal": {
+    "desktopVersion": "3.14.30833",
+    "checkedAt": "2026-11-26",
+    "source": ["src/cmd/desktop-portal", "src/desktop", "src/codec/desktop_bootstrap.go"],
+    "fixture": "tests/desktop_portal_e2e.py",
+    "registeredAgent": false,
+    "installedClientVerified": false,
+    "scope": "Loopback one-time RegisterUser, local status, scoped catalogs and canonical Chat through the default SDK distribution. Wire fixture verified; no cloud service or managed agent registration.",
+    "publishedLinuxAMD64DebSHA256": "3bd479e1c679c4b7a7c16fb89c8eecff0eecfc8eac17809b7b2dfa18139609e1",
+    "publishedLinuxBootstrapForkSHA256": "0830f440e38247f01549deec252ada66a1b4884cb4e83052d15d03a968e9fb5b",
+    "publishedLinuxGUIResult": "Extension host exited 1 before enrollment: NLS MISSING: 3515 with VSCODE_DEV=1. Manual UI login did not redeem the local code.",
+    "publishedLinuxNLSDiagnostic": {
+      "bootstrapOverlaySHA256": "c179fd033e13a41061191f2aebb11cbb895c8621e205410f0fa80b4bb122ad98",
+      "receiptSHA256": "d4b94b8873cb70cf27eab8cf9b267d5221442ca7e5d9ead610e9e3ed6ba3a5dc",
+      "result": "With only the localization loader restored and the language client ready, the visible sign-in redeemed the local code and stored the session and URL in encrypted secret storage. This is not stock-client verification.",
+      "teamSettingsSchema": "gui-src/windsurf-extension-unpacked/module-64858.js:6276",
+      "preTeamSettingsReceiptSHA256": "863725bcb65252fb3da3a56c014009219388ee204b7f6c123b2ac20e717a4026",
+      "localTeamSettingsReceiptSHA256": "c0edc3a188a25ab63b35731f21468303749a83afbed908fcbe4ce1dae449a1f5",
+      "localTeamSettingsResult": "Local status and gzip catalog accepted. Authenticated empty team settings moved the diagnostic GUI past bundled authentication and into GetChatMessage. This intermediate arm had an adapter stream error and zero provider dispatches.",
+      "nativeSamplingDiagnosticSHA256": "caa3e35278126b51ef6065ac074be058a59739791cc5dea78de74a0b91a0bd1e",
+      "localTurnReceiptSHA256": "9d6bee6cc1929b14aa948ef6a4c08ccfd04e1aecce467b3c0c0dcede026bd744",
+      "localTurnResult": "Observed bundled sampling 400/40 and exact max_newlines refusal; only the Desktop local decoder accepts the two fixed defaults. Desktop visible answer and one synthetic provider dispatch passed on the NLS diagnostic arm; SDK race and vet passed.",
+      "resumeSchema": "gui-src/windsurf-extension-unpacked/module-39768.js:2156",
+      "preResumeReceiptSHA256": "5fded604a052d51172739b1764252642a9be7120ad15cab630fb6cfeed2324bb",
+      "resumeRaceVetReceiptSHA256": "ecbc6f139cc824b65ab18d96ebe3da57febc63db6a79510e2dc17daa1d2d4718",
+      "visibleStopControlReceiptSHA256": "b1dc010e39399f8df570ad70132950394ad581276a54bb1e3c7399e0aaa375e4",
+      "localHistoryReceiptSHA256": "0f83d7110e13966c2ea0fb8823fa8829ca2eb4c917f6c52923798ca5e7bf8ba4",
+      "localHistoryResult": "Same diagnostic GUI profile with the NLS overlay: one-use sign-in, first answer, workbench reload, restored user and assistant history, second answer and Stop Devin cancel at provider. Three model requests, no portal credential forwarded, 33 attempts blocked by the deny proxy, clean postflight. Unchanged-release enrollment still open.",
+      "localWireComparisonSHA256": "405b65b4fb4e7795f8bbe62493cb481c56cec40d9efdffa043a2e0a0e44356ba",
+      "wireComparisonResult": "15 historical GUI cassette directories: no fresh registration or exchange, 19 chat requests with 400/40, 11 with assistant generation model. Cross-labelled team reply excluded; independent cache payload b5089d3a… enables cloud flags. Exact local SDK synthetic capture: 13 HTTP exchanges, two successful Connect streams, two provider POSTs, zero external proxy calls."
+    },
+    "installedDarwinEndpointSourceCheck": {
+      "stableVersion": "3.14.30833",
+      "nextVersion": "3.14.31833",
+      "desktopCommit": "a165b2eb0a68542b92a3c89cc68b4700e819a409",
+      "scriptSHA256": "8102f14d3f5fd82074570ffc854ba380dcfb7a75fb05a3c11000ec132ed3cf04",
+      "reportSHA256": "08be2cb7ece2a842cd93a6c9a503f3b12bb689da4389b600a6e853a61591df0b",
+      "result": "Both installed builds: exact auth functions use official registration and exchange despite local portal settings. The separate development API setting selects loopback, but both original bootstraps skip the NLS table with VSCODE_DEV. Source-only with synthetic transport; no app, credentials, network, Secure or macOS enrollment."
+    },
+    "publishedLinuxControls": {
+      "desktopVersion": "3.15.14",
+      "desktopCommit": "cfa79668e1a5e000e036cea74fc23449b0aedec3",
+      "debSHA256": "74a70c939d1d4f43ade7b73ceafb0bf94ac18ded3b3865367a492e4bfa041141",
+      "debSizeBytes": 307678940,
+      "bootstrapForkSHA256": "a48dc5c297c17aa0207e0070827162483f9544360fa64f627954610f757fab27",
+      "authExtensionSHA256": "1c17cebff7ebbcab3a7e584274ec62048652341047127531c1c6b83e0ae3d5a9",
+      "receiptSHA256": "4faaff38361942cdcc804f1935f5d8748c860db525723a6529968ad49a514c72",
+      "normal": "Visible manual RegisterUser targeted register.windsurf.com; the deny proxy refused the connection. Local code was unused and no provider was called.",
+      "development": "With unchanged bootstrap and VSCODE_DEV=1, the extension host exited on NLS MISSING: 3515 before sending local registration.",
+      "enterprisePolicyResolver": {
+        "scriptSHA256": "6975f964dce578e703767ea49e52e99eaa549a71799d73eb650f8f28e1f61e9e",
+        "reportSHA256": "aa2d154081ad69428768eadae0ffc071c870132aa4dcc51c20c22bbc3ee17fde",
+        "result": "Four exact auth-extension source cases with synthetic transport. Stable enterprise_host changes the browser origin, not the base of ExchangeDevinCode, GetUserStatus or GetCurrentUserName, and rejects legacy RegisterUser before wire. The Secure deployment resolver was exercised with a mocked app identity, not a published Secure client. No system policy, runtime sign-in or vendor requests."
+      },
+      "desktopFreePolicyReceipt": {
+        "hostCommit": "2529b675ff2dfabaab580840c35d7f7b5de5628c",
+        "receiptSHA256": "9cc515ee69daf2d699c390b56e0a0e242b47eacc6fc7f474cb16671351d3ea98",
+        "result": "The same development-profile portal, Magpie and native SDK binary digests. Six paired Desktop RPCs from a synthetic HTTP client. Both paid windows exhausted on both accounts: paid model ends resource_exhausted before any provider POST; free model retries on the same account after one second or switches without waiting the 42-second reset, exact Usage 7/3 and no intermediate error. Not new GUI, live-vendor or release acceptance."
+      },
+      "developmentProfile": {
+        "bootstrapOverlaySHA256": "fd343e4fb55ff397f899ee353ccfbca26ad56076ae86354c38b0517119d9e41d",
+        "currentHostReceipts": {
+          "hostCommit": "1b9af1e6731165aa34ee63844bab56130dc3c4bb",
+          "desktopKitSHA256": "cf2176b38a8eee4a7a9a684692f5acf344a5fd52cb0b2abdcc4964b41efbb073",
+          "guiReceiptSHA256": "0098525079901c5f76372fcd93f278ad5b64da10dcc290040332b353ef1607ab",
+          "quickstartReceiptSHA256": "af61b471c25248e519c427dae62c841e1ec4787eee99a1d4c7abd5900dc2c8f7",
+          "quickstartManifestSHA256": "2beed224e41fc3d1b39413faf87a6ec594bff4f701b3764fe31d90b782713736",
+          "result": "Separate GUI and quickstart checks. Desktop 3.15.14 with the private NLS overlay passed enrollment, client-side read, full restart, signed history and cancellation. The packaged standalone portal and native SDK 0.8.4 passed private CLI installation and stdin gateway key setup; scoped catalog, zero dispatch to the excluded model and one admitted turn with Usage 17/0. All providers synthetic and loopback-only; stock sign-in and live provider remain unverified."
+        },
+        "unmodifiedPortalRecorder": {
+          "hostCommit": "2529b675ff2dfabaab580840c35d7f7b5de5628c",
+          "desktopKitSHA256": "86b0f49a42eababd0704a877cd76cef22f3fdc765d61d07703ecb3bf067e88f7",
+          "portalSHA256": "a5cdef36022ce8f373d9d30469ae87f9e6ae9b9e53efd4a7442cce51c6b5a73e",
+          "manifestSHA256": "07c838847ee6a49978a4e1b078790f7adb29b73e415b5699c03a476a9e5b3823",
+          "receiptSHA256": "57ae4d80e26e01feabf9f71b6825e3f9056de7bb4e0957904a17fcd087af6e09",
+          "verifierSHA256": "4b669cf2c871103aab9bf2c29af3f56110ee959898355a1ba9c1928cd34b150e",
+          "result": "Real Desktop 3.15.14 development profile and two unmodified portal processes, each identified by live executable hash. Separate byte recorder across private loopback namespaces: 50 pairs, four synthetic provider turns, local read, full restart, signed continuation, provider cancel, unchanged registration origin and old-code rejection. The Desktop still uses the NLS overlay; no Secure, stock Desktop enrollment, macOS runtime or live vendor verdict."
+        },
+        "fullRestart": {
+          "hostCommit": "2529b675ff2dfabaab580840c35d7f7b5de5628c",
+          "previousManifestReceiptSHA256": "a41075222a469490115fd361aa1059a637a1970202521153b26fe7ada1ba72fb",
+          "receiptSHA256": "65c458d4aced1d65c982647a57e927203af347037b66765a452fbdb063571274",
+          "desktopKitSHA256": "86b0f49a42eababd0704a877cd76cef22f3fdc765d61d07703ecb3bf067e88f7",
+          "result": "All three processes restarted with the same private session and verified selected account. The old enrollment code returned 404 after restart. Both Desktop processes used the seven private launch directories. The fixture recorded 50 GUI pairs and four synthetic native dispatches including signed continuation and cancellation. The development NLS overlay is still required; stock-client enrollment and live vendor behavior remain unverified."
+        },
+        "receiptSHA256": "7560ad0e90b21e3a2e29df9e98ef8d4577652c70703bb59ff6ceafa7c967bffb",
+        "result": "Local enrollment, first answer, clean process exit, new Desktop process, New Agent Window, prior session restored, second answer and Stop Devin cancelled the third provider stream. Three synthetic dispatches and 39 denied external attempts. Not an unchanged installation.",
+        "nexusRecorderRevision": "13bec4f",
+        "nexusRecorderSHA256": "7421a42b3569bec8d41ef8bdb22abf04fc415d67ddb41ed08641c7a3185c1e77",
+        "nexusCaptureSHA256": "8cf1d40333af3043e8f507a9f020e5465056ec1d820411e2d9f817b897dfffa4",
+        "nexusCaptureResult": "Separate loopback HTTP fixture: 13 exchanges reached the portal and two Connect cassettes were recorded and verified. Eleven unary protobuf exchanges were refused by the recorder's name reader; body pairs were recorded in a separate fixture. No vendor traffic.",
+        "guiWireReceiptSHA256": "070ef62ada740d238be67a9453dba0f27680f9b03a49b6427d11f1b84ea7fcd0",
+        "guiWireResult": "A fixed loopback proxy recorded 48 paired exchanges from the isolated Desktop profile and one replay probe. GUI RegisterUser returned 200; the probe got 401. Gzip catalog, two successful Connect streams and one canceled stream matched the runtime observations. Historical and local chat request sampling matches at 400/40. No historical enrollment pair, live vendor traffic or unchanged Desktop acceptance.",
+        "guiToolSetupRedSHA256": "4c3c7adb42698ea497630426af9b50244b4fbcb11fca173aac1e0d9035450d63",
+        "guiToolReceiptSHA256": "5d384867f8aeb1a2e70089285b148a7a77e23c996f06f2483384cd640a0d1b72",
+        "guiToolResult": "Read-only native Desktop tool: fragmented provider tool call, same ID in Connect reply, assistant history and result, random private file marker absent from first provider request and present in continuation. Both Connect streams ended successfully, final answer visible, no caller credential forwarded. First GUI fixture timed out before first dispatch; successor reused untraced first-window flow. Isolated Linux development profile, not vendor or stock acceptance.",
+        "nativeProviderGUIReceiptSHA256": "5163adcf60e01317cbb3807d6b8c0941875bbfae865add77ad720cf18c722512",
+        "nativeProviderDesktopKitSHA256": "7cf63716f3ea318cbc79f6096ea541f27ad12077de88498596bd80e3df023905",
+        "nativeProviderGUIHostCommit": "013dd051124d3ece0197a21548edfaac3c5d238f",
+        "nativeProviderGUILibrarySHA256": "a1ca9585576e55d8fa23f49d5efec2e78adcd2a56a13f88205562c6243a26e13",
+        "nativeProviderGUIResult": "Fresh isolated GUI with pinned Linux package and NLS overlay. Scoped local enrollment, gzip catalog, native SDK file read, same conversation in a second process and cancellation at the synthetic provider. Four native dispatches, 48 GUI exchanges, no external connection completed. Local trajectory metadata absent from upstream. Stock enrollment, macOS and live vendor not verified.",
+        "sealedHistoryHostCommit": "b561e945530082a949ab8bae398de21e65a42752",
+        "sealedHistoryGUIBaselineSHA256": "42b4de20b6da0d7d25280140288c1768712e22cc8d1101ed9bf6a164ab840762",
+        "sealedHistoryGUIReceiptSHA256": "9943fa49de0b93327af4c1a976f0e8dcd1463b8dc1b5487edbd3ceef6118c73d",
+        "sealedHistoryRaceVetReceiptSHA256": "e50fafd0564c42c8ea7598e34bf68c04784270d0e93dedc85cd5d3390deb43f4",
+        "sealedHistoryDesktopKitSHA256": "02c682559ffb7886edd808c100a667dc8955a833e9a0abd05fbf1cffba94eb91",
+        "sealedHistoryResult": "From 85 historical chat requests, 11 contain sealed reasoning/signature/format in assistant history. The baseline Desktop cassette duplicated reasoning and failed locally on the public model alias. Corrected isolated Desktop 3.15.14 used the same session after process restart and returned the exact signed fields to the verified Devin account without its local model alias, trajectory or credential. Native response parity, file read, cancellation, 49 GUI exchanges and four synthetic dispatches verified. Stock enrollment, macOS and live vendor remain unverified."
+      }
+    },
+    "restoredDesktopReference": {
+      "commit": "3a1944bcd4877b01014ee5ea6b3cdc9008971612",
+      "paths": ["gui-src/restored", "gui-src/windsurf-extension-unpacked"],
+      "disposition": "Readable auth and config reference only. The reconstructed standalone chat GUI uses a separate ACP bridge."
+    },
+    "desktopSHA256": {
+      "out/vs/workbench/workbench.desktop.main.js": "0aa23d0359f2024baecd5388f6fe20299c22811ab8f4d5e8e84efeded5a6a284",
+      "out/mainImpl.js": "fb6833f1dd7b810cde95f532f1c7e7a5a31e351e32da781a0c12490e619cd21b",
+      "extensions/windsurf/dist/extension.js": "c227e4c607ae111a238d0e2abd1509b0fe57e4fabcf38b6d5b5e3ede925b1a27",
+      "extensions/windsurf-auth/dist/extension.js": "a49638b287bf49976515abb114ca795786feaa933f46c5a1daa3f77f1121c8b6"
+    }
+  },
   "localReconstructionProtocolFollowUp": {
     "checkedAt": "2026-11-21",
     "baseCommit": "789ea99e4a55b721fb9bc332b5bd712ce438a566",
@@ -62,7 +204,7 @@
       "The account-upload prefix formats a skill key. Startup with an assigned AccountUpload bundle requires shipped-client acceptance."
     ]
   },
-  "plugin": {"id": "devin-inbound", "version": "0.8.3", "sdkMinimum": "1.12", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin"]},
+  "plugin": {"id": "devin-inbound", "version": "0.8.4", "sdkMinimum": "1.16", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin", "final-retry-settings"]},
   "requestPolicy": {
     "api": "1.12",
     "guide": "docs/REQUEST-POLICY.md",
@@ -413,6 +555,32 @@
         {"path": "internal/runtime/executor/devin_executor.go", "sha256": "92fc96d9d260dbfe64f48b5ed60b91adf698fd1c7d225e7e0e1af873e5556eaf"},
         {"path": "internal/runtime/executor/helps/devin_wire.go", "sha256": "d139a0c296a0a99c837e248cb70482734cec1cef6ef76c337e020173deb38a14"},
         {"path": "internal/runtime/executor/helps/devin_payload.go", "sha256": "f82399a6024cae904851390931ebe354ea46391d4a2c2a217331281962929198"}
+      ]
+    },
+    {
+      "id": "devin-standard-planner-mode",
+      "role": "original CLI GetChatMessage field 20 wire capture",
+      "repository": "/Users/maratkarimov/work/SIB/Agents/devinapp",
+      "commit": "91b5366712c125ab6db1c41838e36bb40460cc73",
+      "version": "3000.14.30821",
+      "paths": ["cassettes/live-gcm-20261122/README.md", "reference/crates/windsurf-api-client/src/live_request.rs"],
+      "checkedAt": "2026-11-26",
+      "artifacts": [
+        {"path": "cassettes/live-gcm-20261122/README.md", "sha256": "52ef67cf946ac5c77bca4e048bea1855b20aff2d74426c44e2fa877199dcf00c"},
+        {"path": "reference/crates/windsurf-api-client/src/live_request.rs", "sha256": "b12f3104f80b5ca87056f8acb914f7947e8c7adc1cbf2504499368fafe601db1"}
+      ]
+    },
+    {
+      "id": "cliproxy-devin-free-window",
+      "role": "Connect free refusal, stated reset and field 20 encoder comparison",
+      "repository": "/Users/maratkarimov/work/SIB/Proxy/CLIProxyAPI-family/CLIProxyAPI-u2-331t",
+      "commit": "73480a1aba3f3fc403d4913c75b668216cace68b",
+      "paths": ["internal/runtime/executor/helps/devin_wire.go", "internal/runtime/executor/devin_journal_test.go", "sdk/cliproxy/auth/conductor_cooldown.go"],
+      "checkedAt": "2026-11-26",
+      "artifacts": [
+        {"path": "internal/runtime/executor/helps/devin_wire.go", "sha256": "f7dd05edaf85f1ae1f9c22b481cfe12f1ecab2a0c315b896eb7a25adcc2607ab"},
+        {"path": "internal/runtime/executor/devin_journal_test.go", "sha256": "12cf43d5e5568a55f9df7a0ad8278dc72aa3ef46c6161d725012bd99b9bcdf5c"},
+        {"path": "sdk/cliproxy/auth/conductor_cooldown.go", "sha256": "727650be33d68f7f1fdb808a72c7a58d25f41fb5ca1dd34d0003a2aa7636d6b9"}
       ]
     },
     {
@@ -826,12 +994,12 @@
         "evidence": "usbox:/tmp/magpie-devin-default.S2EoN3BM/green-r2",
         "state": "earlier full0.7 package passed nine installed fixtures including paired24, agent/bootstrap/cold CLI, Messages/history/Facts, no-op/held read and real transitions; these are not new API9 paid-task proofs"
       },
-      "state": "0.8.3/API1.12 is the default artifact. 0.8.3 and paired 0.5.1 require provider-signin and provider-saved-signin. Inbound 0.2 retains API1.1. The library hashes and policy receipts above document earlier builds."
+      "state": "0.8.4/API1.16 with final-retry-settings is the default artifact. 0.8.4 and paired 0.5.1 require provider-signin and provider-saved-signin. Inbound 0.2 retains API1.1. The library hashes and policy receipts above document earlier builds."
     },
     "variants": [
       {"manifest": "src/magpie-plugin.json", "version": "0.5.1", "sdkMinimum": "1.12", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "request-policy", "provider-signin", "provider-saved-signin"], "surface": "explicit --paired-only artifact: paired native ingress, Chat and scoped Messages, Providers sign-in, models/usage/Facts/diagnostics and request policy"},
       {"manifest": "src/magpie-inbound.json", "version": "0.2.0", "sdkMinimum": "1.1", "nativeABI": 1, "capabilities": ["inbound-codec", "model-discovery"], "surface": "inbound-only canonical Chat/model converter; no account auth or provider"},
-      {"manifest": "src/magpie-agent.json", "version": "0.8.3", "sdkMinimum": "1.12", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin"], "surface": "standard default distribution: paired features, Providers sign-in, agent/bootstrap, managed bundle lookup, Messages turn effort and default-off paid account tasks"}
+      {"manifest": "src/magpie-agent.json", "version": "0.8.4", "sdkMinimum": "1.16", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin", "final-retry-settings"], "surface": "standard default distribution: paired features, Providers sign-in, agent/bootstrap, managed bundle lookup, Messages turn effort, final retry settings and default-off paid account tasks"}
     ],
     "auth": ["Providers sign-in accepts an API key or one-use browser PKCE", "CLI preparation verifies one community API record and retains it outside active accounts until explicit activation", "Reauthorization fences the verified server and vendor user and tenant while preserving the selected host slot", "An unexpired credential can refresh its verified label and identity proof; expired credentials require reauthorization", "Logout removes the selected host account generation, with no vendor revocation RPC"],
     "onboarding": {"guide":"docs/ONBOARDING.md","implementationReference":"82853544a914da2673172e6d37788fc45e3b5fd9","callbackSource":"reference/crates/windsurf-api-client/src/oauth.rs","fixture":"tests/window_auth_host.py","scope":"Public Providers sign-in, private loopback owner, CLI preparation of saved API records and selected native sign-out. The companion subscription_transfer_e2e.py covers owner transfer, rollback and selected sign-out under the public owner revision.","limits":"Devin import requires a host with auth import and auth transfer for the complete retired subscription. Transfer and sign-out preserve the source credentials. CLI-linked accounts require explicit refresh and an initial saved key that can prove the prior subject. Live vendor sign-in remains unverified."},

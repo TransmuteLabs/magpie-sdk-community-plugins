@@ -40,10 +40,13 @@ func TestAgentSlicePreservesPairedContractAndDeclaresExplicitProfile(t *testing.
 	module := agentModuleFixture(t)
 	if paired.Manifest.Version != "0.5.1" || paired.Manifest.Contract.Version.Minor != 12 || !paired.Manifest.Contract.Has(sdk.RequestPolicy) ||
 		len(paired.Manifest.Agents) != 0 || paired.Manifest.Contract.Has(sdk.AgentWiring) ||
+		len(paired.Manifest.Settings) != 0 || paired.Manifest.Contract.Has(sdk.FinalRetrySettingsCapability) ||
 		paired.Handlers[sdk.MethodAgentPlan] != nil {
 		t.Fatal("agent slice changed the paired distribution")
 	}
-	if module.Manifest.Version != "0.8.3" || module.Manifest.Contract.Version.Minor != 12 || !module.Manifest.Contract.Has(sdk.RequestPolicy) || !module.Manifest.Contract.Has(sdk.AgentWiring) ||
+	if module.Manifest.Version != "0.8.4" || module.Manifest.Contract.Version.Minor != sdk.ModuleSettingsAPIMinor ||
+		!module.Manifest.Contract.Has(sdk.RequestPolicy) || !module.Manifest.Contract.Has(sdk.AgentWiring) ||
+		!module.Manifest.Contract.Has(sdk.FinalRetrySettingsCapability) || len(module.Manifest.Settings) != 2 ||
 		module.Manifest.ID != paired.Manifest.ID || len(module.Manifest.Agents) != 1 {
 		t.Fatal("agent slice did not declare its own negotiation floor")
 	}
@@ -62,9 +65,9 @@ func TestAgentSlicePreservesPairedContractAndDeclaresExplicitProfile(t *testing.
 		}
 	}
 	lowered := module.Manifest.Clone()
-	lowered.Contract.Version.Minor = 4
+	lowered.Contract.Version.Minor = sdk.ModuleSettingsAPIMinor - 1
 	if lowered.Validate() == nil {
-		t.Fatal("agent launch/profile metadata accepted an SDK 1.4 floor")
+		t.Fatal("agent retry settings accepted a host below the settings API floor")
 	}
 }
 
@@ -102,6 +105,79 @@ func TestAgentHostBindingLifecycle(t *testing.T) {
 			value.(sdk.AgentPlan).Binding.Values["model"] != "group/executor" {
 			t.Fatal("existing binding failed "+action, err)
 		}
+	}
+}
+
+func TestAgentBindingsAreScopedToTheirDeclaredAgent(t *testing.T) {
+	module := agentModuleFixture(t)
+	const desktopID = "devin-desktop"
+	desktop := sdk.AgentDescriptor{
+		ID: desktopID, Name: "Devin Desktop fixture", Bin: desktopID,
+		Fields: []sdk.AgentField{{Key: "model", Label: "Model"}},
+		Launch: &sdk.AgentLaunch{},
+	}
+	module.Manifest.Agents = append([]sdk.AgentDescriptor{desktop}, module.Manifest.Agents...)
+	declaration, err := json.Marshal(module.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err = newAgent(ModuleOptions{}, declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := &sdk.AgentBindingSnapshot{
+		Target: "devin", Revision: "7", Connected: true,
+		Values: map[string]string{"model": "group/cli"},
+	}
+	desktopBinding := &sdk.AgentBindingSnapshot{
+		Target: desktopID, Revision: "4", Connected: true,
+		Values: map[string]string{"model": "group/desktop"},
+	}
+	options := json.RawMessage(`{"gateway":"http://127.0.0.1:3425","field":"model","value":"magpie/group/new"}`)
+	for _, sample := range []struct {
+		id      string
+		current *sdk.AgentBindingSnapshot
+		foreign *sdk.AgentBindingSnapshot
+	}{
+		{AgentID, cli, desktopBinding},
+		{desktopID, desktopBinding, cli},
+	} {
+		t.Run(sample.id, func(t *testing.T) {
+			result, err := agentRequest(t, module, sdk.MethodAgentInspect, sdk.AgentInspectRequest{
+				ID: sample.id, Binding: sample.current,
+			})
+			if err != nil {
+				t.Fatal("inspect refused its own binding", err)
+			}
+			if got := result.(sdk.AgentInspectResult); !got.Connected ||
+				got.Values["model"] != sample.current.Values["model"] {
+				t.Fatal("inspect used the wrong model binding", got)
+			}
+			result, err = agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
+				ID: sample.id, Action: "set", Binding: sample.current, Options: options,
+			})
+			if err != nil {
+				t.Fatal("plan refused its own binding", err)
+			}
+			plan := result.(sdk.AgentPlan)
+			if plan.Binding.Revision != sample.current.Revision ||
+				plan.Binding.Values["model"] != "group/new" || len(plan.Files) != 0 {
+				t.Fatal("plan lost its own revision or model", plan)
+			}
+			if _, err := agentRequest(t, module, sdk.MethodAgentInspect, sdk.AgentInspectRequest{
+				ID: sample.id, Binding: sample.foreign,
+			}); err == nil {
+				t.Fatal("inspect accepted the other agent's binding")
+			}
+			if _, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
+				ID: sample.id, Action: "set", Binding: sample.foreign, Options: options,
+			}); err == nil {
+				t.Fatal("plan accepted the other agent's binding")
+			}
+		})
+	}
+	if cli.Values["model"] != "group/cli" || desktopBinding.Values["model"] != "group/desktop" {
+		t.Fatal("planning wrote into a caller-owned snapshot")
 	}
 }
 
@@ -245,6 +321,9 @@ func TestAgentRejectsMissingAuthorityAndUnrepresentableChanges(t *testing.T) {
 func TestAgentBootstrapRequiresSelectedAccountDispatch(t *testing.T) {
 	module := agentModuleFixture(t)
 	for _, inbound := range module.Inbounds[8:] {
+		if inbound.Path() == codec.DesktopChatPath {
+			continue
+		}
 		headers := http.Header{"Content-Type": {"application/proto"}, "Connect-Protocol-Version": {"1"}}
 		body := nativeText(1, string(nativeText(3, "local-not-vendor")))
 		switch inbound.Path() {
@@ -273,5 +352,28 @@ func TestAgentBootstrapRequiresSelectedAccountDispatch(t *testing.T) {
 			status["code"] != "permission_denied" || bytes.Contains(recorder.Body.Bytes(), []byte("private host failure")) {
 			t.Fatal("agent bootstrap fabricated success or exposed a private host failure")
 		}
+	}
+}
+
+func TestDesktopLocalChatUsesCanonicalRoutingWithoutChangingPairedIngress(t *testing.T) {
+	module := agentModuleFixture(t)
+	var adapter protocolext.Inbound
+	for _, inbound := range module.Inbounds {
+		switch inbound.Path() {
+		case codec.Path:
+			if !reflect.DeepEqual(inbound.Contract(), protocolext.ExecutorContract()) {
+				t.Fatal("paired Devin ingress lost its executor contract")
+			}
+		case codec.DesktopChatPath:
+			adapter = inbound
+		}
+	}
+	if adapter == nil || !reflect.DeepEqual(adapter.Contract(), protocolext.ExecutorContract()) {
+		t.Fatal("local Desktop routing was not declared separately")
+	}
+	headers := http.Header{"Content-Type": {"application/connect+proto"}, "Connect-Protocol-Version": {"1"}}
+	request, err := protocolext.Bind(adapter, t.Context()).Decode(t.Context(), headers, fixtureChat(t))
+	if err != nil || request.Protocol != protocolext.Chat || request.Executor != "" || len(request.Metadata) != 0 {
+		t.Fatal("local Desktop chat did not admit ordinary Chat routing", err)
 	}
 }

@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "id": "devin-inbound",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "runtime": "native",
   "entry": "plugin.so",
   "contract": {
-    "version": {"major": 1, "minor": 12},
-    "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin"]
+    "version": {"major": 1, "minor": 16},
+    "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin", "final-retry-settings"]
   },
   "compatibility": {
-    "hostAPI": "^1.12",
+    "hostAPI": "^1.16",
     "nativeABI": 1,
     "platforms": [
       "darwin/amd64", "darwin/arm64",
@@ -17,6 +17,26 @@
       "windows/amd64", "windows/arm64"
     ]
   },
+  "settings": [
+    {
+      "name": "maxSameAccountRetries",
+      "kind": "integer",
+      "title": "Same-account retries",
+      "description": "Maximum repeats after a verified pre-output refusal. −1 inherits Magpie's policy; 0 skips directly to an eligible fallback.",
+      "default": -1,
+      "minimum": -1,
+      "maximum": 64
+    },
+    {
+      "name": "maxRetryWaitMs",
+      "kind": "integer",
+      "title": "Maximum retry wait (ms)",
+      "description": "Only wait if Magpie's full retry delay fits. −1 inherits; 0 disables positive waits. Never shortens a vendor reset.",
+      "default": -1,
+      "minimum": -1,
+      "maximum": 300000
+    }
+  ],
   "authBindings": [{
     "id":"provider.devin","from":"provider:signin","provider":"devin","reauthorize":true,
     "methods":[
@@ -81,6 +101,7 @@
     {"id": "devin.account.team-settings", "path": "/exa.seat_management_pb.SeatManagementService/GetCliTeamSettings"},
     {"id": "devin.account.managed-plugins", "path": "/exa.api_server_pb.ApiServerService/GetAccountManagedPlugins"},
     {"id": "devin.account.managed-plugin-bundle", "path": "/exa.api_server_pb.ApiServerService/GetAccountManagedPluginBundle"},
-    {"id": "devin.account.model-assignment", "path": "/exa.api_server_pb.ApiServerService/AssignModel"}
+    {"id": "devin.account.model-assignment", "path": "/exa.api_server_pb.ApiServerService/AssignModel"},
+    {"id": "devin.desktop-local", "path": "/magpie.devin_local.DesktopService/GetChatMessage"}
   ]
 }

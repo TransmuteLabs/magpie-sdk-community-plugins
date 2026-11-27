@@ -15,8 +15,10 @@ import (
 )
 
 type queuedNative struct {
-	wire    []byte
-	release func()
+	wire      []byte
+	release   func()
+	finishing bool
+	failed    bool
 }
 type nativeBridge struct {
 	id       string
@@ -105,7 +107,7 @@ func (bridge *nativeBridge) push(ctx context.Context, frame codec.NativeFrame) e
 	if len(frame.Payload) > 16<<20 {
 		return errors.New("native frame exceeds its bound")
 	}
-	size := 5 + len(frame.Payload)
+	size := max(64, 5+len(frame.Payload))
 	bridge.store.mu.Lock()
 	if bridge.store.closed || size > 32<<20-bridge.store.responseBytes {
 		bridge.store.mu.Unlock()
@@ -121,7 +123,7 @@ func (bridge *nativeBridge) push(ctx context.Context, frame codec.NativeFrame) e
 	wire[0] = frame.Flags
 	binary.BigEndian.PutUint32(wire[1:5], uint32(len(frame.Payload)))
 	copy(wire[5:], frame.Payload)
-	value := queuedNative{wire: wire, release: release}
+	value := queuedNative{wire: wire, release: release, finishing: frame.Finishing, failed: frame.Failed}
 	select {
 	case bridge.frames <- value:
 		select {
@@ -146,38 +148,56 @@ func (bridge *nativeBridge) push(ctx context.Context, frame codec.NativeFrame) e
 	}
 }
 
-type pairedAdapter struct{ owner *providerOwner }
+type pairedAdapter struct{ desktop bool }
 type pairedCall struct {
-	owner  *providerOwner
+	pairedAdapter
 	ctx    context.Context
 	state  *providerState
 	bridge *nativeBridge
 }
 
-func (*pairedAdapter) ID() string                     { return "devin" }
-func (*pairedAdapter) Path() string                   { return codec.Path }
+func (adapter pairedAdapter) ID() string {
+	if adapter.desktop {
+		return (codec.DesktopChatAdapter{}).ID()
+	}
+	return "devin"
+}
+func (adapter pairedAdapter) Path() string {
+	if adapter.desktop {
+		return codec.DesktopChatPath
+	}
+	return codec.Path
+}
 func (*pairedAdapter) Contract() protocolext.Contract { return protocolext.ExecutorContract() }
 func (adapter *pairedAdapter) Bind(ctx context.Context) protocolext.Inbound {
-	return &pairedCall{owner: adapter.owner, ctx: ctx}
+	return &pairedCall{pairedAdapter: *adapter, ctx: ctx}
 }
 func (adapter *pairedAdapter) Decode(context.Context, http.Header, []byte) (protocolext.Request, error) {
 	return protocolext.Request{}, errors.New("native Devin adapter must be bound")
 }
 func (*pairedAdapter) Reply(http.ResponseWriter) protocolext.Response { return nil }
-func (*pairedCall) ID() string                                        { return "devin" }
-func (*pairedCall) Path() string                                      { return codec.Path }
-func (*pairedCall) Contract() protocolext.Contract                    { return protocolext.ExecutorContract() }
 func (call *pairedCall) Decode(ctx context.Context, header http.Header, body []byte) (protocolext.Request, error) {
+	var envelope codec.NativeEnvelope
+	if call.desktop {
+		request, desktopEnvelope, err := codec.DecodeDesktopChat(ctx, header, body)
+		if err != nil || len(desktopEnvelope.Claims) == 0 {
+			return request, err
+		}
+		envelope = desktopEnvelope
+	}
 	state, err := currentProviderState(ctx)
 	if err != nil {
 		return protocolext.Request{}, err
 	}
-	envelope, err := codec.ParseNativeEnvelope(ctx, header, body)
-	if state.agentAssignments {
-		envelope, err = codec.ParseAgentEnvelope(ctx, header, body)
-	}
-	if err != nil {
-		return protocolext.Request{}, err
+	if !call.desktop {
+		if state.agentAssignments {
+			envelope, err = codec.ParseAgentEnvelope(ctx, header, body)
+		} else {
+			envelope, err = codec.ParseNativeEnvelope(ctx, header, body)
+		}
+		if err != nil {
+			return protocolext.Request{}, err
+		}
 	}
 	bridge, err := state.bridges.open(envelope)
 	if err != nil {
@@ -192,7 +212,8 @@ func (call *pairedCall) Decode(ctx context.Context, header http.Header, body []b
 		Timeout: envelope.Timeout, Executor: protocolext.SameModuleExecutor}, nil
 }
 func (call *pairedCall) Reply(writer http.ResponseWriter) protocolext.Response {
-	return &pairedReply{call: call, writer: writer, fallback: (codec.Adapter{}).Reply(writer)}
+	fallback := (codec.Adapter{}).Reply(writer)
+	return &pairedReply{call: call, writer: writer, fallback: fallback}
 }
 
 type pairedReply struct {
@@ -202,6 +223,7 @@ type pairedReply struct {
 	raw      bool
 	terminal bool
 	closed   bool
+	pending  []queuedNative
 }
 
 func (reply *pairedReply) Header() http.Header { return reply.fallback.Header() }
@@ -212,11 +234,47 @@ func (reply *pairedReply) WriteHeader(status int) {
 }
 func (reply *pairedReply) Unwrap() http.ResponseWriter { return reply.writer }
 func (reply *pairedReply) Flush() {
+	if reply.call.desktop && reply.call.bridge == nil {
+		if flusher, ok := reply.fallback.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		return
+	}
 	if reply.raw {
 		if flusher, ok := reply.writer.(http.Flusher); ok {
 			flusher.Flush()
 		}
 	}
+}
+func (reply *pairedReply) startRaw() {
+	if reply.raw {
+		return
+	}
+	reply.raw = true
+	header := reply.writer.Header()
+	header.Set("Content-Type", "application/connect+proto")
+	header.Set("Connect-Protocol-Version", "1")
+	header.Set("Cache-Control", "no-store")
+	header.Del("Content-Length")
+	reply.writer.WriteHeader(http.StatusOK)
+}
+func (reply *pairedReply) writeFrame(frame queuedNative) error {
+	defer frame.release()
+	if reply.terminal {
+		return errors.New("native data after terminal")
+	}
+	count, err := reply.writer.Write(frame.wire)
+	if err == nil && count != len(frame.wire) {
+		err = io.ErrShortWrite
+	}
+	reply.terminal = frame.wire[0]&2 != 0
+	return err
+}
+func (reply *pairedReply) clearPending() {
+	for _, frame := range reply.pending {
+		frame.release()
+	}
+	reply.pending = nil
 }
 func (reply *pairedReply) drain() error {
 	if reply.call.bridge == nil {
@@ -225,27 +283,15 @@ func (reply *pairedReply) drain() error {
 	for {
 		select {
 		case frame := <-reply.call.bridge.frames:
-			if !reply.raw {
-				reply.raw = true
-				reply.writer.Header().Set("Content-Type", "application/connect+proto")
-				reply.writer.Header().Set("Connect-Protocol-Version", "1")
-				reply.writer.Header().Set("Cache-Control", "no-store")
-				reply.writer.Header().Del("Content-Length")
-				reply.writer.WriteHeader(200)
+			reply.startRaw()
+			if frame.failed {
+				reply.clearPending()
 			}
-			if reply.terminal {
-				frame.release()
-				return errors.New("native data after terminal")
+			if frame.finishing {
+				reply.pending = append(reply.pending, frame)
+				continue
 			}
-			count, err := reply.writer.Write(frame.wire)
-			if err == nil && count != len(frame.wire) {
-				err = io.ErrShortWrite
-			}
-			if frame.wire[0]&2 != 0 {
-				reply.terminal = true
-			}
-			frame.release()
-			if err != nil {
+			if err := reply.writeFrame(frame); err != nil {
 				return err
 			}
 			reply.Flush()
@@ -271,6 +317,7 @@ func (reply *pairedReply) Finish(cause error) error {
 		return nil
 	}
 	reply.closed = true
+	defer reply.clearPending()
 	if reply.call.bridge != nil {
 		defer reply.call.state.bridges.remove(reply.call.bridge)
 	}
@@ -279,6 +326,14 @@ func (reply *pairedReply) Finish(cause error) error {
 	}
 	if !reply.raw {
 		return reply.fallback.Finish(cause)
+	}
+	if cause == nil && len(reply.pending) != 0 && reply.pending[len(reply.pending)-1].wire[0]&2 != 0 {
+		for _, frame := range reply.pending {
+			if err := reply.writeFrame(frame); err != nil {
+				return err
+			}
+		}
+		reply.Flush()
 	}
 	if reply.terminal {
 		return nil

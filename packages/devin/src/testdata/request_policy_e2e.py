@@ -25,6 +25,12 @@ FREE = "policy-free"
 OTHER_FREE = "policy-free-sibling"
 PAID = "policy-paid"
 FREE_MESSAGE = "Reached free model rate limit. Please wait before retrying. Your limit will reset in "
+PLUGIN_RETRY_OPTIONS = {
+    "plugin-no-retries": {"maxSameAccountRetries": 0},
+    "plugin-shorter-wait": {"maxRetryWaitMs": 100},
+    "plugin-no-sibling": {"maxSameAccountRetries": 0},
+    "plugin-host-stricter": {"maxSameAccountRetries": 64, "maxRetryWaitMs": 10000},
+}
 
 
 def end_error(code, message):
@@ -61,9 +67,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.endswith("/GetUserStatus"):
                 key = json.loads(body)["metadata"]["apiKey"]
                 require(key in KEYS, "status selected an unknown key")
+                remaining = 0 if self.server.scenario == "spent-paid" else 100
                 self.reply("application/json", json.dumps({"userStatus": {
                     "email": key + "@fixture.invalid",
-                    "planStatus": {"dailyQuotaRemainingPercent": 100, "weeklyQuotaRemainingPercent": 100,
+                    "planStatus": {"dailyQuotaRemainingPercent": remaining, "weeklyQuotaRemainingPercent": remaining,
                                    "dailyQuotaResetAtUnix": self.server.resets[0],
                                    "weeklyQuotaResetAtUnix": self.server.resets[1]},
                 }}).encode())
@@ -84,21 +91,23 @@ class Handler(BaseHTTPRequestHandler):
             payload = gzip.decompress(framed[0][1]) if framed[0][0] & 1 else framed[0][1]
             decoded = fields(payload)
             model = decoded[21][0].decode()
+            require(decoded.get(20) == [1], "native request lost the standard planner mode")
             require(key.encode() in decoded[1][0], "metadata and selected account disagree")
             with self.server.lock:
                 count = sum(item["account"] == key and item["model"] == model for item in self.server.sends) + 1
                 self.server.sends.append({"account": key, "model": model, "at": time.monotonic()})
             scenario = self.server.scenario
             refusal = None
-            if scenario == "short-wait":
-                if count == 1:
+            if scenario == "short-wait" or scenario in PLUGIN_RETRY_OPTIONS:
+                if key == KEYS[0] and count == 1:
                     refusal = end_error("resource_exhausted", FREE_MESSAGE + "1 seconds")
             elif scenario in ("request-terminal", "static-auth"):
                 if scenario == "request-terminal":
                     refusal = end_error("failed_precondition", "Client version 3000.1.0 is no longer supported")
                 elif key != KEYS[2]:
                     refusal = end_error("unauthenticated", "The selected credential was rejected")
-            elif model == FREE and key != KEYS[2] or scenario in ("all-long", "zero-budget", "zero-short-wait"):
+            elif (scenario in ("all-long", "zero-budget", "zero-short-wait")
+                  or scenario != "spent-paid" and model == FREE and key != KEYS[2]):
                 duration = {KEYS[0]: "42 seconds", KEYS[1]: "2 minutes", KEYS[2]: "2 HOURS"}[key]
                 refusal = end_error("resource_exhausted", FREE_MESSAGE + duration)
                 if scenario == "no-reset":
@@ -151,24 +160,33 @@ def run(magpie, distribution, artifacts, scenario, protocol):
                 policy["maxTotalRetries"] = 1
             if scenario == "zero-budget":
                 policy["maxTotalRetries"] = 0
-            if scenario == "short-wait":
+            if scenario == "short-wait" or scenario in PLUGIN_RETRY_OPTIONS:
                 policy.update(shortWaitMs=2000, maxDelayMs=2000)
+            if scenario == "plugin-host-stricter":
+                policy["maxTotalRetries"] = 0
             if scenario == "no-reset":
                 policy["maxRetries"] = 0
             settings.update(noAccountDiscovery=False, requestPolicy={"defaults": policy})
             (gateway.config / "settings.json").write_text(json.dumps(settings))
-            for name in ("models.json", "labs.json"):
-                (gateway.cache / name).write_text("{}")
+            (gateway.cache / "embeddings.json").write_text("{}")
             gateway.version = gateway.command("--version").strip()
             gateway.command("plugin", "sdk", "add", str(distribution))
             snapshot = json.loads(gateway.command("plugin", "sdk", "config", "devin-inbound"))
             origin = "http://127.0.0.1:" + str(vendor.server_port)
-            gateway.command("plugin", "sdk", "config", "devin-inbound", json.dumps({"server": origin}),
+            options = {"server": origin}
+            options.update(PLUGIN_RETRY_OPTIONS.get(scenario, {}))
+            gateway.command("plugin", "sdk", "config", "devin-inbound", json.dumps(options),
                             "--expected", snapshot["version"])
+            if scenario in PLUGIN_RETRY_OPTIONS:
+                saved = json.loads(gateway.command("plugin", "sdk", "config", "devin-inbound"))
+                require(saved["version"] != snapshot["version"] and saved["values"] == options,
+                        "saved Devin options did not retain exact values")
             accounts = [gateway.sign_in_key(key) for key in KEYS]
-            order = accounts[:1] if scenario in ("short-wait", "zero-short-wait") else accounts
+            order = accounts[:1] if scenario in ("short-wait", "zero-short-wait", "spent-paid", "plugin-no-sibling") else accounts
             gateway.command("provider", "set", PROVIDER, "routing=order")
             gateway.command("provider", "pool", PROVIDER, "--accounts", ",".join(item["id"] for item in order))
+            if scenario == "spent-paid":
+                gateway.command("provider", "account-cap", PROVIDER, accounts[0]["id"], "90")
             usage = gateway.usage(accounts[0]["id"])
             windows = usage["windows"]
             require(len(windows) == 2 and all(set(window["notModels"]) == {FREE, OTHER_FREE} for window in windows),
@@ -181,7 +199,8 @@ def run(magpie, distribution, artifacts, scenario, protocol):
             def ask(model=FREE):
                 full = PROVIDER + "/" + model
                 if protocol == "native":
-                    return gateway.request(SERVICE + "GetChatMessage", chat("policy current request", full))
+                    extra = number_field(20, 1)
+                    return gateway.request(SERVICE + "GetChatMessage", chat("policy current request", full, extra=extra))
                 path = "/v1/messages" if protocol == "anthropic" else "/v1/chat/completions"
                 body = json.dumps({"model": full, "max_tokens": 16, "messages": [{"role": "user", "content": "policy current request"}]}).encode()
                 return gateway.request(path, body, headers={"Content-Type": "application/json"})
@@ -207,7 +226,16 @@ def run(magpie, distribution, artifacts, scenario, protocol):
                 expected, want = list(KEYS[:1]), 409
             elif scenario == "short-wait":
                 expected = [KEYS[0], KEYS[0]]
-                require(len(sends) == 2 and sends[1]["at"] - sends[0]["at"] >= 0.95, "retry preceded the typed one-second reset")
+                require(len(sends) == 2, "short retry did not dispatch twice: " + repr((status, labels)))
+                require(sends[1]["at"] - sends[0]["at"] >= 1, "retry preceded the typed one-second reset")
+            elif scenario in ("plugin-no-retries", "plugin-shorter-wait"):
+                expected = list(KEYS[:2])
+                require(len(sends) == 2, "settings did not retain the immediate fallback")
+            elif scenario in ("plugin-no-sibling", "plugin-host-stricter"):
+                expected, want = list(KEYS[:1]), 429
+            elif scenario == "spent-paid":
+                expected = [KEYS[0]]
+                require(all(window["used"] == 100 for window in windows), "paid quota was not exhausted")
             if protocol == "native" and want != 200:
                 require(status in (200, want) and b"current policy answer" not in body, "native refusal became successful output")
             else:
@@ -227,14 +255,27 @@ def run(magpie, distribution, artifacts, scenario, protocol):
                 with vendor.lock:
                     require([item["account"] for item in vendor.sends[3:]] == [KEYS[2], KEYS[0], KEYS[0]],
                             "free observation leaked across accounts or models")
+            if scenario == "spent-paid":
+                paid_status, _, paid_body = ask(PAID)
+                require((paid_status == 429 or protocol == "native" and paid_status == 200)
+                        and b"current policy answer" not in paid_body, "paid model was not held")
+                require(ask(OTHER_FREE)[0] == 200, "a paid cap held the independent free model")
+                with vendor.lock:
+                    require([(item["account"], item["model"]) for item in vendor.sends] ==
+                            [(KEYS[0], FREE), (KEYS[0], OTHER_FREE)], "paid/free cap changed the actual dispatches")
             gateway.close()
             log = (artifacts / "gateway.log").read_text()
+            if scenario in ("plugin-no-retries", "plugin-shorter-wait"):
+                why = "plugin-attempt-limit" if scenario == "plugin-no-retries" else "plugin-wait-limit"
+                require(any('action="next-account"' in line and f'reason="{why}"' in line
+                            for line in log.splitlines() if "request policy final:" in line),
+                        "fallback did not come from the saved option")
             require(not any(key in log for key in KEYS), "diagnostics leaked selected credentials")
+            require(not vendor.failures and not proxy.requests, "fixture or network boundary failed")
             result.update(status="passed", httpStatus=status, elapsedSeconds=elapsed, headers=headers,
                           sends=vendor.sends, paidWindows=windows,
                           finalDecisions=[line for line in log.splitlines() if "request policy final:" in line],
                           intermediateDecisions=[line for line in log.splitlines() if "request policy:" in line])
-            require(not vendor.failures and not proxy.requests, "fixture or network boundary failed")
     finally:
         if "home" in locals():
             result["homeRemoved"] = not home.exists()

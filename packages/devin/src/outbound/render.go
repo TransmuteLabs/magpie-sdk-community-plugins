@@ -124,16 +124,17 @@ func (renderer *ChatRenderer) Delta(delta codec.NativeDelta) error {
 		if err := splitText(delta.Text, func(text string) error { return renderer.event(map[string]any{"content": text}, nil, nil) }); err != nil {
 			return err
 		}
-		if err := splitText(delta.Thinking, func(text string) error { return renderer.event(map[string]any{"reasoning_content": text}, nil, nil) }); err != nil {
-			return err
-		}
 	}
 	emit := func(index int, field, value string) error {
 		if !renderer.stream {
 			return nil
 		}
 		return splitText(value, func(part string) error {
-			return renderer.event(map[string]any{"reasoning_details": []any{map[string]any{"type": "reasoning.text", "index": index, field: part}}}, nil, nil)
+			event := map[string]any{"reasoning_details": []any{map[string]any{"type": "reasoning.text", "index": index, field: part}}}
+			if field == "text" {
+				event["reasoning_content"] = part
+			}
+			return renderer.event(event, nil, nil)
 		})
 	}
 	// Signature metadata describes the reply; only content allocates a thought.
@@ -255,7 +256,10 @@ func (renderer *ChatRenderer) Validate(summary codec.NativeSummary) error {
 	if renderer.finished {
 		return errors.New("canonical response is finished")
 	}
-	if summary.Stop != 2 && summary.Stop != 3 && summary.Stop != 4 && summary.Stop != 10 {
+	if summary.ChatTextEnd && (summary.Stop != 0 || len(renderer.tools) != 0) {
+		return errors.New("native Chat text terminal conflicts with its stop or tools")
+	}
+	if !summary.ChatTextEnd && summary.Stop != 2 && summary.Stop != 3 && summary.Stop != 4 && summary.Stop != 10 {
 		return errors.New("native stop reason requires the paired native route")
 	}
 	for _, tool := range renderer.tools {
@@ -276,6 +280,8 @@ func (renderer *ChatRenderer) Finish(summary codec.NativeSummary) error {
 	}
 	finish := ""
 	switch summary.Stop {
+	case 0:
+		finish = "stop"
 	case 2, 4:
 		finish = "stop"
 		if len(renderer.tools) > 0 {

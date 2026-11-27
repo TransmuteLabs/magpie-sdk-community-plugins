@@ -1,0 +1,265 @@
+# Devin Desktop: isolated Linux development profile
+
+Use this setup for a private development profile, not for an installed
+Desktop app or an existing profile. The current verified combination is
+Linux AMD64 Desktop `3.15.14`, SDK Devin `0.8.4` and Magpie `1b9af1e67`
+(receipt `00985250`). The provider and credentials were synthetic.
+There is no vendor proxy, ACP endpoint, cloud agent, token migration or
+cloud JWT in this setup.
+
+## Set up a private Magpie
+
+Run Magpie, the portal and Desktop in the same isolated Linux environment
+with a private display and loopback network. Give Magpie its own private
+HOME, XDG directories and temporary directory, distinct from Desktop's.
+Do not use an executable next to a `data` directory or `.portable` marker.
+For the offline configuration, use a synthetic Devin provider inside the
+same network; do not reuse a credential from either working profile.
+
+The host must advertise `final-retry-settings`, `provider-signin` and
+`provider-saved-signin`. Magpie `0.1.4824` at `66ad94fc3` lacks the
+first capability and rejects the package. Changing the SDK version
+number or settings does not make that host compatible.
+
+Install the complete kit directory (not just `plugin.so`):
+
+```sh
+magpie plugin sdk add "$DEVIN_KIT"
+magpie plugin sdk list --json
+```
+
+Confirm `devin-inbound` `0.8.4`, then configure and sign in the Devin
+provider in this Magpie profile. See the [account guide](ONBOARDING.md).
+The Desktop enrollment code authenticates only to the portal; it does
+not sign the provider in or give it a Devin account.
+
+Choose a single model listed by `magpie models`. Create a separate gateway
+key using a private random value already held in `MAGPIE_GATEWAY_KEY`.
+The add command echoes the key, so discard its output. Obtain
+`DESKTOP_KEY_ID` from the ID column of the `Desktop portal` row, not from
+the key itself. Set `DESKTOP_MODEL` to its exact `provider/model` value:
+
+```sh
+printf '%s\n' "$MAGPIE_GATEWAY_KEY" |
+  magpie gateway-key add 'Desktop portal' --key - >/dev/null
+magpie gateway-key list
+magpie gateway-key models "$DESKTOP_KEY_ID" "$DESKTOP_MODEL"
+MAGPIE_ADDR=127.0.0.1:3425 magpie serve
+```
+
+Keep that process running in its own terminal. Do not run an unscoped
+portal key. The portal forwards the scoped Magpie key and not the
+Desktop credential; the catalog and chat both use the same policy.
+Receipt `af61b471` verifies the ordinary install, stdin key creation
+and that scope through the standalone portal: one listed model, no
+provider dispatch for the excluded model and one successful native turn.
+The separate GUI receipt is the evidence for Desktop itself.
+
+## Prepare the private profile
+
+Build the optional Linux AMD64 kit on isolated usbox from the SDK workspace
+with `python3 packages/devin/scripts/build.py --desktop-development --sdk
+/path/to/magpie --output /path/to/new/devin`. It adds `desktop-portal`,
+`prepare_desktop.py` and this guide to the usual complete distribution;
+it does not register a Desktop agent or start either program.
+
+1. Take the official Linux AMD64 Desktop `3.15.14` Debian package with
+   SHA-256 `74a70c939d1d4f43ade7b73ceafb0bf94ac18ded3b3865367a492e4bfa041141`.
+   Run `python3 prepare_desktop.py --deb /path/to/Devin-linux-x64-3.15.14.deb --output /path/to/new/profile`
+   with Python 3.12 or later and `ar`. The tool checks the package before
+   creating the private tree, extracts only the app, and expands the
+   packaged ASAR dependencies into identical loose files. It never
+   installs the package or changes the system application.
+2. For an app already extracted, `--bootstrap /path/to/resources/app/out/bootstrap-fork.js`
+   instead of `--deb` writes only the profile and localization overlay.
+   The original bootstrap remains untouched in either mode.
+   The original bootstrap must hash to
+   `a48dc5c297c17aa0207e0070827162483f9544360fa64f627954610f757fab27`.
+   The tool replaces the one exact guard
+   `if(!(process.env.VSCODE_DEV||!e)){try{globalThis._VSCODE_NLS_MESSAGES=`
+   with `if(e){try{globalThis._VSCODE_NLS_MESSAGES=`. Reject a mismatch or
+   multiple occurrences. The verified output hashes to
+   `fd343e4fb55ff397f899ee353ccfbca26ad56076ae86354c38b0517119d9e41d`.
+   The development flag otherwise prevents the release bootstrap from
+   loading its own message table. Do not change the authentication
+   extension, network trust or original bundle.
+3. In your isolated Linux runner, use the new profile's `launch.json`:
+   apply its `readOnlyBinds` in order, then its `readWriteBinds` at the
+   specified absolute paths. Run the executable with the listed arguments
+   and environment, from an environment that does not inherit another
+   profile's paths or service sockets. The preparation tool creates private
+   directories for user data, extensions, HOME, XDG config/cache/data/state
+   and runtime, and temporary files. Only `--deb` emits the executable and
+   read-only app mounts. With `--bootstrap`, bind the extracted app, the
+   overlay over its bootstrap and the identical loose dependencies yourself.
+   The tool writes these settings in `profile/User/settings.json`:
+
+   ```json
+   {
+     "codeium.apiServerUrl": "http://localhost:50001",
+     "codeium.inferenceApiServerUrl": "http://localhost:50001",
+     "codeiumDev.website": "http://localhost:3001",
+     "telemetry.telemetryLevel": "off",
+     "update.mode": "none",
+     "extensions.autoCheckUpdates": false,
+     "devin.acp.enabledAgents": { "devin-cli": true, "devin-cloud": false }
+   }
+   ```
+
+   Pass `--extensionEnvironment={"VSCODE_DEV":"1"}` as a single argument to
+   Desktop. The setting for the bundled agent remains client-side and does
+   not change the portal's Connect protocol. The tested namespace allowed
+   only loopback; suppressed telemetry settings are not an egress boundary.
+4. With Magpie listening on the address above, start the portal in another
+   terminal in the same isolated network:
+
+   ```sh
+   "$DEVIN_KIT/desktop-portal" --listen 127.0.0.1:50001 \
+     --web-listen 127.0.0.1:3001 --gateway http://127.0.0.1:3425
+   ```
+
+   Provide the scoped `MAGPIE_GATEWAY_KEY`, an independent random
+   `MAGPIE_DEVIN_DESKTOP_KEY` of at least 24 characters and
+   `MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` (`ott$` followed by 64 random
+   hexadecimal digits) in the portal's environment only. The portal
+   must answer `GET /api/healthz` on both ports before you open Desktop.
+   In Desktop's manual token form enter the single-use **local** code,
+   not a vendor credential. The model picker should show only the
+   selected Magpie model.
+
+## Open a local session
+
+After enrollment, send from **Local**. Quit Desktop normally. On the next
+start, if it lands in the IDE, use the Command Palette's **New Agent Window**
+command and open the prior session from **Recent**. A new agent window is
+not a new chat session. The acceptance fixture clicked the previous title,
+verified the previous user and assistant messages, sent a second prompt
+and used **Stop Devin** to cancel a third call.
+
+To restart the whole setup, quit Desktop and stop the portal and Magpie.
+Restart Magpie with the same private data directory, selected account and
+gateway key. Start the portal on the same API address with the same
+`MAGPIE_DEVIN_DESKTOP_KEY` and `MAGPIE_GATEWAY_KEY`. Do not set
+`MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` or pass `--web-listen` for an already
+enrolled profile. Then reuse the same Desktop launch manifest and profile.
+The whole-stack restart preserved the signed conversation and rejected an
+attempt to reuse the old enrollment code. In the manifest-based run, both
+Desktop processes used the seven private environment paths and the
+recorder retained 50 pairs across the two portal processes. See
+`publishedLinuxControls.developmentProfile.fullRestart` in the source lock.
+
+The same full run passed with the unmodified executable from the
+development kit. The recorder was a separate loopback process, and the
+local registration reply kept the exact configured API address. The
+receipt records 50 pairs, four native dispatches, signed continuation,
+and provider cancellation. This removes the test-time portal build
+from the working path; the Desktop still needs the pinned NLS overlay.
+See `publishedLinuxControls.developmentProfile.unmodifiedPortalRecorder`.
+
+The earlier Desktop-only restart had two distinct Desktop process IDs,
+a clean first exit, three provider dispatches and an observed upstream cancel. The provider
+received no portal credential. Thirty-nine attempted connections were
+denied by the private proxy. The fixture intentionally leaves vendor
+analytics, profiles, token migration and cloud endpoints unimplemented.
+Do not treat this as stock Desktop, macOS or live-provider acceptance.
+The unchanged control and the full receipt are pinned in
+[`source-lock.json`](source-lock.json).
+
+The published Stable build's `system.json` enterprise sign-in policy is
+not an API endpoint override. The pinned auth extension sends the browser
+to the policy's enterprise portal, but the subsequent code exchange and
+account RPCs still select the official API. The policy also declines legacy
+sign-in before `RegisterUser`. This was verified by replaying the exact
+resolver and auth methods with a synthetic transport, without changing
+system policy. The resolver does have a separate branch for Secure builds;
+no published Secure build or enrollment cassette was verified.
+
+The separately pinned macOS Stable `3.14.30833` and Next `3.14.31833`
+auth functions chose official registration and exchange hosts with both
+local portal settings present. The development flag allowed an API
+override, but both macOS startup files retain the NLS guard. This was a
+source-only check with a fake transport, not a macOS sign-in. The Linux
+overlay is not interchangeable with those startup files.
+
+An isolated Desktop RPC fixture also used the same portal, Magpie and
+native SDK binaries with both paid windows exhausted on both accounts.
+A paid model produced one Connect quota terminal and no provider POST.
+A free model reached the same account after the typed one-second wait,
+or the next account immediately when the first reset was 42 seconds away.
+Both responses completed with Usage 7/3; the intermediate error was not
+sent to the client. Receipt `9cc515ee` is an HTTP fixture, not a vendor
+or new GUI recording.
+
+Separately, the pinned Nexus recorder stored two synthetic Connect
+conversations: first turn and resumed turn. Both recorded responses have
+four data frames and one successful terminal. Its unary protobuf name
+reader rejected the other eleven exchanges; a separate fixture saved the
+exact unary body pairs.
+
+A subsequent loopback proxy recorded 48 pairs from the isolated Desktop
+run itself, including the GUI enrollment (200), the test driver's replay
+(401), gzip catalog calls, and all three chat streams. The two completed
+turns ended with a successful Connect terminal; the canceled turn did not.
+Both historical and local chat requests use sampling values 400/40; the
+resumed local request carries the assistant history marker in field 22.
+The historical cassettes contain no first-time registration or exchange,
+so they cannot prove vendor enrollment parity. These captures used only
+synthetic local credentials, which remain private in the protobuf bodies;
+authorization headers were not archived. This is not a fresh vendor capture
+or verification of unchanged Desktop.
+
+The local portal answers the exact empty unary `ApiServerService/Ping`
+used for liveness. It accepts either both Connect headers or neither, and
+returns empty `application/proto` before account or gateway dispatch.
+Remote/forwarded requests, wrong method or encoding, and nonempty bodies
+are still refused. The earlier GUI receipt has three Ping 404s; the
+follow-up binary check, with two private HTTP pairs, proves only this RPC.
+It does not change how an unchanged Desktop chooses its sign-in endpoint.
+
+The local Desktop route validates but does not forward its trajectory
+reference when Magpie routes to the native Devin provider. Conversation
+identity and history remain intact; a force-billable reference still fails
+before dispatch. The ordinary Devin protocol is unchanged.
+
+An additional run verified a client-side `read` call. The synthetic
+provider emitted a fragmented tool call for a file in the private
+workspace. Desktop returned the file's random marker in the next request
+with the same tool ID; the file was unchanged and the final answer
+appeared in the UI. Both Connect responses had successful terminal frames.
+The portal never opened the file or ran an agent.
+
+The complete native-provider path was then exercised in a fresh Linux
+Desktop `3.15.14` development profile with Magpie `013dd0511` and
+SDK `0.8.4`. It enrolled locally, opened a catalog restricted to the
+selected model, executed the client-side `read`, quit and resumed the same
+session in a second process, and stopped a fourth dispatch at the native
+provider's socket. The two boundaries recorded the agreed tool call and
+result, history, and input/output/cache counters `17/0/0/0`. The SDK and
+portal stayed on loopback; the fixture denied 40 external connection
+attempts. This verification used the documented NLS overlay and a
+synthetic provider. It does not establish unchanged-client enrollment.
+
+A follow-up on Magpie `b561e9455` used the same published Desktop and
+isolated profile. The synthetic provider returned answer text, then
+`final_answer` and explicit Usage `17/2/0/0`, with an empty Connect end
+instead of a native stop. Canonical Chat completed the turn and
+preserved the token counts without recording a vendor stop or granting
+signed-history authority. The loopback recorder verified the provider
+and GUI replies, reopening the same session, and cancellation. The
+verified GUI capture is `874ab43136e8`; the candidate Linux development
+kit is `59f5f10d3bdb`. That run did not exercise signed continuation
+or enrollment from an unchanged Desktop profile.
+
+A separate run on the same host and isolated profile exercised sealed
+assistant history. The first response delivered the reasoning once, with
+its exact signature and format. After Desktop restarted, it sent the
+same signed history with its public model alias. The SDK requires its
+own executor and the current selected account, generation, caller and
+admitted model to match the earlier origin. It restores the verified
+native model UID, preserving the signed fields without forwarding the
+local alias, trajectory or portal credential. Unsigned requests retain
+ordinary routing. The restarted turn produced the exact native reply;
+Stop Devin reached the provider. See GUI receipt `9943fa49de0b` and
+Linux development kit `02c682559ffb`. This proves a development
+configuration using a synthetic provider, not integration with a live
+vendor or enrollment from an unchanged installation.

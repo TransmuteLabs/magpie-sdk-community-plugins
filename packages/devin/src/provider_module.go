@@ -86,7 +86,7 @@ func NewModule(options ModuleOptions) (sdk.Module, error) {
 			sdk.MethodProviderModels: owner.models, sdk.MethodProviderUsage: owner.usage,
 			sdk.MethodProviderExecute: owner.execute,
 		}}
-	module.Inbounds[0] = &pairedAdapter{owner: owner}
+	module.Inbounds[0] = &pairedAdapter{}
 	return module, module.Validate()
 }
 

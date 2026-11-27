@@ -4,7 +4,7 @@ The machine-readable source of truth is `source-lock.json`, schema 1.
 It pins immutable commits and artifact SHA256s, not branch names or latest
 releases. Sources are read-only evidence, not packages installed at runtime.
 
-Devin 0.8.3 uses public `provider-signin` from Magpie
+Devin 0.8.4 uses public `provider-signin` from Magpie
 `c5d5404f716b0eb2d38b3a0e43a5afd83ce0ee70`. Its community record adapter
 uses the `packages/devin/index.mjs` format from
 `836f2e4e4cd899318c422d67cc1b2b30baaf1e06` (Devin 0.1.45). That
@@ -52,6 +52,23 @@ The subsequent backend state, remote-config disk cache and local-tool
 service changes leave the saved credential and Connect exchange contracts
 unchanged. Saved sign-in verification uses current status for each
 credential.
+
+The original Devin CLI `3000.14.30821` GetChatMessage capture recorded in
+`Agents/devinapp` at `91b5366712c125ab6db1c41838e36bb40460cc73` and the
+CLIProxyAPI encoder at `73480a1aba3f3fc403d4913c75b668216cace68b` both
+send protobuf field 20 as varint 1. Canonical Chat and Messages now emit
+that value; native passthrough retains the client's field. No change to the
+account or metadata client-version policy is inferred from the capture.
+
+The later local reconstruction `3bce2acc45284eba37e7abb8726beb7217abbfd8`
+moves bootstrap HTTP to its shared transport and adds incremental Connect
+stream parsing. The SDK already reads Connect frames incrementally and
+keeps its stricter bounds and terminal checks. Community Devin's package
+tree at `bbd3a2e76d7f2e765f0181786a60169b7acf860a` still equals the pinned
+0.1.45 tree. Its chat executor sends literal `Basic key`, like the SDK;
+the CLIProxyAPI executor and the reconstructed CLI example send
+`Basic key-key`. The loopback gateway check verifies the SDK sends the
+selected credential, not which header forms the live service accepts.
 
 The follow-up through `cca74526fa64da113282c0cd1c6ea43fa9b3286b` adds
 REPL organization switching, bundle self-update, and ACP relay session state
@@ -389,7 +406,7 @@ host identities and pins exact committed descriptor hashes.
 
 | Distribution | Version / minimum SDK | Implemented surface |
 | --- | --- | --- |
-| Default / `--agent`, source `magpie-agent.json` | 0.8.3 / 1.12 with `provider-signin` and `provider-saved-signin` | Paired ingress/outbound/Providers sign-in/models/usage/Facts/diagnostics, agent/bootstrap, managed bundle lookup and default-off paid account task |
+| Default / `--agent`, source `magpie-agent.json` | 0.8.4 / 1.16 with `provider-signin`, `provider-saved-signin` and `final-retry-settings` | Paired ingress/outbound/Providers sign-in/models/usage/Facts/diagnostics, agent/bootstrap, managed bundle lookup, retry settings and default-off paid account task |
 | `--paired-only`, source `magpie-plugin.json` | 0.5.1 / 1.12 with `provider-signin` and `provider-saved-signin` | Paired ingress, Chat/Messages, Providers sign-in/models/usage/Facts/diagnostics and request policy |
 | `--inbound-only` | 0.2.0 / 1.1 | Canonical Chat/model converter; no provider or account sign-in |
 
@@ -442,6 +459,154 @@ API7 execution Facts are a separate envelope. `EXECUTION-FACTS.md` maps
 native counts/metadata/committed credits and ACU-valued reported cost,
 retains explicit zero and absent distinctions, and documents code-only
 diagnostics, best-effort cancellation limits and unsupported facts.
+
+## Desktop local portal
+
+The Desktop keeps agent execution and history on the client. The separate
+`cmd/desktop-portal` listener in this SDK serves a local `GetUserStatus`
+and sends a fixed set of catalog and Connect chat RPCs to a numeric-loopback
+Magpie instance. The status has no `devinInfo` or `isDevin`. The portal
+verifies an independent local credential and removes client credential
+metadata and headers before using its Magpie gateway key. Its chat
+requests use the separate `devin.desktop-local` inbound and the existing
+canonical Chat codec, so ordinary Magpie routing remains possible without
+removing the original-executor constraint from the paired Devin RPC.
+The existing `devin-native` CLI agent and its account bootstrap stay separate.
+
+Readback of the shipped Desktop `3.14.30833` distinguishes three paths:
+
+- The workbench's `BUo` and `Jhr` use the user `codeium.apiServerUrl` for
+  the web origin fallback. The exact `http://localhost:50001` maps to
+  `http://localhost:3001`. That does not set the extension's API session.
+- The Windsurf extension's API configuration gives the authenticated
+  session URL priority. It gates the general `codeium` override on the
+  development extension or development mode. Its `portalUrl` →
+  `/_route/api_server` deployment branch is for Secure, EU and Fed, not
+  a proven ordinary-release setting.
+- The Windsurf Auth extension's `handleAuthToken` calls `RegisterUser` for
+  Codeium token formats or `ExchangeDevinCode` for a Devin code. Its
+  `_k` uses the configured register API URL for the one-field
+  `RegisterUserRequest`. On success the auth code persists the returned
+  API key, name and URL. The normal stable path keeps the vendor endpoints;
+  setting the workbench URL alone does not make that path local.
+
+The shipped `mainImpl.js` forwards the CLI's `extensionEnvironment` to
+the workbench. The workbench's local extension-host startup overlays those
+variables before starting the host; its environment filter does not strip
+`VSCODE_DEV`. The same variable makes the shipped `bootstrap-fork.js`
+skip loading the English localization table. In an isolated profile on
+Linux, the unchanged published `3.14.30833` extension host wrote
+`Error: !!! NLS MISSING: 3515 !!!` and exited 1 before the UI could
+redeem the local code. Providing only the packaged dependencies as a
+read-only overlay did not fix the failure. The development switch is not
+a working setup path for this release.
+
+In the isolated diagnostic arm, a read-only overlay restored only the
+bootstrap's localization load; the packaged app, auth extension and
+portal bytes were unchanged. Once the language client was ready, the
+visible manual sign-in redeemed the one-time code, wrote the URL and
+session to encrypted secret storage and left the login screen. This
+validates the UI registration contract, not an unmodified installation.
+The loopback-only namespace blocked the client's external attempts.
+
+The bundled local-agent connector's `initializeMeta` passes the selected
+`apiKey` and configured `apiServerUrl` to the client-owned worker. Its
+default registry can select the shipped `devin-cli` if no remote registry
+is available; the portal does not manage or implement that worker.
+The worker's native authorization is literal `Basic <key>-<key>`, not
+base64 Basic. The portal verifies the whole header against the local key
+and rejects a mismatch in any credential the client supplies. It accepts
+bounded single-member HTTP gzip for allowlisted unary RPCs, as observed
+on `GetCommandModelConfigs`. It removes the encoding and credential
+metadata before reissuing the catalog request. Enrollment is still
+uncompressed, and no vendor JWT or cloud token is issued.
+
+Bundled authentication also calls `GetCliTeamSettings`. Missing that
+RPC stopped the visible client before Send. The local portal now serves
+an empty protobuf response after normal portal authorization: no
+team-managed settings or cloud flags, and no request to Magpie or Devin.
+The recovered request and response schema is in `module-64858.js`.
+On the same NLS diagnostic arm, the RPC returned 200, the bundled
+agent authenticated and the visible composer sent `GetChatMessage`.
+The original chat decoder rejected the bundled completion defaults
+`max_newlines=400` and `top_k=40`. The independent recovered request
+builder in `reference/crates/chisel-agent-bin/src/devin.rs` writes the
+same values. The Desktop local path accepts exactly those values as
+client defaults without forwarding them to arbitrary providers; other
+nonzero values and other unsupported controls still fail. The standard
+inbound and outbound paths keep their strict decoding. With the scoped
+fix the visible UI rendered the synthetic provider's first answer, with
+one dispatch in the loopback-only namespace.
+
+After reopening the conversation, the bundled client includes
+`ChatMessagePrompt.generation_model_uid` (field 22, from
+`module-39768.js`) on its previous assistant message. The Desktop
+local decoder accepts it as bounded, non-routing metadata and retains
+the assistant text. It does not carry the historical model into the
+canonical request. The ordinary adapter still rejects that field.
+Output IDs, phases and signed history are not enabled by this change.
+
+The final diagnostic GUI run enrolled with the one-use code, displayed
+the first answer, reloaded the workbench, reopened the same conversation
+and displayed the second answer. The fixture provider verified the order
+and roles of the prior visible messages. A third turn entered the
+provider and the visible Stop Devin action closed its stream. Exactly
+three model requests were observed and neither the portal credential nor
+the enrollment code reached the provider. The namespace blocked external
+traffic; the client made 33 attempts observed by the deny proxy.
+The NLS overlay was still needed; this does not verify enrollment in the
+unchanged release, a real vendor, or signed/tool-history parity.
+
+The historical `devinapp/cassettes/gui` include 19 decodable original
+`GetChatMessage` requests: all carry sampling 400/40, and 11 carry
+the assistant's historical model in field 22. None of the 15 capture
+directories contains `RegisterUser` or `ExchangeDevinCode`.
+The recorder's global `CASSETTE_CUR` makes response filenames unsafe
+under overlapping calls. The response labelled team settings is
+byte-identical to several other methods and fails the team schema.
+The independent `export/metadata/team_settings.35604fc4ca4f3683.bin`
+cache has the expected boolean wire fields, including enabled cloud
+flags. The local empty reply is intentional, not a copy of those
+flags. A separate loopback HTTP capture checks the exact SDK build
+with synthetic data, including enrollment, status, both catalogs
+and two Connect streams. It does not cover first-time stock enrollment.
+
+The published Linux control for Desktop `3.15.14` reached the visible
+manual form in normal mode but addressed `RegisterUser` to the vendor.
+The loopback-only fixture denied that connection; the local code stayed
+unused and there was no vendor response. With `VSCODE_DEV=1` and the
+unchanged bootstrap, the extension host again exited on
+`NLS MISSING: 3515` before enrollment. The diagnostic overlay result for
+`3.14.30833` remains separate; updating Desktop is not a verified fix.
+
+With the one guarded NLS change and a separate `3.15.14` profile, the
+Linux probe completed enrollment, quit Desktop cleanly, relaunched it,
+opened the prior local session through **New Agent Window**, got a second
+answer and cancelled a third dispatch. Read the pinned
+[development setup](LOCAL-DESKTOP.md); the stock failure stays open.
+
+The portal's optional `RegisterUser` accepts only a preconfigured local
+one-use code and returns a local key, label and numeric loopback URL.
+The stock `ExchangeDevinCode` method is not provided. The isolated
+recovered-wire fixture covers enrollment and replay refusal, catalog,
+two turns carrying client-owned history, and cancellation with a real
+Magpie host and synthetic provider. It is not by itself a GUI acceptance
+test. Do not replace a working profile, disable certificate checks or
+register a launcher on this evidence.
+
+The restored Desktop source is in
+`Agents/devinapp/gui-src/restored` and `gui-src/windsurf-extension-unpacked`.
+Modules `89884`, `9525`, `70393` and `46390` independently show the
+token classification, register RPC, URL selection and development gate.
+The reconstructed `chat-client/app.tsx` at `3a1944bcd` is a separate
+chisel GUI using its own `/acp` bridge. It is not a substitute for the
+shipped extension host or a donor for the local portal transport.
+
+`Agents/devinapp/platform` at `c5469f1ef6b60d0c431098b59080f833e4d34d81`
+is a separate cloud-server reference. The prior REST/ACP and SDK
+process-adapter fixtures are historical experiments, not the current
+implementation. The local portal does not run `devin-platform`,
+`devin-rs` or a sidecar, maintain cloud sessions, or issue cloud tokens.
 
 ## What to diff next time
 

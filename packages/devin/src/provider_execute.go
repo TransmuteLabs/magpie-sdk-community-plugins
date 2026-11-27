@@ -254,7 +254,12 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 		if err != nil {
 			return denyNativeOrigin(writer, nil)
 		}
-		if err := verifyOrigins(ctx, stream, call, options, request.Model, bridge.envelope.Claims); err != nil {
+		desktopAlias := ""
+		if bridge.envelope.Desktop {
+			desktopAlias = bridge.envelope.Model
+		}
+		aliases, err := resolveNativeOrigins(ctx, stream, call, options, request.Model, desktopAlias, bridge.envelope.Claims)
+		if err != nil {
 			return denyNativeOrigin(writer, bridge)
 		}
 		payload, err := codec.ApplyNativeOutputLimit(bridge.envelope.Payload, request.Body)
@@ -264,6 +269,12 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 		nativeModel, err := owner.resolveModel(ctx, client, credentials, state, request.Model, "")
 		if err != nil {
 			return nil, moduleFailure(err, "not-started")
+		}
+		if desktopAlias != "" {
+			payload, err = codec.ReplaceDesktopHistoryAliases(payload, desktopAlias, nativeModel, aliases)
+			if err != nil {
+				return nil, moduleFailure(err, "not-started")
+			}
 		}
 		if cacheTurn != nil {
 			payload, encodeErr := codec.ReplaceNativeAuthority(payload, nativeModel, credentials.Key)
@@ -380,7 +391,7 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 		geminiReply := codec.GeminiReply{}
 		collector := originCollector{}
 		sentModel = encoded.SentModel
-		summary, err = client.Complete(ctx, credentials, encoded, accept, func(delta codec.NativeDelta) error {
+		summary, err = client.CompleteChat(ctx, credentials, encoded, accept, func(delta codec.NativeDelta) error {
 			if codec.IsGeminiModel(request.Model) && bytes.Contains(delta.Raw, []byte(credentials.Key)) {
 				return errors.New("native Gemini reply contains account credentials")
 			}
@@ -400,10 +411,10 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 		if err == nil {
 			err = renderer.Validate(summary)
 		}
-		if err == nil && codec.IsGeminiModel(request.Model) {
+		if err == nil && !summary.ChatTextEnd && codec.IsGeminiModel(request.Model) {
 			err = persistGeminiThought(ctx, stream, call, options, state, request, &geminiReply, &collector)
 		}
-		if err == nil && !codec.IsGeminiModel(request.Model) {
+		if err == nil && !summary.ChatTextEnd && !codec.IsGeminiModel(request.Model) {
 			err = collector.persist(ctx, stream, call, options, request.Model)
 		}
 		if err == nil {
@@ -440,7 +451,7 @@ func denyNativeOrigin(writer *eventWriter, bridge *nativeBridge) (any, error) {
 	if bridge != nil {
 		writer.Header().Set("Content-Type", "text/event-stream")
 		payload := []byte(`{"error":{"code":"permission_denied","message":"Native signed history has no matching Devin origin"}}`)
-		if err := bridge.push(writer.ctx, codec.NativeFrame{Flags: 2, Payload: payload}); err != nil {
+		if err := bridge.push(writer.ctx, codec.NativeFrame{Flags: 2, Payload: payload, Finishing: true, Failed: true}); err != nil {
 			return nil, moduleFailure(err, "not-started")
 		}
 		if _, err := writer.Write([]byte(nativeWakeup)); err != nil {
@@ -531,7 +542,7 @@ func (owner *providerOwner) executeNative(ctx context.Context, call sdk.Call, st
 			code = failure.Code
 		}
 		payload, _ := json.Marshal(map[string]any{"error": map[string]string{"code": code, "message": "Devin native request failed"}})
-		_ = emit(codec.NativeFrame{Flags: 2, Payload: payload})
+		_ = emit(codec.NativeFrame{Flags: 2, Payload: payload, Finishing: true, Failed: true})
 	}
 	if err != nil {
 		return summary, err

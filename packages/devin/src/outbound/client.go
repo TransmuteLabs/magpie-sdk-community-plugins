@@ -266,7 +266,7 @@ func (client *Client) Chat(ctx context.Context, credentials Credentials, body []
 			return empty, &Error{Operation: "chat", Code: "invalid_params", Outcome: "not-started"}
 		}
 	}
-	return client.complete(ctx, credentials, encoded, accept, emit)
+	return client.complete(ctx, credentials, encoded, true, accept, emit)
 }
 
 func (client *Client) Messages(ctx context.Context, credentials Credentials, encoded codec.EncodedChat,
@@ -278,6 +278,18 @@ func (client *Client) Messages(ctx context.Context, credentials Credentials, enc
 func (client *Client) Complete(ctx context.Context, credentials Credentials, encoded codec.EncodedChat,
 	accept func(context.Context) error, emit func(codec.NativeDelta) error,
 ) (codec.NativeSummary, error) {
+	return client.completeEncoded(ctx, credentials, encoded, false, accept, emit)
+}
+
+func (client *Client) CompleteChat(ctx context.Context, credentials Credentials, encoded codec.EncodedChat,
+	accept func(context.Context) error, emit func(codec.NativeDelta) error,
+) (codec.NativeSummary, error) {
+	return client.completeEncoded(ctx, credentials, encoded, true, accept, emit)
+}
+
+func (client *Client) completeEncoded(ctx context.Context, credentials Credentials, encoded codec.EncodedChat,
+	chat bool, accept func(context.Context) error, emit func(codec.NativeDelta) error,
+) (codec.NativeSummary, error) {
 	var empty codec.NativeSummary
 	if err := client.selected(credentials); err != nil {
 		return empty, err
@@ -285,11 +297,11 @@ func (client *Client) Complete(ctx context.Context, credentials Credentials, enc
 	if accept == nil || emit == nil || len(encoded.Payload) == 0 {
 		return empty, &Error{Operation: "messages", Status: http.StatusBadRequest, Code: "invalid_params", Outcome: "not-started"}
 	}
-	return client.complete(ctx, credentials, encoded, accept, emit)
+	return client.complete(ctx, credentials, encoded, chat, accept, emit)
 }
 
 func (client *Client) complete(ctx context.Context, credentials Credentials, encoded codec.EncodedChat,
-	accept func(context.Context) error, emit func(codec.NativeDelta) error,
+	chat bool, accept func(context.Context) error, emit func(codec.NativeDelta) error,
 ) (codec.NativeSummary, error) {
 	var empty codec.NativeSummary
 	wire, compressed, err := codec.EncodeConnectRequest(encoded.Payload)
@@ -334,7 +346,11 @@ func (client *Client) complete(ctx context.Context, credentials Credentials, enc
 	if len(encodings) > 1 || len(encodings) == 1 && encodings[0] != "" && encodings[0] != "gzip" && encodings[0] != "identity" {
 		return empty, &Error{Operation: "chat", Code: "unimplemented", Outcome: "uncertain"}
 	}
-	summary, err := codec.ReadNativeStream(readCtx, response.Body, response.Header.Get("Connect-Content-Encoding") == "gzip", emit)
+	read := codec.ReadNativeStream
+	if chat {
+		read = codec.ReadNativeChatStream
+	}
+	summary, err := read(readCtx, response.Body, response.Header.Get("Connect-Content-Encoding") == "gzip", emit)
 	if failure := readFailure(ctx, readCtx, "chat"); failure != nil {
 		return summary, failure
 	}

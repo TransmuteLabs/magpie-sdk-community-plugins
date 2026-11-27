@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -20,8 +21,7 @@ var agentDeclaration []byte
 const AgentID = "devin-native"
 
 type agentOwner struct {
-	manifest   sdk.Manifest
-	descriptor sdk.AgentDescriptor
+	manifest sdk.Manifest
 }
 
 type agentOptions struct {
@@ -36,16 +36,20 @@ type agentOptions struct {
 }
 
 func NewAgent(options ModuleOptions) (sdk.Module, error) {
+	return newAgent(options, agentDeclaration)
+}
+
+func newAgent(options ModuleOptions, declaration []byte) (sdk.Module, error) {
 	module, err := NewModule(options)
 	if err != nil {
 		return sdk.Module{}, err
 	}
 	var manifest sdk.Manifest
-	if err := json.Unmarshal(agentDeclaration, &manifest); err != nil {
+	if err := json.Unmarshal(declaration, &manifest); err != nil {
 		return sdk.Module{}, err
 	}
 	manifest.Entry = module.Manifest.Entry
-	owner := &agentOwner{manifest: manifest, descriptor: manifest.Agents[0]}
+	owner := &agentOwner{manifest: manifest}
 	module.Manifest = manifest
 	module.Handlers[sdk.MethodAgentInspect] = owner.inspect
 	module.Handlers[sdk.MethodAgentPlan] = owner.plan
@@ -53,6 +57,7 @@ func NewAgent(options ModuleOptions) (sdk.Module, error) {
 		codec.ManagedPluginBundle, codec.ModelAssignment} {
 		module.Inbounds = append(module.Inbounds, codec.AccountAdapter{Kind: kind})
 	}
+	module.Inbounds = append(module.Inbounds, &pairedAdapter{desktop: true})
 	if options.Now == nil {
 		options.Now = time.Now
 	}
@@ -69,6 +74,22 @@ func NewAgent(options ModuleOptions) (sdk.Module, error) {
 	}
 	start := module.Start
 	module.Start = func(ctx context.Context, configuration sdk.ModuleContext) (sdk.ModuleReady, func(), error) {
+		if len(configuration.Config.Values) > 0 {
+			var values map[string]json.RawMessage
+			if err := decodeParams(configuration.Config.Values, &values); err != nil || values == nil {
+				return sdk.ModuleReady{}, nil, agentFailure("Invalid Devin retry configuration")
+			}
+			if err := manifest.ValidateModuleConfig(configuration.Config.Values); err != nil {
+				return sdk.ModuleReady{}, nil, agentFailure("Invalid Devin retry configuration")
+			}
+			delete(values, sdk.FinalRetryCountSetting)
+			delete(values, sdk.FinalRetryWaitSetting)
+			var err error
+			configuration.Config.Values, err = json.Marshal(values)
+			if err != nil {
+				return sdk.ModuleReady{}, nil, agentFailure("Invalid Devin provider configuration")
+			}
+		}
 		ready, dispose, err := start(ctx, configuration)
 		if err == nil {
 			state, ok := ready.State.(*providerState)
@@ -88,16 +109,23 @@ func agentFailure(message string) error {
 	return &sdk.Error{Code: "invalid_params", Message: message, Outcome: "not-started"}
 }
 
-func (owner *agentOwner) binding(id string, value *sdk.AgentBindingSnapshot) error {
-	if id != AgentID || value == nil || sdk.ValidateAgentBindingSnapshot(owner.manifest, owner.descriptor, value) != nil {
-		return agentFailure("Devin native requires its current host-owned agent binding")
+func (owner *agentOwner) binding(id string, value *sdk.AgentBindingSnapshot) (sdk.AgentDescriptor, error) {
+	index := slices.IndexFunc(owner.manifest.Agents, func(agent sdk.AgentDescriptor) bool {
+		return agent.ID == id
+	})
+	if index < 0 || value == nil {
+		return sdk.AgentDescriptor{}, agentFailure("Devin requires its current host-owned agent binding")
+	}
+	descriptor := owner.manifest.Agents[index]
+	if sdk.ValidateAgentBindingSnapshot(owner.manifest, descriptor, value) != nil {
+		return sdk.AgentDescriptor{}, agentFailure("Devin requires its current host-owned agent binding")
 	}
 	if value.Values["model"] != "" {
 		if _, err := nativeAgentModel(value.Values["model"]); err != nil {
-			return err
+			return sdk.AgentDescriptor{}, err
 		}
 	}
-	return nil
+	return descriptor, nil
 }
 
 func nativeAgentModel(value string) (string, error) {
@@ -105,7 +133,7 @@ func nativeAgentModel(value string) (string, error) {
 	if value == "" || len(value) > 8192 || strings.HasPrefix(value, "-") ||
 		strings.HasPrefix(value, "/") || strings.HasSuffix(value, "/") ||
 		strings.ContainsFunc(value, func(char rune) bool { return unicode.IsSpace(char) || unicode.IsControl(char) }) {
-		return "", agentFailure("Select an explicit gateway model for Devin native")
+		return "", agentFailure("Select an explicit gateway model for Devin")
 	}
 	return value, nil
 }
@@ -129,11 +157,15 @@ func (owner *agentOwner) inspect(ctx context.Context, call sdk.Call, _ *sdk.Stre
 	if err := decodeParams(call.Params, &request); err != nil {
 		return nil, err
 	}
-	if err := owner.binding(request.ID, request.Binding); err != nil {
+	if _, err := owner.binding(request.ID, request.Binding); err != nil {
 		return nil, err
 	}
+	detail := "Selected model from the current host-owned Devin agent binding"
+	if request.ID == AgentID {
+		detail = "Native Connect chat/catalog and selected-account bootstrap with session identifiers"
+	}
 	return sdk.AgentInspectResult{Connected: request.Binding.Connected, Values: request.Binding.Clone().Values,
-		Detail: "Native Connect chat/catalog and selected-account bootstrap with session identifiers"}, nil
+		Detail: detail}, nil
 }
 
 func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream) (any, error) {
@@ -144,7 +176,8 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 	if err := decodeParams(call.Params, &request); err != nil {
 		return nil, err
 	}
-	if err := owner.binding(request.ID, request.Binding); err != nil {
+	descriptor, err := owner.binding(request.ID, request.Binding)
+	if err != nil {
 		return nil, err
 	}
 	options := agentOptions{DecisionModels: []sdk.AgentDecisionModel{}}
@@ -161,7 +194,7 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 		change.Connected = true
 	case "set":
 		if options.Field != "model" {
-			return nil, agentFailure("Devin native supports only the model field")
+			return nil, agentFailure("Devin supports only the model field")
 		}
 		model, err := nativeAgentModel(options.Value)
 		if err != nil {
@@ -172,11 +205,11 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 	case "disconnect":
 		change.Connected = false
 	default:
-		return nil, agentFailure("Unsupported Devin native agent action")
+		return nil, agentFailure("Unsupported Devin agent action")
 	}
 	if change.Connected {
 		if !agentLoopback(options.Gateway) {
-			return nil, agentFailure("Devin native launch requires a loopback gateway origin")
+			return nil, agentFailure("Devin launch requires a loopback gateway origin")
 		}
 		model, err := nativeAgentModel(change.Values["model"])
 		if err != nil {
@@ -184,7 +217,7 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 		}
 		change.Values["model"] = model
 	}
-	if err := sdk.ValidateAgentBindingChange(owner.manifest, owner.descriptor, request.Binding, request.Action, change); err != nil {
+	if err := sdk.ValidateAgentBindingChange(owner.manifest, descriptor, request.Binding, request.Action, change); err != nil {
 		return nil, agentFailure("Devin native agent change does not match the host binding")
 	}
 	return sdk.AgentPlan{Files: []sdk.FileChange{}, Binding: change}, nil

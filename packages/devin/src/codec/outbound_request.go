@@ -234,6 +234,7 @@ func finishOutboundRequest(request outboundChat, payload []byte, key string) (En
 		return EncodedChat{}, errors.New("unsupported canonical metadata")
 	}
 	payload = addText(payload, 27, request.CacheKey)
+	payload = addNumber(payload, 20, 1)
 	if _, _, err := decodeRequest(payload); err != nil {
 		return EncodedChat{}, errors.New("canonical conversation has unsupported or inconsistent native semantics")
 	}

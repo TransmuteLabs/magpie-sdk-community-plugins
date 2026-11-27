@@ -46,9 +46,11 @@ type NativeDelta struct {
 }
 
 type NativeSummary struct {
-	Stop  uint64
-	Usage *NativeUsage
-	Facts NativeExecutionFacts
+	Stop            uint64
+	Usage           *NativeUsage
+	Facts           NativeExecutionFacts
+	ChatTextEnd     bool
+	nativeTokenPair bool
 }
 
 type NativeError struct {
@@ -180,28 +182,28 @@ func nativeResponseFields(payload []byte) (message, error) {
 	return fields, nil
 }
 
-func nativeUsage(payload []byte) (*NativeUsage, error) {
+func nativeUsage(payload []byte) (*NativeUsage, message, error) {
 	usage, err := readMessage(payload, map[int]int{
 		1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: textField,
 		8: 2 | repeated, 9: textField, 10: textField, 11: textField, 12: 0, 13: 0,
 	})
 	if err != nil || usage.number(12) > 1 || usage.number(13) > 1 {
-		return nil, &NativeError{Code: "data_loss"}
+		return nil, nil, &NativeError{Code: "data_loss"}
 	}
 	if usage.number(12) != 0 {
-		return nil, &NativeError{Code: "unimplemented"}
+		return nil, nil, &NativeError{Code: "unimplemented"}
 	}
 	for _, header := range usage[8] {
 		if _, err := readMessage(header.b, map[int]int{1: textField, 2: textField}); err != nil {
-			return nil, &NativeError{Code: "data_loss"}
+			return nil, nil, &NativeError{Code: "data_loss"}
 		}
 	}
 	for _, number := range []int{2, 3, 4, 5} {
 		if usage.number(number) > math.MaxInt32 {
-			return nil, &NativeError{Code: "data_loss"}
+			return nil, nil, &NativeError{Code: "data_loss"}
 		}
 	}
-	return &NativeUsage{Input: usage.number(2), Output: usage.number(3), CacheWrite: usage.number(4), CacheRead: usage.number(5)}, nil
+	return &NativeUsage{Input: usage.number(2), Output: usage.number(3), CacheWrite: usage.number(4), CacheRead: usage.number(5)}, usage, nil
 }
 
 func nativeCompletion(stop uint64, content, tools bool) error {
@@ -227,6 +229,10 @@ func nativeCompletion(stop uint64, content, tools bool) error {
 }
 
 func DecodeNativeDelta(payload []byte) (NativeDelta, error) {
+	return decodeNativeDelta(payload, nil)
+}
+
+func decodeNativeDelta(payload []byte, chatEnd *chatTextEnd) (NativeDelta, error) {
 	fields, err := nativeResponseFields(payload)
 	if err != nil {
 		return NativeDelta{}, err
@@ -253,10 +259,58 @@ func DecodeNativeDelta(payload []byte) (NativeDelta, error) {
 		return NativeDelta{}, err
 	}
 	delta.Usage, delta.Facts = metrics.Usage, metrics.Facts
+	if chatEnd != nil {
+		if err := chatEnd.observe(fields, &delta, metrics.nativeTokenPair); err != nil {
+			return NativeDelta{}, err
+		}
+	}
 	return delta, nil
 }
 
+type chatTextEnd struct {
+	text, blocked, marked, tokenPair bool
+}
+
+func (end *chatTextEnd) observe(fields message, delta *NativeDelta, tokenPair bool) error {
+	if end.marked {
+		if delta.Phase != "" || len(fields[3]) != 0 || len(fields[5]) != 0 ||
+			len(fields[6]) != 0 || len(fields[9]) != 0 {
+			return &NativeError{Code: "data_loss"}
+		}
+		if len(fields[7]) != 0 {
+			end.tokenPair = tokenPair
+		}
+		return nil
+	}
+	if delta.Phase != "final_answer" {
+		end.blocked = end.blocked || delta.Phase != "" || len(fields[5]) != 0 || len(fields[6]) != 0
+		end.text = end.text || strings.TrimSpace(delta.Text) != ""
+		return nil
+	}
+	if end.blocked || !end.text {
+		return &NativeError{Code: "data_loss"}
+	}
+	for number := range fields {
+		switch number {
+		case 1, 2, 12, 17, 25:
+		default:
+			return &NativeError{Code: "data_loss"}
+		}
+	}
+	end.marked = true
+	delta.Phase = ""
+	return nil
+}
+
 func ReadNativeStream(ctx context.Context, reader io.Reader, gzipAllowed bool, emit func(NativeDelta) error) (NativeSummary, error) {
+	return readNativeStream(ctx, reader, gzipAllowed, nil, emit)
+}
+
+func ReadNativeChatStream(ctx context.Context, reader io.Reader, gzipAllowed bool, emit func(NativeDelta) error) (NativeSummary, error) {
+	return readNativeStream(ctx, reader, gzipAllowed, &chatTextEnd{}, emit)
+}
+
+func readNativeStream(ctx context.Context, reader io.Reader, gzipAllowed bool, chatEnd *chatTextEnd, emit func(NativeDelta) error) (NativeSummary, error) {
 	var summary NativeSummary
 	said := false
 	seen := false
@@ -321,7 +375,12 @@ func ReadNativeStream(ctx context.Context, reader io.Reader, gzipAllowed bool, e
 			if count != 0 || !errors.Is(err, io.EOF) {
 				return summary, &NativeError{Code: "data_loss"}
 			}
-			if err := nativeCompletion(summary.Stop, said, len(tools) != 0); err != nil {
+			if chatEnd != nil && chatEnd.marked {
+				if !chatEnd.tokenPair || !bytes.Equal(bytes.TrimSpace(payload), []byte("{}")) {
+					return summary, &NativeError{Code: "data_loss"}
+				}
+				summary.ChatTextEnd = true
+			} else if err := nativeCompletion(summary.Stop, said, len(tools) != 0); err != nil {
 				return summary, err
 			}
 			for _, tool := range tools {
@@ -332,7 +391,7 @@ func ReadNativeStream(ctx context.Context, reader io.Reader, gzipAllowed bool, e
 			return summary, nil
 		}
 		seen = true
-		delta, err := DecodeNativeDelta(payload)
+		delta, err := decodeNativeDelta(payload, chatEnd)
 		if err != nil {
 			return summary, err
 		}

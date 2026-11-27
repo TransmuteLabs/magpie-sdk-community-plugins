@@ -278,6 +278,7 @@ class Gateway:
         (self.cache / "models.json").write_text(json.dumps(catalog))
         labs = {"fixture/visible": catalog["fixture"]["models"]["visible"]}
         (self.cache / "labs.json").write_text(json.dumps(labs))
+        (self.cache / "embeddings.json").write_text("{}")
         require(not (magpie.parent / "data").exists() and not (magpie.parent / ".portable").exists(),
                 "test host path has a portable-data marker")
 
@@ -288,9 +289,9 @@ class Gateway:
                 "sandbox CLI failed: " + repr(arguments[:3]) + ": " + completed.stderr[-3000:])
         return completed.stdout
 
-    def configure(self, upstream):
+    def configure(self, upstream, expected_commit=HOST_COMMIT):
         self.version = self.command("--version").strip()
-        require("01bcc7c7d" in self.version, "fixture requires the frozen merged host build")
+        require(expected_commit[:8] in self.version, "fixture requires its pinned host build")
         self.command("provider", "add", "Fixture", "id=fixture",
                      "url=" + upstream + "/v1", "key=" + UPSTREAM_KEY,
                      "models=visible,hidden", "list=off")

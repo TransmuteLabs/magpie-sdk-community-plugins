@@ -52,16 +52,22 @@ func loadOrigins(ctx context.Context, stream *sdk.Stream, key string) (originBuc
 }
 
 func verifyOrigins(ctx context.Context, stream *sdk.Stream, call sdk.Call, options sdk.ExecuteOptions, model string, claims []codec.NativeClaim) error {
+	_, err := resolveNativeOrigins(ctx, stream, call, options, model, "", claims)
+	return err
+}
+
+func resolveNativeOrigins(ctx context.Context, stream *sdk.Stream, call sdk.Call, options sdk.ExecuteOptions, model, desktopAlias string, claims []codec.NativeClaim) (map[string]string, error) {
 	if len(claims) == 0 {
-		return nil
+		return nil, nil
 	}
 	if options.CallerID == "" || len(claims) > 2048 {
-		return originDenied()
+		return nil, originDenied()
 	}
 	buckets := map[string]originBucket{}
+	var aliases map[string]string
 	for _, claim := range claims {
 		if len(claim.Digest) != 64 {
-			return originDenied()
+			return nil, originDenied()
 		}
 		key := "origin." + claim.Digest[:1]
 		bucket, found := buckets[key]
@@ -69,24 +75,34 @@ func verifyOrigins(ctx context.Context, stream *sdk.Stream, call sdk.Call, optio
 			var err error
 			bucket, _, err = loadOrigins(ctx, stream, key)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			buckets[key] = bucket
 		}
 		valid := false
+		alias := desktopAlias != "" && claim.Kind == "signature" && claim.Model == desktopAlias
 		for _, receipt := range bucket.Receipts {
 			if receipt.Digest == claim.Digest && receipt.Kind == claim.Kind && receipt.Format == claim.Format &&
 				receipt.Generation == call.Scope.Generation && receipt.Caller == options.CallerID && receipt.Model == model &&
-				(claim.Model == "" || claim.Model == receipt.ActualModel || claim.Model == receipt.Model) {
+				(alias || claim.Model == "" || claim.Model == receipt.ActualModel || claim.Model == receipt.Model) {
 				valid = true
-				break
+				if !alias {
+					break
+				}
+				if aliases == nil {
+					aliases = map[string]string{}
+				}
+				if previous, found := aliases[claim.Digest]; found && previous != receipt.ActualModel {
+					return nil, originDenied()
+				}
+				aliases[claim.Digest] = receipt.ActualModel
 			}
 		}
 		if !valid {
-			return originDenied()
+			return nil, originDenied()
 		}
 	}
-	return nil
+	return aliases, nil
 }
 
 func resolveMessagesSignature(ctx context.Context, stream *sdk.Stream, call sdk.Call, options sdk.ExecuteOptions,

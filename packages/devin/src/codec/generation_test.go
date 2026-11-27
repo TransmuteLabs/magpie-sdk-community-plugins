@@ -65,6 +65,97 @@ func TestRecoveredInactiveControlsKeepProtoDefaults(t *testing.T) {
 	}
 }
 
+func TestDesktopSamplingOnlyAcceptsBundledDefaults(t *testing.T) {
+	requestWithSampling := func(newlines, topK uint64, extra ...[]byte) []byte {
+		return fixtureFrame(0, fixtureRequest(fixtureText(8, string(join(
+			fixtureNumber(1, 1), fixtureNumber(2, 4096), fixtureNumber(3, newlines),
+			fixtureDouble(5, 1), fixtureNumber(7, topK), fixtureDouble(8, 0.95), join(extra...),
+		)))))
+	}
+	defaults := requestWithSampling(400, 40)
+	request, err := (DesktopChatAdapter{}).Decode(t.Context(), fixtureHeaders(), defaults)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var canonical map[string]any
+	if err := json.Unmarshal(request.Body, &canonical); err != nil {
+		t.Fatal(err)
+	}
+	if canonical["n"] != float64(1) || canonical["max_tokens"] != float64(4096) ||
+		canonical["temperature"] != float64(1) || canonical["top_p"] != 0.95 ||
+		canonical["max_newlines"] != nil || canonical["top_k"] != nil {
+		t.Fatalf("incorrect canonical sampling for Desktop defaults: %s", request.Body)
+	}
+	if _, err := (Adapter{}).Decode(t.Context(), fixtureHeaders(), defaults); err == nil ||
+		!strings.Contains(err.Error(), "max_newlines") {
+		t.Fatalf("ordinary adapter accepted native defaults: %v", err)
+	}
+	for _, test := range []struct {
+		name string
+		body []byte
+	}{
+		{"max_newlines", requestWithSampling(399, 40)},
+		{"top_k", requestWithSampling(400, 41)},
+		{"invalid protobuf field 3", requestWithSampling(400, 40, fixtureNumber(3, 400))},
+		{"return_logprob", requestWithSampling(400, 40, fixtureNumber(16, 1))},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := (DesktopChatAdapter{}).Decode(t.Context(), fixtureHeaders(), test.body)
+			if err == nil || !strings.Contains(err.Error(), test.name) {
+				t.Fatalf("expected strict sampling refusal %q, got %v", test.name, err)
+			}
+		})
+	}
+}
+
+func TestDesktopResumeIgnoresOnlyAssistantGenerationModel(t *testing.T) {
+	history := func(role uint64, metadata ...[]byte) []byte {
+		return fixtureFrame(0, fixtureRequest(
+			fixtureText(3, string(fixturePrompt(role, "prior response", metadata...))),
+			fixtureText(3, string(fixturePrompt(1, "continue"))),
+		))
+	}
+	priorModel := fixtureText(22, "prior/model")
+	body := history(2, priorModel)
+	request, err := (DesktopChatAdapter{}).Decode(t.Context(), fixtureHeaders(), body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var canonical struct {
+		Model    string
+		Messages []struct{ Role, Content string }
+	}
+	if err := json.Unmarshal(request.Body, &canonical); err != nil {
+		t.Fatal(err)
+	}
+	if canonical.Model != "group/test" || len(canonical.Messages) != 3 || canonical.Messages[1].Role != "assistant" ||
+		canonical.Messages[1].Content != "prior response" || canonical.Messages[2].Content != "continue" ||
+		strings.Contains(string(request.Body), "prior/model") {
+		t.Fatalf("incorrect forwarded history: %s", request.Body)
+	}
+	if _, err := (Adapter{}).Decode(t.Context(), fixtureHeaders(), body); err == nil {
+		t.Fatal("ordinary adapter accepted generation provenance")
+	}
+	for _, test := range []struct {
+		name string
+		body []byte
+	}{
+		{"user generation model", history(1, priorModel)},
+		{"large generation model", history(2, fixtureText(22, strings.Repeat("x", 513)))},
+		{"invalid generation model", history(2, fixtureText(22, "model\nwarning"))},
+		{"output ID", history(2, priorModel, fixtureText(15, "response-id"))},
+		{"phase", history(2, priorModel, fixtureText(19, "commentary"))},
+		{"Gemini signature", history(2, priorModel, fixtureText(17, "signed-state"))},
+		{"signed thinking", history(2, priorModel, fixtureText(12, "signed-state"))},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := (DesktopChatAdapter{}).Decode(t.Context(), fixtureHeaders(), test.body); err == nil {
+				t.Fatal("local Desktop accepted unsupported history state")
+			}
+		})
+	}
+}
+
 func TestRecoveredSessionTrajectoryAndPlanner(t *testing.T) {
 	reference := join(fixtureText(1, "trace-fixture"), fixtureNumber(2, 3), fixtureNumber(3, 4), fixtureNumber(4, 14))
 	body := fixtureFrame(0, fixtureRequest(
@@ -85,6 +176,35 @@ func TestRecoveredSessionTrajectoryAndPlanner(t *testing.T) {
 	metadata := canonical["metadata"].(map[string]any)
 	if metadata["devin_cascade_id"] != "cascade-fixture" || metadata["devin_trajectory_id"] != "trace-fixture" {
 		t.Fatalf("correlation metadata lost: %#v", metadata)
+	}
+}
+
+func TestDesktopTrajectoryStaysLocalWhenRoutedToDevin(t *testing.T) {
+	reference := join(fixtureText(1, "local-trajectory"), fixtureNumber(3, 4), fixtureNumber(4, 14))
+	makeRequest := func(trajectory []byte) []byte {
+		return fixtureFrame(0, fixtureRequest(fixtureText(15, string(trajectory)),
+			fixtureText(16, "local-cascade"), fixtureText(28, "local-session")))
+	}
+	request, err := (DesktopChatAdapter{}).Decode(t.Context(), fixtureHeaders(), makeRequest(reference))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outgoing, err := EncodeChatRequest(request.Body, "synthetic-selected-key")
+	if err != nil {
+		t.Fatalf("local trajectory prevented outbound Devin: %v", err)
+	}
+	wire, err := readMessage(outgoing.Payload, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.Session != "local-session" || wire.text(28) != "local-session" ||
+		wire.text(16) != "local-cascade" || len(wire[15]) != 0 || strings.Contains(string(outgoing.Payload), "local-trajectory") {
+		t.Fatal("local trajectory escaped or supported conversation identity was lost")
+	}
+	forced := makeRequest(join(reference, fixtureNumber(5, 1)))
+	if _, err := (DesktopChatAdapter{}).Decode(t.Context(), fixtureHeaders(), forced); err == nil ||
+		!strings.Contains(err.Error(), "force-billable") {
+		t.Fatalf("local Desktop accepted a force-billable trajectory: %v", err)
 	}
 }
 

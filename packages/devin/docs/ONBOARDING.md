@@ -1,6 +1,6 @@
 # Devin accounts in Providers
 
-The complete 0.8.3 and paired 0.5.1 packages register Devin in **Providers →
+The complete 0.8.4 and paired 0.5.1 packages register Devin in **Providers →
 Add → Subscriptions** using the SDK `provider-signin` capability. Both
 variants also require the host's `provider-saved-signin` capability for the
 import below. The complete package registers the `devin-native` profile in
@@ -156,5 +156,8 @@ the public ID and aliases, ordinary gateway requests, and rollback. It then
 rotates one credential and transfers again. After changing the configured
 server, the Providers route refuses the stale owner and generation, signs
 out just the selected account, and preserves both source credential files.
-The remaining account still serves through the original gateway route. The
-fixtures use a local mock, and live Devin sign-in remains unverified.
+The remaining account still serves through the original gateway route. A
+follow-CLI refresh refuses a key from another organization without changing
+the stored generation or the credential used by inference, then advances
+only the selected generation for a verified replacement. The fixtures use
+a local mock, and live Devin sign-in remains unverified.

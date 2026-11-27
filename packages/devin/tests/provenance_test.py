@@ -6,7 +6,9 @@ from pathlib import Path
 import runpy
 import re
 import shutil
+import struct
 import sys
+import tarfile
 import tempfile
 import unittest
 import subprocess
@@ -16,6 +18,7 @@ PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE / "scripts"))
 
 from build import build
+from prepare_desktop import GUARD, RESTORED, prepare, prepare_package
 from provenance import source_lock, check_tracked_inputs
 
 
@@ -203,6 +206,151 @@ class LayoutTests(unittest.TestCase):
         oracle()
 
 
+class DesktopProfileTests(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory(prefix="devin-desktop-prepare-")
+        self.addCleanup(home.cleanup)
+        root = Path(home.name)
+        self.bootstrap = root / "bootstrap-fork.js"
+        self.original = b"prefix " + GUARD + b" suffix"
+        self.patched = self.original.replace(GUARD, RESTORED)
+        self.bootstrap.write_bytes(self.original)
+        self.target = root / "separate profile"
+        self.pins = {
+            "bootstrapForkSHA256": hashlib.sha256(self.original).hexdigest(),
+            "developmentProfile": {"bootstrapOverlaySHA256": hashlib.sha256(self.patched).hexdigest()},
+        }
+
+    def test_prepare_writes_only_private_local_profile(self):
+        prepare(self.bootstrap, self.target, self.pins)
+        self.assertEqual(self.bootstrap.read_bytes(), self.original)
+        self.assertEqual((self.target / "bootstrap-fork.js").read_bytes(), self.patched)
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o700)
+        settings = json.loads((self.target / "profile/User/settings.json").read_text())
+        self.assertEqual(settings["codeium.apiServerUrl"], "http://localhost:50001")
+        self.assertEqual(settings["devin.acp.enabledAgents"], {"devin-cli": True, "devin-cloud": False})
+        launch = json.loads((self.target / "launch.json").read_text())
+        self.assertEqual(launch["argv"], [
+            f"--user-data-dir={self.target / 'profile'}",
+            f"--extensions-dir={self.target / 'extensions'}",
+            '--extensionEnvironment={"VSCODE_DEV":"1"}',
+        ])
+        directories = {
+            "HOME": "home",
+            "XDG_CONFIG_HOME": "config",
+            "XDG_CACHE_HOME": "cache",
+            "XDG_DATA_HOME": "data",
+            "XDG_STATE_HOME": "state",
+            "XDG_RUNTIME_DIR": "runtime",
+            "TMPDIR": "tmp",
+        }
+        self.assertEqual(launch["environment"], {
+            name: str(self.target / path) for name, path in directories.items()
+        })
+        writable = [str(self.target / name) for name in ("profile", "extensions", *directories.values())]
+        self.assertEqual(launch["readWriteBinds"], [[path, path] for path in writable])
+        for path in map(Path, writable):
+            self.assertTrue(path.is_dir() and path.is_relative_to(self.target))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        with self.assertRaises(FileExistsError):
+            prepare(self.bootstrap, self.target, self.pins)
+
+    def test_wrong_inputs_leave_no_output(self):
+        for value in (b"changed source", GUARD + GUARD):
+            with self.subTest(value=value):
+                self.bootstrap.write_bytes(value)
+                with self.assertRaisesRegex(ValueError, "pinned Desktop"):
+                    prepare(self.bootstrap, self.target, self.pins)
+                self.assertFalse(self.target.exists())
+        self.bootstrap.write_bytes(self.original)
+        self.pins["developmentProfile"]["bootstrapOverlaySHA256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "verified Desktop profile"):
+            prepare(self.bootstrap, self.target, self.pins)
+        self.assertFalse(self.target.exists())
+
+    def debian_fixture(self, *, traversal=False, conflict=False):
+        directory = self.target.parent
+        data = directory / "data.tar.xz"
+        feature = b"feature"
+        binary = b"native-module"
+        metadata = json.dumps({"files": {
+            "feature.js": {"offset": 0, "size": len(feature),
+                           "integrity": {"algorithm": "SHA256", "hash": hashlib.sha256(feature).hexdigest()}},
+            "native.node": {"unpacked": True, "size": len(binary), "executable": True},
+        }}).encode()
+        padded = (len(metadata) + 7) & ~3
+        header = struct.pack("<IIII", 4, padded + 4, padded, len(metadata))
+        asar = header + metadata + bytes(padded - 4 - len(metadata)) + feature
+        prefix = "usr/share/devin-desktop/"
+        values = {
+            "usr/share/irrelevant": b"not in the profile",
+            prefix + "devin-desktop": b"pinned app",
+            prefix + "resources/app/out/bootstrap-fork.js": self.original,
+            prefix + "resources/app/node_modules/bundled.js": b"bundled dependency",
+            prefix + "resources/app/node_modules.asar": asar,
+            prefix + "resources/app/node_modules.asar.unpacked/native.node": binary,
+        }
+        if traversal:
+            values[prefix + "../../escape"] = b"out of scope"
+        if conflict:
+            values[prefix + "resources/app/node_modules/feature.js"] = b"conflicting dependency"
+        with tarfile.open(data, "w:xz") as archive:
+            for name, payload in values.items():
+                member = tarfile.TarInfo("./" + name)
+                member.size = len(payload)
+                if name == prefix + "devin-desktop":
+                    member.mode = 0o755
+                archive.addfile(member, io.BytesIO(payload))
+        package = directory / "desktop.deb"
+        subprocess.run(["ar", "rc", str(package), str(data)], check=True)
+        self.pins["debSizeBytes"] = package.stat().st_size
+        self.pins["debSHA256"] = hashlib.sha256(package.read_bytes()).hexdigest()
+        return package
+
+    def test_prepare_package_exposes_only_private_app_and_exact_dependencies(self):
+        package = self.debian_fixture()
+        original_package = package.read_bytes()
+        prepare_package(package, self.target, self.pins)
+        self.assertEqual(package.read_bytes(), original_package)
+        self.assertEqual((self.target / "app/resources/app/out/bootstrap-fork.js").read_bytes(), self.original)
+        self.assertEqual((self.target / "bootstrap-fork.js").read_bytes(), self.patched)
+        self.assertEqual((self.target / "node-modules/feature.js").read_bytes(), b"feature")
+        self.assertEqual((self.target / "node-modules/bundled.js").read_bytes(), b"bundled dependency")
+        native = self.target / "node-modules/native.node"
+        self.assertEqual(native.read_bytes(), b"native-module")
+        self.assertTrue(native.stat().st_mode & 0o100)
+        self.assertFalse(any(self.target.rglob("irrelevant")))
+        launch = json.loads((self.target / "launch.json").read_text())
+        self.assertEqual(launch["executable"], "/published/devin-desktop")
+        self.assertEqual(launch["readOnlyBinds"], [
+            [str(self.target / "app"), "/published"],
+            [str(self.target / "bootstrap-fork.js"), "/published/resources/app/out/bootstrap-fork.js"],
+            [str(self.target / "node-modules"), "/published/resources/app/node_modules"],
+        ])
+        with self.assertRaises(FileExistsError):
+            prepare_package(package, self.target, self.pins)
+
+    def test_prepare_package_rejects_digest_before_creating_output(self):
+        package = self.debian_fixture()
+        self.pins["debSHA256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "pinned Desktop"):
+            prepare_package(package, self.target, self.pins)
+        self.assertFalse(self.target.exists())
+
+    def test_prepare_package_rejects_paths_outside_app_and_cleans_up(self):
+        package = self.debian_fixture(traversal=True)
+        with self.assertRaisesRegex(ValueError, "unexpected path"):
+            prepare_package(package, self.target, self.pins)
+        self.assertFalse(self.target.exists())
+        self.assertFalse((self.target.parent / "escape").exists())
+
+    def test_prepare_package_rejects_conflicting_dependency_and_cleans_up(self):
+        package = self.debian_fixture(conflict=True)
+        with self.assertRaisesRegex(ValueError, "conflicting packaged"):
+            prepare_package(package, self.target, self.pins)
+        self.assertFalse(self.target.exists())
+
+
 class DistributionTests(unittest.TestCase):
     def test_distribution_fixture_accepts_same_directory_alias(self):
         with tempfile.TemporaryDirectory(prefix="devin-directory-alias-") as temporary:
@@ -233,9 +381,11 @@ class DistributionTests(unittest.TestCase):
                     arguments = ["build.py", "--output", str(destination), "--sdk", str(sdk)] + ([mode] if mode else [])
                     with mock.patch.object(sys, "argv", arguments):
                         runpy.run_path(str(repository / "scripts/build.py"), run_name="__main__")
-            self.assertEqual(compile_native.call_count, 1)
-            assert_same_directory(self, compile_native.call_args.kwargs["cwd"], repository / "src")
-            environment = compile_native.call_args.kwargs["env"]
+            desktop = mode == "--desktop-development" or options.get("desktop_development", False)
+            self.assertEqual(compile_native.call_count, 2 if desktop else 1)
+            native_call = compile_native.call_args_list[0]
+            assert_same_directory(self, native_call.kwargs["cwd"], repository / "src")
+            environment = native_call.kwargs["env"]
             assert_same_directory(self, environment["MAGPIE_SDK_SOURCE"], sdk)
             self.assertEqual(environment["GOWORK"], "off")
             self.assertEqual(environment["GOPROXY"], "off")
@@ -275,7 +425,21 @@ class DistributionTests(unittest.TestCase):
                          "CACHE-KEEPALIVE.md", "CACHE-KEEPALIVE-EVIDENCE.md", "GEMINI-SIGNATURE-EVIDENCE.md",
                          "DOMAIN-COMPLETION-EVIDENCE.md"):
                 self.assertEqual((destination / name).read_bytes(), (repository / ("docs/history" if name.endswith("-EVIDENCE.md") else "docs") / name).read_bytes())
-            return manifest, lock, compile_native.call_args.args[0][-1]
+            if desktop:
+                portal_call = compile_native.call_args_list[1]
+                self.assertEqual(portal_call.args[0][-3:], [
+                    "-o", str(destination / "desktop-portal"), "./cmd/desktop-portal",
+                ])
+                self.assertEqual(portal_call.kwargs, native_call.kwargs)
+                for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py"):
+                    self.assertEqual((destination / Path(name).name).read_bytes(),
+                                     (repository / name).read_bytes())
+            else:
+                self.assertFalse((destination / "prepare_desktop.py").exists())
+            return manifest, lock, native_call.args[0][-1]
+
+    def test_desktop_tools_do_not_change_package_manifest(self):
+        self.assertEqual(self.package("--desktop-development"), self.package())
 
     def test_default_distribution_contains_all_ready_surfaces(self):
         manifest, lock, entry = self.package()
@@ -285,17 +449,23 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(manifest["contract"]["capabilities"], [
             "inbound-codec", "outbound-executor", "account-auth", "model-discovery",
             "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy",
-            "provider-signin", "provider-saved-signin",
+            "provider-signin", "provider-saved-signin", "final-retry-settings",
         ])
         self.assertEqual(manifest["agents"][0]["id"], "devin-native")
         self.assertEqual(manifest["providers"][0]["protocols"], ["chat", "anthropic"])
-        self.assertEqual(len(manifest["inbounds"]), 13)
+        desktop = [row for row in manifest["inbounds"] if row["id"] == "devin.desktop-local"]
+        self.assertEqual(desktop, [{"id": "devin.desktop-local",
+                                    "path": "/magpie.devin_local.DesktopService/GetChatMessage"}])
+        self.assertEqual(len(manifest["inbounds"]) - len(desktop), 13)
         self.assertEqual(len(manifest["accountOperations"]), 5)
         self.assertEqual(len(manifest["actions"]), 6)
         bundle = next(row for row in manifest["accountOperations"] if row["id"] == "managed-plugin-bundle")
         self.assertEqual(bundle, {"id": "managed-plugin-bundle", "agent": "devin-native",
                                   "provider": "devin", "action": "devin.account.managed-plugin-bundle"})
-        self.assertEqual(lock["plugin"]["sdkMinimum"], "1.12")
+        self.assertEqual(lock["plugin"]["sdkMinimum"], "1.16")
+        self.assertEqual([(row["name"], row["default"], row["minimum"], row["maximum"])
+                          for row in manifest["settings"]],
+                         [("maxSameAccountRetries", -1, -1, 64), ("maxRetryWaitMs", -1, -1, 300000)])
         self.assertEqual(manifest["providers"][0]["accountTasks"],
                          [{"id": "cache-keepalive", "action": "devin.cache-keepalive"}])
         paid = manifest["providers"][0]["options"][0]
@@ -325,6 +495,7 @@ class DistributionTests(unittest.TestCase):
                 self.assertNotIn("agent-wiring", manifest["contract"]["capabilities"])
                 self.assertNotIn("agents", manifest)
                 self.assertNotIn("accountOperations", manifest)
+                self.assertNotIn("devin.desktop-local", {row["id"] for row in manifest["inbounds"]})
                 if version == "0.2.0":
                     self.assertNotIn("providers", manifest)
 

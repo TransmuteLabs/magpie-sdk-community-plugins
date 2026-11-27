@@ -1,0 +1,145 @@
+package devin
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"net/http"
+
+	"github.com/yetone/magpie/pkg/protocolext"
+)
+
+const DesktopChatPath = "/magpie.devin_local.DesktopService/GetChatMessage"
+const DesktopRegisterPath = "/exa.seat_management_pb.SeatManagementService/RegisterUser"
+const desktopLocalName = "Magpie Local"
+
+type DesktopChatAdapter struct{ Adapter }
+
+func (DesktopChatAdapter) ID() string   { return "devin.desktop-local" }
+func (DesktopChatAdapter) Path() string { return DesktopChatPath }
+
+func (DesktopChatAdapter) Decode(ctx context.Context, header http.Header, body []byte) (protocolext.Request, error) {
+	return decodeChat(ctx, header, body, true, nil)
+}
+
+func DecodeDesktopChat(ctx context.Context, header http.Header, body []byte) (protocolext.Request, NativeEnvelope, error) {
+	var envelope NativeEnvelope
+	request, err := decodeChat(ctx, header, body, true, &envelope)
+	if err != nil {
+		return protocolext.Request{}, NativeEnvelope{}, err
+	}
+	return request, envelope, nil
+}
+
+func ReplaceDesktopHistoryAliases(payload []byte, publicModel, nativeModel string, origins map[string]string) ([]byte, error) {
+	chunks, err := orderedChunks(payload)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]byte, 0, len(payload))
+	for _, chunk := range chunks {
+		if chunk.number != 3 {
+			result = append(result, chunk.raw...)
+			continue
+		}
+		prompt, err := projectedMessage(chunk.value, map[int]int{2: 0, 12: textField, 22: textField})
+		if err != nil {
+			return nil, err
+		}
+		if prompt.number(2) != 2 || prompt.text(22) != publicModel {
+			result = append(result, chunk.raw...)
+			continue
+		}
+		actual := nativeModel
+		if signature := prompt.data(12); len(signature) != 0 {
+			previous, found := origins[SignatureDigest(signature)]
+			if !found {
+				return nil, errors.New("missing verified Desktop history model")
+			}
+			if previous != "" {
+				actual = previous
+			}
+		}
+		parts, err := orderedChunks(chunk.value)
+		if err != nil {
+			return nil, err
+		}
+		var rewritten []byte
+		for _, part := range parts {
+			if part.number == 22 {
+				rewritten = addText(rewritten, 22, actual)
+			} else {
+				rewritten = append(rewritten, part.raw...)
+			}
+		}
+		result = addBytes(result, 3, rewritten)
+	}
+	if len(result) > maxBody {
+		return nil, errors.New("Desktop native history exceeds its byte limit")
+	}
+	return result, nil
+}
+
+func DesktopRequest(body []byte, framed bool) (string, []byte, error) {
+	if framed {
+		var err error
+		body, err = unframe(body)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	chunks, err := orderedChunks(body)
+	if err != nil {
+		return "", nil, err
+	}
+	var filtered []byte
+	if framed {
+		filtered = make([]byte, 5, len(body)+5)
+	}
+	var credential string
+	var metadataSeen bool
+	for _, chunk := range chunks {
+		if chunk.number != 1 {
+			filtered = append(filtered, chunk.raw...)
+			continue
+		}
+		tag, _ := binary.Uvarint(chunk.raw)
+		if metadataSeen || tag&7 != 2 {
+			return "", nil, errors.New("invalid Desktop request metadata")
+		}
+		metadataSeen = true
+		metadata, err := readMessage(chunk.value, nil)
+		if err != nil || len(metadata[3]) > 1 || len(metadata[3]) == 1 && metadata[3][0].w != 2 {
+			return "", nil, errors.New("invalid Desktop credential metadata")
+		}
+		credential = metadata.text(3)
+	}
+	if framed {
+		binary.BigEndian.PutUint32(filtered[1:5], uint32(len(filtered)-5))
+	}
+	return credential, filtered, nil
+}
+
+func DesktopLocalUserStatus() []byte {
+	plan := addText(nil, 2, desktopLocalName)
+	plan = addNumber(plan, 11, 1)
+	user := addNumber(nil, 2, 1)
+	user = addText(user, 3, desktopLocalName)
+	user = addBytes(user, 13, addBytes(nil, 1, plan))
+	user = addText(user, 36, "magpie-local")
+	return addBytes(addBytes(nil, 1, user), 2, plan)
+}
+
+func DesktopRegistrationCode(body []byte) (string, error) {
+	fields, err := readMessage(body, map[int]int{1: textField})
+	if err != nil || fields.text(1) == "" {
+		return "", errors.New("invalid Desktop registration request")
+	}
+	return fields.text(1), nil
+}
+
+func DesktopRegistered(key, apiURL string) []byte {
+	identity := addText(nil, 1, key)
+	identity = addText(identity, 2, desktopLocalName)
+	return addText(identity, 3, apiURL)
+}

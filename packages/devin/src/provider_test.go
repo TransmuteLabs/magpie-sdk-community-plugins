@@ -508,6 +508,60 @@ func TestBridgeClosedPushReleasesEveryReservation(t *testing.T) {
 	}
 }
 
+func TestNativeBridgeDefersFinalFramesUntilFinish(t *testing.T) {
+	for _, outcome := range []string{"success", "vendor refusal", "canceled"} {
+		t.Run(outcome, func(t *testing.T) {
+			store := newBridgeStore()
+			bridge, err := store.open(codec.NativeEnvelope{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := httptest.NewRecorder()
+			reply := &pairedReply{call: &pairedCall{bridge: bridge, state: &providerState{bridges: store}}, writer: recorder}
+			push := func(frame codec.NativeFrame) {
+				t.Helper()
+				if err := bridge.push(t.Context(), frame); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := reply.Write([]byte(nativeWakeup)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			delta := nativeText(3, "still streaming")
+			stop := nativeNumber(5, 2)
+			terminal := []byte("{}")
+			push(codec.NativeFrame{Payload: delta})
+			push(codec.NativeFrame{Payload: stop, Finishing: true})
+			if outcome == "vendor refusal" {
+				terminal = []byte(`{"error":{"code":"internal"}}`)
+			}
+			push(codec.NativeFrame{Flags: 2, Payload: terminal, Finishing: true, Failed: outcome == "vendor refusal"})
+			first := nativeFrame(0, delta)
+			if !bytes.Equal(recorder.Body.Bytes(), first) {
+				t.Fatal("completion was visible before canonical execution could commit")
+			}
+			var cause error
+			if outcome == "canceled" {
+				cause = context.Canceled
+			}
+			if err := reply.Finish(cause); err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "canceled" {
+				terminal = []byte(`{"error":{"code":"canceled","message":"Devin native request ended before completion"}}`)
+			}
+			want := first
+			if outcome == "success" {
+				want = append(want, nativeFrame(0, stop)...)
+			}
+			want = append(want, nativeFrame(2, terminal)...)
+			if !bytes.Equal(recorder.Body.Bytes(), want) || store.bytes != 0 || store.responseBytes != 0 {
+				t.Fatalf("wrong native completion or retained buffers: %q (%d/%d)", recorder.Body, store.bytes, store.responseBytes)
+			}
+		})
+	}
+}
+
 func TestOriginsAreAccountGenerationCallerAndModelBound(t *testing.T) {
 	module, err := NewModule(ModuleOptions{})
 	if err != nil {

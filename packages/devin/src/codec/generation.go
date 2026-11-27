@@ -7,6 +7,10 @@ import (
 )
 
 func decodeSampling(payload []byte, output map[string]any) error {
+	return decodeSamplingWithDefaults(payload, output, false)
+}
+
+func decodeSamplingWithDefaults(payload []byte, output map[string]any, desktopDefaults bool) error {
 	configuration, err := readMessage(payload, map[int]int{
 		1: 0, 2: 0, 3: 0, 4: 1, 5: 1, 6: 1, 7: 0, 8: 1,
 		9: textField | repeated, 10: 0, 11: 1, 12: 0, 13: 0,
@@ -71,7 +75,11 @@ func decodeSampling(payload []byte, output map[string]any) error {
 		{13, "do_not_score_stop_tokens"}, {14, "sqrt_len_normalized_log_prob_score"},
 		{15, "last_message_is_partial"}, {16, "return_logprob"},
 	} {
-		if configuration.number(control.field) != 0 {
+		value := configuration.number(control.field)
+		if desktopDefaults && (control.field == 3 && value == 400 || control.field == 7 && value == 40) {
+			continue
+		}
+		if value != 0 {
 			return fmt.Errorf("unsupported native completion control: %s", control.name)
 		}
 	}

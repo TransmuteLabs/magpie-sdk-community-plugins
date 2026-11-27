@@ -31,6 +31,10 @@ func refusal(status int, message string) error {
 }
 
 func (Adapter) Decode(ctx context.Context, h http.Header, body []byte) (protocolext.Request, error) {
+	return decodeChat(ctx, h, body, false, nil)
+}
+
+func decodeChat(ctx context.Context, h http.Header, body []byte, localDesktop bool, native *NativeEnvelope) (protocolext.Request, error) {
 	if err := ctx.Err(); err != nil {
 		return protocolext.Request{}, err
 	}
@@ -62,7 +66,11 @@ func (Adapter) Decode(ctx context.Context, h http.Header, body []byte) (protocol
 	if err != nil {
 		return protocolext.Request{}, refusal(400, err.Error())
 	}
-	c, session, err := decodeRequest(b)
+	var claims *[]NativeClaim
+	if native != nil {
+		claims = &native.Claims
+	}
+	c, session, err := decodeRequestForClient(b, localDesktop, claims)
 	if err != nil {
 		return protocolext.Request{}, refusal(400, "unsupported or malformed Devin request: "+err.Error())
 	}
@@ -72,6 +80,22 @@ func (Adapter) Decode(ctx context.Context, h http.Header, body []byte) (protocol
 	}
 	if len(encoded) > maxBody {
 		return protocolext.Request{}, refusal(413, "translated conversation exceeds limit")
+	}
+	if native != nil && len(native.Claims) != 0 {
+		chunks, err := orderedChunks(b)
+		if err != nil {
+			return protocolext.Request{}, refusal(400, "invalid Desktop native request")
+		}
+		for _, chunk := range chunks {
+			if chunk.number != 1 && chunk.number != 15 {
+				native.Payload = append(native.Payload, chunk.raw...)
+			}
+		}
+		native.Projection = encoded
+		native.Model = c["model"].(string)
+		native.Session = session
+		native.Timeout = timeout
+		native.Desktop = true
 	}
 	return protocolext.Request{Protocol: protocolext.Chat, Body: encoded, Session: session, Timeout: timeout}, nil
 }
@@ -98,6 +122,10 @@ func decodeTimeout(h http.Header) (time.Duration, error) {
 }
 
 func decodeRequest(b []byte) (map[string]any, string, error) {
+	return decodeRequestForClient(b, false, nil)
+}
+
+func decodeRequestForClient(b []byte, localDesktop bool, claims *[]NativeClaim) (map[string]any, string, error) {
 	m, err := readMessage(b, map[int]int{1: 2, 2: textField, 3: 2 | repeated, 5: 0, 6: 0, 7: 0, 8: 2, 10: 2 | repeated, 11: 0, 12: 2, 13: 2, 14: textField, 15: 2, 16: textField, 17: textField, 18: 0, 19: 0, 20: 0, 21: textField, 22: textField, 27: textField, 28: textField})
 	if err != nil {
 		return nil, "", err
@@ -149,7 +177,7 @@ func decodeRequest(b []byte) (map[string]any, string, error) {
 	pending, seen := map[string]bool{}, map[string]bool{}
 	conversation := false
 	for _, f := range m[3] {
-		msg, err := decodePrompt(f.b)
+		msg, err := decodePromptForClient(f.b, localDesktop, claims)
 		if err != nil {
 			return nil, "", err
 		}
@@ -181,12 +209,15 @@ func decodeRequest(b []byte) (map[string]any, string, error) {
 		}
 		msgs = append(msgs, msg)
 	}
+	if claims != nil && len(*claims) != 0 && (m.number(5) != 0 || m.number(6) != 0) {
+		return nil, "", fmt.Errorf("native internal-model or sampling selection is unsupported")
+	}
 	if len(msgs) == 0 || len(pending) > 0 {
 		return nil, "", fmt.Errorf("empty conversation or unanswered tool calls")
 	}
 	c := map[string]any{"model": model, "messages": msgs, "stream": true, "stream_options": map[string]any{"include_usage": true}}
 	if len(m[8]) > 0 {
-		if err := decodeSampling(m.data(8), c); err != nil {
+		if err := decodeSamplingWithDefaults(m.data(8), c, localDesktop); err != nil {
 			return nil, "", err
 		}
 	}
@@ -257,7 +288,9 @@ func decodeRequest(b []byte) (map[string]any, string, error) {
 		if reference.number(5) != 0 {
 			return nil, "", fmt.Errorf("native force-billable trajectory is unsupported")
 		}
-		meta["devin_trajectory_id"] = reference.text(1)
+		if !localDesktop {
+			meta["devin_trajectory_id"] = reference.text(1)
+		}
 	}
 	if len(meta) > 0 {
 		c["metadata"] = meta
@@ -291,6 +324,10 @@ func cacheOptions(b []byte) (map[string]string, error) {
 }
 
 func decodePrompt(b []byte) (map[string]any, error) {
+	return decodePromptForClient(b, false, nil)
+}
+
+func decodePromptForClient(b []byte, localDesktop bool, claims *[]NativeClaim) (map[string]any, error) {
 	m, err := readMessage(b, map[int]int{1: textField, 2: 0, 3: textField, 4: 0, 5: 0, 6: 2 | repeated, 7: textField, 8: 2, 9: 0, 10: 2 | repeated, 11: textField, 12: textField, 13: 0, 15: textField, 16: textField, 17: 2, 18: textField, 19: textField, 22: textField})
 	if err != nil {
 		return nil, err
@@ -299,7 +336,14 @@ func decodePrompt(b []byte) (map[string]any, error) {
 	// signature. Refuse signed history before a cross-protocol route can
 	// silently discard that state; unsigned thinking remains representable.
 	if m.text(12) != "" || m.text(18) != "" {
-		return nil, fmt.Errorf("signed thinking history is unsupported by the Chat bridge")
+		if !localDesktop || claims == nil {
+			return nil, fmt.Errorf("signed thinking history is unsupported by the Chat bridge")
+		}
+		if m.number(2) != 2 || m.text(11) == "" || m.text(12) == "" || m.text(18) != "sealed" {
+			return nil, fmt.Errorf("unsupported signed Desktop assistant history")
+		}
+		*claims = append(*claims, NativeClaim{Kind: "signature", Digest: SignatureDigest(m.data(12)),
+			Format: m.text(18), Model: m.text(22)})
 	}
 	if m.number(4) > math.MaxUint32 || m.number(5) > 1 {
 		return nil, fmt.Errorf("invalid native prompt token count or telemetry flag")
@@ -309,6 +353,13 @@ func decodePrompt(b []byte) (map[string]any, error) {
 	}
 	for _, field := range []int{15, 16, 17, 19, 22} {
 		if len(m.data(field)) != 0 {
+			if field == 22 && localDesktop && m.number(2) == 2 {
+				modelUID := m.text(22)
+				if len(modelUID) <= 512 && strings.TrimSpace(modelUID) == modelUID &&
+					!strings.ContainsAny(modelUID, "\r\n\x00") {
+					continue
+				}
+			}
 			return nil, fmt.Errorf("native prompt provenance or phase is unsupported by the Chat bridge")
 		}
 	}

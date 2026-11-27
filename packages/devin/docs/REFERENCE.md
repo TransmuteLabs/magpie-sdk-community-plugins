@@ -5,15 +5,16 @@
 > original snapshots. See [relocation verification](migration/RELOCATION.md) for
 > the new workspace checks and [current entry point](../README.md).
 
-The standard `python3 scripts/build.py --output DISTRIBUTION` builds the complete **0.8.2**
+The standard `python3 scripts/build.py --output DISTRIBUTION` builds the complete **0.8.4**
 native module through `NewAgent`: inbound, outbound Chat/Messages, auth,
 models, usage/Facts/diagnostics, the `devin-native` agent, four finite
 bootstrap operations, managed bundle lookup and the default-off paid cache task.
 Install that one distribution;
 no companion plugin is required. `--agent` remains an explicit alias.
-`--paired-only` selects the **0.5.0** compatibility artifact without agent
+`--paired-only` selects the **0.5.1** compatibility artifact without agent
 wiring/bootstrap; `--inbound-only` selects the **0.2.0** codec-only artifact.
-The full and paired distributions require **SDK API 1.12, native ABI 1**.
+The full distribution requires **SDK API 1.16**, `final-retry-settings` and
+**native ABI 1**. The paired-only distribution keeps **SDK API 1.12**.
 Prior installed acceptance is pinned to committed host
 `d5b098d8183e88ab9fee1da0170d1c90b9590822`, including the public API9
 decision-model DTO/validator and selected-account task contract.
@@ -312,7 +313,13 @@ before a successful Connect terminal can persist origin receipts. Empty,
 usage-only, incomplete, error and contradictory streams fail explicitly.
 Unknown response/tool/usage controls also fail; an interrupted read retains
 its cancellation cause. Known native-only response bytes and advisory
-usage after the stop remain raw. Ordinary Chat still refuses stop reasons
+usage after the stop remain raw. Ordinary deltas stream immediately. The
+stop-bearing frame and subsequent frames share the existing response
+retention budget and are released at the inbound response's Finish boundary,
+after canonical execution has returned. An error terminal drops a withheld
+success stop; caller cancellation drops the withheld tail. This lets a
+native client stop reading as soon as its turn completes without racing the
+gateway's execution result and Usage. Ordinary Chat still refuses stop reasons
 without a canonical mapping. The generated committed ACU cost is a fixed64
 double in response field 22, not a varint.
 The strict-completion implementation is recorded in

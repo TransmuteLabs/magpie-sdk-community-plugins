@@ -31,6 +31,7 @@ type NativeEnvelope struct {
 	RequestID  string
 	Timeout    time.Duration
 	Claims     []NativeClaim
+	Desktop    bool
 }
 
 func SignatureDigest(value []byte) string {
@@ -384,8 +385,10 @@ func validateNativeMetadata(payload []byte) error {
 }
 
 type NativeFrame struct {
-	Flags   byte
-	Payload []byte
+	Flags     byte
+	Payload   []byte
+	Finishing bool
+	Failed    bool
 }
 
 func ReadNativeRawStream(ctx context.Context, reader interface{ Read([]byte) (int, error) }, gzipAllowed bool, emit func(NativeFrame) error) (NativeSummary, error) {
@@ -427,7 +430,7 @@ func ReadNativeRawStream(ctx context.Context, reader interface{ Read([]byte) (in
 			result.Merge(metrics)
 			said = said || content
 			tools = tools || len(fields[6]) != 0
-			if err := emit(NativeFrame{Flags: 0, Payload: payload}); err != nil {
+			if err := emit(NativeFrame{Payload: payload, Finishing: result.Stop != 0}); err != nil {
 				return result, err
 			}
 			continue
@@ -461,7 +464,7 @@ func ReadNativeRawStream(ctx context.Context, reader interface{ Read([]byte) (in
 				return result, err
 			}
 		}
-		if err := emit(NativeFrame{Flags: 2, Payload: payload}); err != nil {
+		if err := emit(NativeFrame{Flags: 2, Payload: payload, Finishing: true, Failed: end.Error != nil}); err != nil {
 			return result, err
 		}
 		if end.Error != nil {
