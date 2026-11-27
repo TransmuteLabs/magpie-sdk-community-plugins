@@ -1,7 +1,9 @@
-"""Exercise Devin subscription transfer, rollback and selected Providers sign-out offline."""
+"""Exercise Devin transfer, rollback, selected quota and sign-out offline."""
 
 import argparse
+from collections import Counter
 from contextlib import ExitStack
+from datetime import datetime, timezone
 import gzip
 import http.cookiejar
 from http.server import ThreadingHTTPServer
@@ -23,6 +25,9 @@ MODULE = "devin-inbound"
 PROVIDER = "devin"
 MODEL = "swe-2"
 PUBLIC_MODEL = f"{PROVIDER}/{MODEL}"
+PAID_MODEL = "gemini-4-argon"
+PUBLIC_PAID_MODEL = f"{PROVIDER}/{PAID_MODEL}"
+CAP_PERCENT = 80
 ORGANIZATION = "Fixture organization"
 WEB_KEY = "synthetic-devin-transfer-web-key"
 SAVED_KEYS = {
@@ -68,10 +73,23 @@ def account_label(key):
     return f"{SUBJECT_USERS[key]}@example.invalid · {ORGANIZATION}"
 
 
+def quota_replies(now):
+    return {
+        SAVED_KEYS[SELECTED]: (17, 76, now + 7200, now + 345600),
+        CLI_CURRENT: (7, 62, now + 14400, now + 349200),
+        CLI_REFRESHED: (12, 58, now + 16200, now + 351000),
+        SAVED_KEYS["devin"]: (45, 88, now + 10800, now + 352800),
+        SAVED_KEYS[ROTATED]: (67, 54, now + 18000, now + 356400),
+        ROTATED_KEY: (67, 54, now + 18000, now + 356400),
+    }
+
+
 class Vendor(Handler):
     def do_POST(self):
         with self.server.lock:
             self.server.requests += 1
+            if self.path == SERVICE + "GetChatMessage":
+                self.server.inference_requests += 1
         try:
             size = int(self.headers.get("Content-Length", "0"))
             require(0 < size <= 64 << 10, "invalid fixture request size")
@@ -90,18 +108,24 @@ class Vendor(Handler):
             require(saved_key, "vendor received an unexpected credential")
             if self.path == STATUS:
                 user = SUBJECT_USERS[saved_key]
+                daily, weekly, day_reset, week_reset = self.server.quotas[key]
                 status = {"userId": user, "email": f"{user}@example.invalid", "teamId": TEAM_ID,
-                          "planStatus": {"dailyQuotaRemainingPercent": 90, "planInfo": {"devinInfo": {
-                              "orgId": ORG_IDS[saved_key], "accountDisplayName": ORGANIZATION,
-                          }}}}
+                          "planStatus": {"dailyQuotaRemainingPercent": daily, "weeklyQuotaRemainingPercent": weekly,
+                                         "dailyQuotaResetAtUnix": day_reset, "weeklyQuotaResetAtUnix": week_reset,
+                                         "planInfo": {"devinInfo": {"orgId": ORG_IDS[saved_key],
+                                                                    "accountDisplayName": ORGANIZATION}}}}
                 with self.server.lock:
                     self.server.status_accounts.append(saved_key)
                 self.reply("application/json", json.dumps({"userStatus": status}).encode())
                 return
             if self.path == MODELS:
                 info = number_field(4, 65536) + number_field(13, 4096) + text_field(6, number_field(12, 1))
-                model = text_field(1, MODEL) + text_field(22, MODEL) + number_field(18, 65536) + text_field(23, info)
-                self.reply("application/proto", text_field(1, model))
+                catalog = b"".join(
+                    text_field(1, text_field(1, name) + text_field(22, name) + number_field(18, 65536) +
+                               text_field(23, info) + number_field(24, tier))
+                    for name, tier in ((MODEL, 4), (PAID_MODEL, 3))
+                )
+                self.reply("application/proto", catalog)
                 return
             require(self.path == SERVICE + "GetChatMessage", "unexpected vendor endpoint")
             (flags, payload), = connect_frames(body)
@@ -124,7 +148,10 @@ class Vendor(Handler):
             self.reply("application/connect+proto", data_frame(reply) + b"\2\0\0\0\2{}")
         except Exception as error:
             with self.server.lock:
-                self.server.failures.append(f"{self.path}: {type(error).__name__}")
+                endpoint = {STATUS: "status", MODELS: "models", SERVICE + "GetChatMessage": "chat"}.get(
+                    self.path, "other",
+                )
+                self.server.failures.append(f"{endpoint}:{type(error).__name__}")
             self.reply("application/json", b'{"code":"internal"}', 500)
 
 
@@ -214,8 +241,10 @@ class TransferGateway(Gateway):
 
     def infer(self, stage):
         status, _, body = self.request("/v1/models", method="GET")
-        require(status == 200 and sum(row["id"] == PUBLIC_MODEL for row in json.loads(body)["data"]) == 1,
-                "the public Devin model was absent or duplicated")
+        require(status == 200, f"{stage}: public model list returned HTTP {status}")
+        models = [row["id"] for row in json.loads(body)["data"]]
+        require(all(models.count(model) == 1 for model in (PUBLIC_MODEL, PUBLIC_PAID_MODEL)),
+                f"{stage}: the free or paid public Devin model was absent or duplicated")
         value = {"model": PUBLIC_MODEL, "messages": [{"role": "user", "content": stage}], "max_tokens": 32}
         status, _, body = self.request("/v1/chat/completions", json.dumps(value).encode(),
                                        headers={"Content-Type": "application/json"})
@@ -224,6 +253,67 @@ class TransferGateway(Gateway):
         require(status == 200, f"{stage}: ordinary Chat request returned {status}: {output[-1200:]}")
         require(json.loads(output)["choices"][0]["message"]["content"] == "fixture answer: " + stage,
                 stage + ": ordinary Chat response changed")
+
+    def selected_usage(self, row, stage, quota):
+        account = row["account"]
+        user = USERS[SELECTED]
+        require(row["id"] == account["agent"] == PROVIDER and account["user"] == user,
+                f"{stage}: Providers did not name the same selected Devin login")
+        with self.opener.open(self.origin + "/api/login/usage?agent=" + account["agent"], timeout=15) as response:
+            require(response.status == 200, f"{stage}: ordinary Usage did not return HTTP 200")
+            public = response.read((16 << 20) + 1)
+        require(len(public) <= 16 << 20, f"{stage}: ordinary Usage exceeded its fixture bound")
+        public = public.decode()
+        public_output(public)
+        selected = json.loads(public).get(user, {})
+        require(selected.get("provider") == PROVIDER and selected.get("user") == user and
+                not any(selected.get(field) for field in ("error", "readError", "readDeferred", "asOf")),
+                f"{stage}: Usage lost the selected public login or returned a fallback reading")
+        daily, weekly, day_reset, week_reset = quota
+        expected = [("1 day", 100 - daily, day_reset), ("7 days", 100 - weekly, week_reset)]
+        windows = selected.get("windows", [])
+        require(len(windows) == len(expected), f"{stage}: Usage did not show the day and week")
+        observed = []
+        for window, (name, used, resets_at) in zip(windows, expected, strict=True):
+            reset = datetime.fromtimestamp(resets_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            require((window.get("name"), window.get("used"), window.get("resetsAt")) == (name, used, reset) and
+                    not any(window.get(field) for field in ("unknown", "error", "asOf")),
+                    f"{stage}: {name} did not match the selected credential's share and reset")
+            require(window.get("capped") is True and window.get("capsSome") is True,
+                    f"{stage}: {name} was not scoped to a subset of models")
+            observed.append({field: window[field] for field in ("name", "used", "resetsAt", "capped", "capsSome")})
+        return {"stage": stage, "status": 200, "provider": selected["provider"], "user": selected["user"],
+                "windows": observed}
+
+    def refuse_paid_cap(self, vendor, stage, quota):
+        with vendor.lock:
+            previous = vendor.inference_requests
+        began = time.time()
+        value = {"model": PUBLIC_PAID_MODEL, "messages": [{"role": "user", "content": "paid-cap-" + stage}],
+                 "max_tokens": 32}
+        status, headers, body = self.request("/v1/chat/completions", json.dumps(value).encode(),
+                                             headers={"Content-Type": "application/json"})
+        ended = time.time()
+        output = body.decode()
+        public_output(output)
+        with vendor.lock:
+            require(vendor.inference_requests == previous, f"{stage}: capped paid model reached Devin inference")
+        require(status == 429, f"{stage}: capped paid model returned HTTP {status}")
+        error = json.loads(output).get("error", {})
+        error_type = error.get("type", "")
+        message = error.get("message", "")
+        daily, _, day_reset, _ = quota
+        require(error_type == "rate_limit_error" and message.startswith("usage cap reached:") and
+                PUBLIC_PAID_MODEL in message and
+                f"is at {100 - daily}% of a usage window, past its {CAP_PERCENT}% cap" in message,
+                f"{stage}: the paid refusal was not a typed usage-cap terminal for the selected login")
+        retry = {name.lower(): val for name, val in headers.items()}.get("retry-after", "")
+        require(retry.isascii() and retry.isdigit(), f"{stage}: paid cap did not tell when the day renews")
+        delay = int(retry)
+        require(delay > 0 and began + delay - 2 <= day_reset <= ended + delay + 2,
+                f"{stage}: paid cap did not use the selected login's daily reset")
+        return {"stage": stage, "status": status, "errorType": error_type, "model": PUBLIC_PAID_MODEL,
+                "used": 100 - daily, "cap": CAP_PERCENT, "retryAfter": delay, "upstreamInference": 0}
 
     def refuse_disjoint_account(self, vendor, stage):
         with vendor.lock:
@@ -247,13 +337,15 @@ def run(magpie, distribution, legacy, bun, artifacts, expected_version):
     manifest = json.loads((distribution / "magpie-plugin.json").read_text())
     report = {"status": "failed", "hostSHA256": digest(magpie), "sdkSHA256": digest(distribution / manifest["entry"]),
               "legacySHA256": digest(legacy), "runnerSHA256": digest(__file__),
-              "moduleVersion": manifest["version"], "checks": [], "accountACLRefusals": []}
+              "moduleVersion": manifest["version"], "checks": [], "accountACLRefusals": [],
+              "selectedUsage": [], "paidCapRefusals": []}
     try:
         require((manifest["id"], manifest["version"]) == (MODULE, expected_version), "wrong Devin release")
         with ExitStack() as stack:
             vendor = ThreadingHTTPServer(("127.0.0.1", 0), Vendor)
             vendor.lock, vendor.calls, vendor.failures = threading.Lock(), [], []
             vendor.requests, vendor.status_accounts = 0, []
+            vendor.quotas, vendor.inference_requests = quota_replies(int(time.time())), 0
             server_thread(stack, vendor)
             proxy = server_thread(stack, DenyProxy())
             replacement = server_thread(stack, DenyProxy())
@@ -267,7 +359,7 @@ def run(magpie, distribution, legacy, bun, artifacts, expected_version):
             settings = json.loads(settings_path.read_text())
             settings["noAccountDiscovery"] = False
             settings_path.write_text(json.dumps(settings))
-            for name in ("models.json", "labs.json"):
+            for name in ("models.json", "labs.json", "embeddings.json"):
                 (gateway.cache / name).write_text("{}")
             report["hostVersion"] = gateway.command("--version").strip()
             origin = f"http://127.0.0.1:{vendor.server_port}"
@@ -289,8 +381,9 @@ def run(magpie, distribution, legacy, bun, artifacts, expected_version):
             source.chmod(0o600)
             gateway.command("plugin", "add", str(legacy))
             gateway.command("provider", "refresh", PROVIDER)
-            gateway.command("provider", "models", PROVIDER, "+" + MODEL)
-            gateway.command("provider", "pool", PROVIDER, "--accounts", USERS[SELECTED])
+            gateway.command("provider", "models", PROVIDER, "+" + MODEL, "+" + PAID_MODEL)
+            gateway.command("provider", "pool", PROVIDER, "--accounts", USERS[SELECTED], "--cap", str(CAP_PERCENT),
+                            "--stop", "on", "--careful", "on")
             for login, label in ACCOUNT_NAMES.items():
                 gateway.command("accounts", "alias", PROVIDER, USERS[login], label)
             gateway.command("gateway-key", "add", GATEWAY_KEY_NAME, "--key", CALLER_KEY)
@@ -298,13 +391,14 @@ def run(magpie, distribution, legacy, bun, artifacts, expected_version):
             acl = gateway.config / "caller-keys.json"
             caller_ids = {item["name"]: item["id"] for item in json.loads(acl.read_text())}
             for name, login in ((GATEWAY_KEY_NAME, SELECTED), (DENIED_KEY_NAME, ROTATED)):
-                gateway.command("gateway-key", "models", caller_ids[name], PUBLIC_MODEL)
+                gateway.command("gateway-key", "models", caller_ids[name], PUBLIC_MODEL, PUBLIC_PAID_MODEL)
                 gateway.command("gateway-key", "accounts", caller_ids[name], f"{PROVIDER}/{USERS[login]}")
             original_acl = acl.read_bytes()
             caller_keys = {item["name"]: item for item in json.loads(original_acl)}
             caller_key = caller_keys[GATEWAY_KEY_NAME]
             denied_key = caller_keys[DENIED_KEY_NAME]
-            require(caller_key["models"] == denied_key["models"] == [PUBLIC_MODEL] and
+            models = sorted([PUBLIC_MODEL, PUBLIC_PAID_MODEL])
+            require(sorted(caller_key["models"]) == sorted(denied_key["models"]) == models and
                     len(caller_key["accounts"]) == len(denied_key["accounts"]) == 1 and
                     caller_key["accounts"] != denied_key["accounts"],
                     "caller keys do not share the model with disjoint account ACLs")
@@ -320,10 +414,16 @@ def run(magpie, distribution, legacy, bun, artifacts, expected_version):
             def check_logins(row):
                 return [(login["user"], login["on"]) for login in row["account"]["logins"]]
 
+            def check_selected_quota(row, stage, token):
+                quota = vendor.quotas[token]
+                report["selectedUsage"].append(gateway.selected_usage(row, stage, quota))
+                report["paidCapRefusals"].append(gateway.refuse_paid_cap(vendor, stage, quota))
+
             require(check_logins(before) == expected_logins, "legacy account policy was not applied")
             report["accountACLBindings"] = {
                 "before-transfer": gateway.account_acl_bindings(expected_bindings, "before-transfer")
             }
+            check_selected_quota(before, "before-transfer", SAVED_KEYS[SELECTED])
             gateway.infer("before-transfer")
             report["accountACLRefusals"].append(gateway.refuse_disjoint_account(vendor, "before-transfer"))
             original = source.read_bytes()
@@ -401,6 +501,7 @@ def run(magpie, distribution, legacy, bun, artifacts, expected_version):
             report["accountACLBindings"]["after-transfer"] = gateway.account_acl_bindings(
                 expected_bindings, "after-transfer")
             write_cli(SAVED_KEYS[SELECTED])
+            check_selected_quota(active, "after-transfer", CLI_CURRENT)
             gateway.infer("after-transfer")
             report["accountACLRefusals"].append(gateway.refuse_disjoint_account(vendor, "after-transfer"))
             report["checks"].append("foreign CLI identity and partial transfer refused, SDK preserved all three identities and routing")
@@ -412,7 +513,9 @@ def run(magpie, distribution, legacy, bun, artifacts, expected_version):
             require(not rollback["active"] and rollback["revision"] != owner["revision"] and
                     rollback["publicID"] == owner["publicID"] and rollback["accounts"] == owner["accounts"],
                     "rollback changed the public subscription or account identities")
-            require(check_logins(gateway.subscription()) == expected_logins, "rollback lost the legacy account policy")
+            restored = gateway.subscription()
+            require(check_logins(restored) == expected_logins, "rollback lost the legacy account policy")
+            check_selected_quota(restored, "after-rollback", SAVED_KEYS[SELECTED])
             gateway.infer("after-rollback")
             report["accountACLRefusals"].append(gateway.refuse_disjoint_account(vendor, "after-rollback"))
             require(source.read_bytes() == original and cli.read_bytes() == cli_before_rollback and
@@ -421,6 +524,7 @@ def run(magpie, distribution, legacy, bun, artifacts, expected_version):
             require(acl.read_bytes() == original_acl, "rollback changed the stored gateway ACL")
             report["checks"].append("legacy logout refused, original credentials intact, same host served restored legacy route")
 
+            gateway.command("provider", "account-cap", PROVIDER, USERS[SELECTED], "off")
             write_cli(CLI_CURRENT)
             records = json.loads(original)
             records[ROTATED]["key"] = ROTATED_KEY
@@ -492,17 +596,31 @@ def run(magpie, distribution, legacy, bun, artifacts, expected_version):
             require(source.read_bytes() == rotated_source and cli.read_bytes() == cli_before_refresh and
                     acl.read_bytes() == original_acl and gateway.process.pid == pid,
                     "refresh rewrote a source credential or ACL, or restarted Magpie")
-            require([call["prompt"] for call in vendor.calls] == list(INFERENCE_KEYS),
+            with vendor.lock:
+                report["vendorCalls"] = list(vendor.calls)
+                failures = dict(Counter(vendor.failures))
+                inference = vendor.inference_requests
+            with proxy.lock:
+                denied = dict(Counter(
+                    "models.dev" if target == "models.dev:443" else "other" for target in proxy.requests
+                ))
+            with replacement.lock:
+                report["replacementServerRequests"] = len(replacement.requests) + len(replacement.probes)
+            boundary = {"vendorFailures": failures, "proxyDeniedRequests": denied,
+                        "vendorInferenceRequests": inference}
+            report["boundary"] = boundary
+            require([call["prompt"] for call in report["vendorCalls"]] == list(INFERENCE_KEYS) and
+                    inference == len(report["vendorCalls"]),
                     "unexpected inference attempts crossed the vendor boundary")
-            require(not vendor.failures and not proxy.requests and report["replacementServerRequests"] == 0,
-                    "offline fixture boundary failed")
+            require(not failures and not denied and report["replacementServerRequests"] == 0,
+                    f"offline fixture boundary failed: {json.dumps(boundary, sort_keys=True)}, "
+                    f"replacementServerRequests={report['replacementServerRequests']}")
             report["checks"].append("Follow-CLI refresh rejects another organization, keeps the last verified key, "
                                     "and publishes only the selected generation for a verified new key")
             report["cliRefresh"] = {"foreignOrganizationRefused": True, "selectedGeneration": 2}
             report["publicProvider"] = PROVIDER
             report["approvedAccount"] = allowed
             report["disjointAccount"] = disjoint
-            report["vendorCalls"] = vendor.calls
         require(gateway.process.poll() is not None and not home.exists(), "fixture retained its host or home")
         report["status"] = "passed"
     except Exception as error:
