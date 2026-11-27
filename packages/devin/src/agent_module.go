@@ -18,7 +18,13 @@ import (
 //go:embed magpie-agent.json
 var agentDeclaration []byte
 
-const AgentID = "devin-native"
+//go:embed desktop-agent.json
+var desktopAgentDeclaration []byte
+
+const (
+	AgentID        = "devin-native"
+	DesktopAgentID = "devin-desktop"
+)
 
 type agentOwner struct {
 	manifest sdk.Manifest
@@ -39,13 +45,37 @@ func NewAgent(options ModuleOptions) (sdk.Module, error) {
 	return newAgent(options, agentDeclaration)
 }
 
+func NewDesktopAgent(options ModuleOptions) (sdk.Module, error) {
+	return newDesktopAgent(options, agentDeclaration, desktopAgentDeclaration)
+}
+
 func newAgent(options ModuleOptions, declaration []byte) (sdk.Module, error) {
-	module, err := NewModule(options)
-	if err != nil {
-		return sdk.Module{}, err
-	}
 	var manifest sdk.Manifest
 	if err := json.Unmarshal(declaration, &manifest); err != nil {
+		return sdk.Module{}, err
+	}
+	return newAgentManifest(options, manifest)
+}
+
+func newDesktopAgent(options ModuleOptions, declaration, desktopDeclaration []byte) (sdk.Module, error) {
+	var manifest sdk.Manifest
+	if err := json.Unmarshal(declaration, &manifest); err != nil {
+		return sdk.Module{}, err
+	}
+	var desktop sdk.AgentDescriptor
+	if err := decodeParams(desktopDeclaration, &desktop); err != nil {
+		return sdk.Module{}, err
+	}
+	if desktop.ID != DesktopAgentID || desktop.Launch == nil || desktop.Launch.Model != "" || len(desktop.Fields) != 0 {
+		return sdk.Module{}, agentFailure("Invalid Devin Desktop agent declaration")
+	}
+	manifest.Agents = append(manifest.Agents, desktop)
+	return newAgentManifest(options, manifest)
+}
+
+func newAgentManifest(options ModuleOptions, manifest sdk.Manifest) (sdk.Module, error) {
+	module, err := NewModule(options)
+	if err != nil {
 		return sdk.Module{}, err
 	}
 	manifest.Entry = module.Manifest.Entry
@@ -128,6 +158,12 @@ func (owner *agentOwner) binding(id string, value *sdk.AgentBindingSnapshot) (sd
 	return descriptor, nil
 }
 
+func agentHasModelField(descriptor sdk.AgentDescriptor) bool {
+	return slices.ContainsFunc(descriptor.Fields, func(field sdk.AgentField) bool {
+		return field.Key == "model"
+	})
+}
+
 func nativeAgentModel(value string) (string, error) {
 	value = strings.TrimPrefix(value, "magpie/")
 	if value == "" || len(value) > 8192 || strings.HasPrefix(value, "-") ||
@@ -161,8 +197,11 @@ func (owner *agentOwner) inspect(ctx context.Context, call sdk.Call, _ *sdk.Stre
 		return nil, err
 	}
 	detail := "Selected model from the current host-owned Devin agent binding"
-	if request.ID == AgentID {
+	switch request.ID {
+	case AgentID:
 		detail = "Native Connect chat/catalog and selected-account bootstrap with session identifiers"
+	case DesktopAgentID:
+		detail = "Private Devin Desktop profile launcher through the local portal"
 	}
 	return sdk.AgentInspectResult{Connected: request.Binding.Connected, Values: request.Binding.Clone().Values,
 		Detail: detail}, nil
@@ -187,12 +226,16 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 	if err := sdk.ValidateAgentDecisionModels(owner.manifest, options.DecisionModels); err != nil {
 		return nil, agentFailure("Invalid Devin agent decision catalog")
 	}
+	hasModel := agentHasModelField(descriptor)
 	change := &sdk.AgentBindingChange{Revision: request.Binding.Revision, Connected: request.Binding.Connected,
 		Values: request.Binding.Clone().Values}
 	switch request.Action {
 	case "connect":
 		change.Connected = true
 	case "set":
+		if !hasModel {
+			return nil, agentFailure("Devin agent has no configurable fields")
+		}
 		if options.Field != "model" {
 			return nil, agentFailure("Devin supports only the model field")
 		}
@@ -211,11 +254,13 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 		if !agentLoopback(options.Gateway) {
 			return nil, agentFailure("Devin launch requires a loopback gateway origin")
 		}
-		model, err := nativeAgentModel(change.Values["model"])
-		if err != nil {
-			return nil, err
+		if hasModel {
+			model, err := nativeAgentModel(change.Values["model"])
+			if err != nil {
+				return nil, err
+			}
+			change.Values["model"] = model
 		}
-		change.Values["model"] = model
 	}
 	if err := sdk.ValidateAgentBindingChange(owner.manifest, descriptor, request.Binding, request.Action, change); err != nil {
 		return nil, agentFailure("Devin native agent change does not match the host binding")

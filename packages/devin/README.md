@@ -47,14 +47,24 @@ wiring and requires the same sign-in capabilities. `--inbound-only`
 
 ### Local Desktop portal (development)
 
-`src/cmd/desktop-portal` is a separate development executable, not an
-installed agent launcher or part of the default native distribution. For
-the complete Linux AMD64 package with the portal and profile prep tool,
-build on isolated usbox:
+`src/cmd/desktop-portal` and the optional `devin-desktop` launcher are part
+of the separate Linux AMD64 Desktop devkit, not the default native
+distribution. For the complete Linux AMD64 package with the portal, profile
+prep tool, `devin-desktop-magpie` supervisor script (installed from
+`scripts/desktop_launch.py`) and `devin-desktop` agent descriptor, build on
+isolated usbox:
 
 ```sh
 python3 packages/devin/scripts/build.py --desktop-development --sdk /path/to/magpie --output /path/to/new/devin
 ```
+
+The default build without `--desktop-development` keeps `devin-native` only.
+In the devkit, install `devin-desktop-magpie` onto `PATH` through
+user-controlled installation (for example in `$HOME/.local/bin` or by adding
+the devkit directory to `PATH`) before running `magpie devin-desktop connect`
+and `magpie devin-desktop run`.
+The supervisor opens Desktop after its portal process binds every configured
+listener. An occupied portal port prevents the launch.
 
 Use a private Magpie instance with the default Devin SDK distribution and
 a dedicated, model-scoped Magpie gateway key. Pass that key via

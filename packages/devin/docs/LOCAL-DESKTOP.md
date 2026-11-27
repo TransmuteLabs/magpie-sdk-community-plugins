@@ -28,10 +28,10 @@ magpie plugin sdk add "$DEVIN_KIT"
 magpie plugin sdk list --json
 ```
 
-Confirm `devin-inbound` `0.8.4`, then configure and sign in the Devin
-provider in this Magpie profile. See the [account guide](ONBOARDING.md).
-The Desktop enrollment code authenticates only to the portal; it does
-not sign the provider in or give it a Devin account.
+Confirm `devin-inbound` `0.8.4`, then configure the Magpie chat routes
+you want Desktop to use. The routes can use any configured provider.
+To use Devin itself as a provider, follow the [account guide](ONBOARDING.md).
+Enter the Desktop enrollment code to authenticate to the local portal.
 
 Create a separate gateway key using a private random value already held
 in `MAGPIE_GATEWAY_KEY`. Desktop gets the chat catalog that Magpie lists
@@ -64,8 +64,12 @@ The separate GUI receipt is the evidence for Desktop itself.
 Build the optional Linux AMD64 kit on isolated usbox from the SDK workspace
 with `python3 packages/devin/scripts/build.py --desktop-development --sdk
 /path/to/magpie --output /path/to/new/devin`. It adds `desktop-portal`,
-`prepare_desktop.py` and this guide to the usual complete distribution;
-it does not register a Desktop agent or start either program.
+`prepare_desktop.py`, `devin-desktop-magpie` (installed from
+`scripts/desktop_launch.py`), this guide and the optional `devin-desktop`
+agent descriptor (in both the native handshake and `magpie-plugin.json`) to
+the usual complete distribution. The default build without
+`--desktop-development` keeps `devin-native` only and does not ship these
+Desktop devkit files.
 
 1. Take the official Linux AMD64 Desktop `3.15.14` Debian package with
    SHA-256 `74a70c939d1d4f43ade7b73ceafb0bf94ac18ded3b3865367a492e4bfa041141`.
@@ -73,7 +77,10 @@ it does not register a Desktop agent or start either program.
    with Python 3.12 or later and `ar`. The tool checks the package before
    creating the private tree, extracts only the app, and expands the
    packaged ASAR dependencies into identical loose files. It never
-   installs the package or changes the system application.
+   installs the package or changes the system application. The new private
+   profile also records the Desktop 3.15.14 cloud-enable migration as complete.
+   This preserves the explicit disabled setting through first launch and restart.
+   The marker is the only row seeded in the private application storage.
 2. For an app already extracted, `--bootstrap /path/to/resources/app/out/bootstrap-fork.js`
    instead of `--deb` writes only the profile and localization overlay.
    The original bootstrap remains untouched in either mode.
@@ -132,6 +139,32 @@ it does not register a Desktop agent or start either program.
    returned by Magpie's `/v1/models` for the portal key. It uses Magpie's
    display label so routes with the same model name can show their providers
    or group. The selected model ID is sent to Magpie unchanged.
+
+## Launch from Magpie
+
+After installing the optional Desktop devkit (`magpie plugin sdk add "$DEVIN_KIT"`),
+make `devin-desktop-magpie` available on `PATH` through user-controlled
+installation, for example by symlinking `"$DEVIN_KIT/devin-desktop-magpie"`
+into a user-owned `PATH` directory such as `$HOME/.local/bin/devin-desktop-magpie`
+or by adding `$DEVIN_KIT` to `PATH` in the private shell so the supervisor
+finds its sibling `desktop-portal` binary (or pass `--portal` /
+`MAGPIE_DEVIN_DESKTOP_PORTAL` if copied elsewhere).
+
+Connect and start the prepared profile through Magpie:
+
+```sh
+magpie devin-desktop connect
+magpie devin-desktop run --launch /path/to/new/profile/launch.json
+```
+
+The `devin-desktop` agent declares no model field, keeps `devin-native`
+unchanged, and passes only the loopback Magpie gateway origin in
+`MAGPIE_DEVIN_GATEWAY_URL`. Provide `MAGPIE_GATEWAY_KEY`,
+`MAGPIE_DEVIN_DESKTOP_KEY`, and the optional first-launch
+`MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` only in the supervisor environment;
+neither credential nor the enrollment code is forwarded to Desktop's
+arguments, environment, or launcher logs. The first launch still requires
+the same local enrollment flow and never modifies an installed Desktop app.
 
 ## Open a local session
 

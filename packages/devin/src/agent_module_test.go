@@ -377,3 +377,176 @@ func TestDesktopLocalChatUsesCanonicalRoutingWithoutChangingPairedIngress(t *tes
 		t.Fatal("local Desktop chat did not admit ordinary Chat routing", err)
 	}
 }
+
+func TestDesktopAgentSliceAppendsLaunchOnlyDescriptorWithoutChangingDefaultOrCLI(t *testing.T) {
+	defaultModule := agentModuleFixture(t)
+	desktopModule, err := NewDesktopAgent(ModuleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defaultModule.Manifest.Agents) != 1 || defaultModule.Manifest.Agents[0].ID != AgentID {
+		t.Fatalf("default module changed its agent list: %+v", defaultModule.Manifest.Agents)
+	}
+	desktopSnapshot := &sdk.AgentBindingSnapshot{Target: DesktopAgentID, Revision: "0", Values: map[string]string{}}
+	if _, err := agentRequest(t, defaultModule, sdk.MethodAgentInspect, sdk.AgentInspectRequest{
+		ID: DesktopAgentID, Binding: desktopSnapshot}); err == nil {
+		t.Fatal("default module inspected devin-desktop")
+	}
+	if _, err := agentRequest(t, defaultModule, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
+		ID: DesktopAgentID, Action: "connect", Binding: desktopSnapshot,
+		Options: json.RawMessage(`{"gateway":"http://127.0.0.1:3425"}`)}); err == nil {
+		t.Fatal("default module planned devin-desktop")
+	}
+	if len(desktopModule.Manifest.Agents) != 2 {
+		t.Fatalf("desktop devkit did not append devin-desktop: %+v", desktopModule.Manifest.Agents)
+	}
+	if !reflect.DeepEqual(desktopModule.Manifest.Agents[0], defaultModule.Manifest.Agents[0]) {
+		t.Fatal("desktop devkit changed devin-native descriptor")
+	}
+	desktop := desktopModule.Manifest.Agents[1]
+	if desktop.ID != DesktopAgentID || desktop.Name != "Devin Desktop" || desktop.Bin != "devin-desktop-magpie" ||
+		desktop.Profile != nil || len(desktop.Fields) != 0 || len(desktop.ConfigFiles) != 0 ||
+		len(desktop.Aliases) != 0 || len(desktop.UA) != 0 || desktop.Library != nil ||
+		desktop.Launch == nil || desktop.Launch.Model != "" ||
+		len(desktop.Launch.Args) != 0 || len(desktop.Launch.Plain) != 0 ||
+		!reflect.DeepEqual(desktop.Launch.Env, map[string]string{"MAGPIE_DEVIN_GATEWAY_URL": "{url}"}) {
+		t.Fatalf("unexpected devin-desktop descriptor: %+v", desktop)
+	}
+	var external sdk.Manifest
+	if err := json.Unmarshal(agentDeclaration, &external); err != nil {
+		t.Fatal(err)
+	}
+	var appended sdk.AgentDescriptor
+	if err := json.Unmarshal(desktopAgentDeclaration, &appended); err != nil {
+		t.Fatal(err)
+	}
+	external.Agents = append(external.Agents, appended)
+	handshakeBytes, err := json.Marshal(desktopModule.Manifest.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	externalBytes, err := json.Marshal(external.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(handshakeBytes, externalBytes) {
+		t.Fatalf("desktop handshake public manifest differs from external manifest:\n%s\n%s", handshakeBytes, externalBytes)
+	}
+	for name, raw := range map[string]string{
+		"wrong-id":      `{"id":"other","name":"Devin Desktop","bin":"devin-desktop-magpie","launch":{"env":{"MAGPIE_DEVIN_GATEWAY_URL":"{url}"}}}`,
+		"no-launch":     `{"id":"devin-desktop","name":"Devin Desktop","bin":"devin-desktop-magpie"}`,
+		"model-flag":    `{"id":"devin-desktop","name":"Devin Desktop","bin":"devin-desktop-magpie","fields":[{"key":"model","label":"Model"}],"launch":{"model":"--model","env":{"MAGPIE_DEVIN_GATEWAY_URL":"{url}"}}}`,
+		"model-field":   `{"id":"devin-desktop","name":"Devin Desktop","bin":"devin-desktop-magpie","fields":[{"key":"model","label":"Model"}],"launch":{"env":{"MAGPIE_DEVIN_GATEWAY_URL":"{url}"}}}`,
+		"unknown-field": `{"id":"devin-desktop","name":"Devin Desktop","bin":"devin-desktop-magpie","launch":{"env":{"MAGPIE_DEVIN_GATEWAY_URL":"{url}"}},"extra":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := newDesktopAgent(ModuleOptions{}, agentDeclaration, []byte(raw)); err == nil {
+				t.Fatal("invalid desktop agent declaration was accepted")
+			}
+		})
+	}
+}
+
+func TestDesktopAgentHostBindingLifecycleAndRejections(t *testing.T) {
+	module, err := NewDesktopAgent(ModuleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := &sdk.AgentBindingSnapshot{Target: DesktopAgentID, Revision: "0", Values: map[string]string{}}
+	options := json.RawMessage(`{"gateway":"http://127.0.0.1:3425","key":"private-host-key","models":[{"value":"magpie/group/work","maxOutput":4096,"efforts":["low"],"defaultEffort":"low"}],"decisionModels":[{"id":"judge/native","name":"Native judge","provider":"judge","endpoints":["/v1/decisions"]}]}`)
+	value, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
+		ID: DesktopAgentID, Action: "connect", Binding: before, Options: options})
+	if err != nil {
+		t.Fatal("devin-desktop connect failed", err)
+	}
+	plan := value.(sdk.AgentPlan)
+	if len(plan.Files) != 0 || plan.Binding == nil || !plan.Binding.Connected ||
+		plan.Binding.Revision != "0" || plan.Binding.Values == nil || len(plan.Binding.Values) != 0 ||
+		before.Connected || len(before.Values) != 0 {
+		t.Fatalf("devin-desktop connect lost CAS, leaked credentials/values or mutated input: %+v", plan)
+	}
+	current := &sdk.AgentBindingSnapshot{Target: DesktopAgentID, Revision: "1", Connected: true, Values: map[string]string{}}
+	inspected, err := agentRequest(t, module, sdk.MethodAgentInspect, sdk.AgentInspectRequest{
+		ID: DesktopAgentID, Binding: current})
+	if err != nil {
+		t.Fatal("devin-desktop inspect failed", err)
+	}
+	result := inspected.(sdk.AgentInspectResult)
+	if !result.Connected || len(result.Values) != 0 ||
+		result.Detail != "Private Devin Desktop profile launcher through the local portal" {
+		t.Fatalf("unexpected devin-desktop inspect result: %+v", result)
+	}
+	synced, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
+		ID: DesktopAgentID, Action: "sync", Binding: current, Options: options})
+	if err != nil || !synced.(sdk.AgentPlan).Binding.Connected ||
+		len(synced.(sdk.AgentPlan).Binding.Values) != 0 || len(synced.(sdk.AgentPlan).Files) != 0 {
+		t.Fatal("devin-desktop sync failed", err)
+	}
+	disconnected, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
+		ID: DesktopAgentID, Action: "disconnect", Binding: current})
+	if err != nil || disconnected.(sdk.AgentPlan).Binding.Connected ||
+		disconnected.(sdk.AgentPlan).Binding.Revision != "1" || len(disconnected.(sdk.AgentPlan).Binding.Values) != 0 {
+		t.Fatal("devin-desktop offline disconnect failed", err)
+	}
+	offlineSync, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
+		ID: DesktopAgentID, Action: "sync", Binding: before})
+	if err != nil || offlineSync.(sdk.AgentPlan).Binding.Connected {
+		t.Fatal("disconnected devin-desktop sync required a gateway", err)
+	}
+	for _, name := range []string{"set-model", "set-other", "remote-gateway", "user-url", "gateway-query",
+		"unknown-option", "cli-target", "unexpected-model-value"} {
+		t.Run(name, func(t *testing.T) {
+			request := sdk.AgentPlanRequest{
+				ID:      DesktopAgentID,
+				Action:  "connect",
+				Binding: before.Clone(),
+				Options: json.RawMessage(`{"gateway":"http://127.0.0.1:3425"}`),
+			}
+			switch name {
+			case "set-model":
+				request.Action = "set"
+				request.Options = json.RawMessage(`{"gateway":"http://127.0.0.1:3425","field":"model","value":"magpie/group/work"}`)
+			case "set-other":
+				request.Action = "set"
+				request.Options = json.RawMessage(`{"gateway":"http://127.0.0.1:3425","field":"profile","value":"/tmp/p"}`)
+			case "remote-gateway":
+				request.Options = json.RawMessage(`{"gateway":"https://public.example"}`)
+			case "user-url":
+				request.Options = json.RawMessage(`{"gateway":"http://secret@localhost"}`)
+			case "gateway-query":
+				request.Options = json.RawMessage(`{"gateway":"http://localhost/?key=secret"}`)
+			case "unknown-option":
+				request.Options = json.RawMessage(`{"gateway":"http://127.0.0.1:3425","overrideAccount":"other"}`)
+			case "cli-target":
+				request.Binding.Target = "devin"
+			case "unexpected-model-value":
+				request.Binding.Values["model"] = "group/work"
+			}
+			if _, err := agentRequest(t, module, sdk.MethodAgentPlan, request); err == nil {
+				t.Fatal("invalid devin-desktop request was accepted")
+			}
+		})
+	}
+	if _, err := agentRequest(t, module, sdk.MethodAgentInspect, sdk.AgentInspectRequest{
+		ID: DesktopAgentID, Binding: &sdk.AgentBindingSnapshot{Target: "devin", Revision: "1", Connected: true,
+			Values: map[string]string{"model": "group/cli"}}}); err == nil {
+		t.Fatal("devin-desktop inspect accepted devin-native binding")
+	}
+	cliBefore := &sdk.AgentBindingSnapshot{Target: "devin", Revision: "0", Values: map[string]string{}}
+	if _, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
+		ID: AgentID, Action: "connect", Binding: cliBefore,
+		Options: json.RawMessage(`{"gateway":"http://127.0.0.1:3425"}`)}); err == nil {
+		t.Fatal("devin-native lost its explicit model requirement in desktop devkit")
+	}
+	cliPlan, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
+		ID: AgentID, Action: "set", Binding: cliBefore,
+		Options: json.RawMessage(`{"gateway":"http://127.0.0.1:3425","field":"model","value":"magpie/group/executor"}`)})
+	if err != nil || !cliPlan.(sdk.AgentPlan).Binding.Connected ||
+		cliPlan.(sdk.AgentPlan).Binding.Values["model"] != "group/executor" {
+		t.Fatal("devin-native set regressed in desktop devkit", err)
+	}
+	if _, err := agentRequest(t, module, sdk.MethodAgentInspect, sdk.AgentInspectRequest{
+		ID: AgentID, Binding: current}); err == nil {
+		t.Fatal("devin-native inspect accepted devin-desktop binding")
+	}
+}

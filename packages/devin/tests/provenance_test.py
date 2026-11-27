@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 import hashlib
 import io
 import json
@@ -6,6 +6,8 @@ from pathlib import Path
 import runpy
 import re
 import shutil
+import sqlite3
+import stat
 import struct
 import sys
 import tarfile
@@ -17,6 +19,7 @@ from unittest import mock
 PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE / "scripts"))
 
+import build as build_module
 from build import build
 from prepare_desktop import GUARD, RESTORED, prepare, prepare_package
 from provenance import source_lock, check_tracked_inputs
@@ -322,6 +325,12 @@ class DesktopProfileTests(unittest.TestCase):
         self.assertFalse(any(self.target.rglob("irrelevant")))
         launch = json.loads((self.target / "launch.json").read_text())
         self.assertEqual(launch["executable"], "/published/devin-desktop")
+        storage = self.target / "profile/User/globalStorage/state.vscdb"
+        self.assertEqual(storage.stat().st_mode & 0o777, 0o600)
+        with closing(sqlite3.connect(storage)) as db:
+            self.assertEqual(db.execute("SELECT key, value FROM ItemTable").fetchall(), [
+                ("devin.acp.devinCloudForceEnableMigrationComplete", "true"),
+            ])
         self.assertEqual(launch["readOnlyBinds"], [
             [str(self.target / "app"), "/published"],
             [str(self.target / "bootstrap-fork.js"), "/published/resources/app/out/bootstrap-fork.js"],
@@ -434,12 +443,64 @@ class DistributionTests(unittest.TestCase):
                 for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py"):
                     self.assertEqual((destination / Path(name).name).read_bytes(),
                                      (repository / name).read_bytes())
+                supervisor = destination / "devin-desktop-magpie"
+                self.assertEqual(supervisor.read_bytes(),
+                                 (repository / "scripts/desktop_launch.py").read_bytes())
+                self.assertEqual(stat.S_IMODE(supervisor.stat().st_mode), 0o755)
             else:
                 self.assertFalse((destination / "prepare_desktop.py").exists())
+                self.assertFalse((destination / "devin-desktop-magpie").exists())
             return manifest, lock, native_call.args[0][-1]
 
-    def test_desktop_tools_do_not_change_package_manifest(self):
-        self.assertEqual(self.package("--desktop-development"), self.package())
+    def test_desktop_development_registers_desktop_agent_and_installs_supervisor(self):
+        base_manifest, base_lock, base_entry = self.package()
+        desktop_manifest, desktop_lock, desktop_entry = self.package("--desktop-development")
+        self.assertEqual(base_entry, "./cmd/native-agent")
+        self.assertEqual(desktop_entry, "./cmd/native-agent-desktop")
+        self.assertEqual(desktop_lock, base_lock)
+        desktop_agent = json.loads((PACKAGE / "src/desktop-agent.json").read_text())
+        self.assertEqual(desktop_agent, {
+            "id": "devin-desktop",
+            "name": "Devin Desktop",
+            "bin": "devin-desktop-magpie",
+            "launch": {"env": {"MAGPIE_DEVIN_GATEWAY_URL": "{url}"}},
+        })
+        self.assertEqual(desktop_manifest["agents"], [*base_manifest["agents"], desktop_agent])
+        self.assertEqual(
+            {key: value for key, value in desktop_manifest.items() if key != "agents"},
+            {key: value for key, value in base_manifest.items() if key != "agents"},
+        )
+
+    def test_desktop_development_requires_regular_supervisor_script(self):
+        for mode in ("missing", "symlink"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(prefix="devin-desktop-supervisor-") as temporary:
+                root = Path(temporary)
+                workspace = root / "workspace"
+                package = workspace / "packages/devin"
+                shutil.copytree(PACKAGE / "docs", package / "docs")
+                shutil.copytree(PACKAGE / "src", package / "src")
+                shutil.copytree(PACKAGE / "tests", package / "tests",
+                                ignore=shutil.ignore_patterns("__pycache__"))
+                (package / "scripts").mkdir(parents=True)
+                for name in ("build.py", "prepare_desktop.py", "provenance.py"):
+                    shutil.copyfile(PACKAGE / "scripts" / name, package / "scripts" / name)
+                shutil.copyfile(PACKAGE / "package.json", package / "package.json")
+                if mode == "symlink":
+                    target = root / "outside-script"
+                    target.write_text("#!/bin/sh\nexit 0\n")
+                    (package / "scripts/desktop_launch.py").symlink_to(target)
+                sdk = root / "sdk"
+                (sdk / "pkg/extension").mkdir(parents=True)
+                (sdk / "pkg/extension/contract.go").write_text("package extension\n")
+                destination = root / "distribution"
+                with mock.patch.object(build_module, "PACKAGE", package), \
+                        mock.patch("subprocess.check_output", return_value=json.dumps({
+                            "GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1",
+                        })), mock.patch("subprocess.run") as compile_native, \
+                        self.assertRaisesRegex(SystemExit, "scripts/desktop_launch.py"):
+                    build(destination, sdk=sdk, desktop_development=True)
+                self.assertEqual(compile_native.call_count, 0)
+                self.assertFalse(destination.exists())
 
     def test_default_distribution_contains_all_ready_surfaces(self):
         manifest, lock, entry = self.package()
@@ -451,7 +512,7 @@ class DistributionTests(unittest.TestCase):
             "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy",
             "provider-signin", "provider-saved-signin", "final-retry-settings",
         ])
-        self.assertEqual(manifest["agents"][0]["id"], "devin-native")
+        self.assertEqual([agent["id"] for agent in manifest["agents"]], ["devin-native"])
         self.assertEqual(manifest["providers"][0]["protocols"], ["chat", "anthropic"])
         desktop = [row for row in manifest["inbounds"] if row["id"] == "devin.desktop-local"]
         self.assertEqual(desktop, [{"id": "devin.desktop-local",

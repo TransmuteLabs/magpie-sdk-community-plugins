@@ -1,10 +1,12 @@
 """Prepare a separate Linux Desktop profile without changing the application."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import shutil
+import sqlite3
 import struct
 import subprocess
 import tarfile
@@ -65,6 +67,17 @@ def write_profile(destination, overlay, package=False):
         "readWriteBinds": [[str(path), str(path)] for path in writable],
     }
     if package:
+        # Desktop 3.15.14's first-run migration drops an explicit false
+        # for Devin Cloud. Seed only that marker in the new private profile.
+        storage = user / "globalStorage"
+        storage.mkdir(mode=0o700)
+        state = storage / "state.vscdb"
+        state.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(state)) as db, db:
+            db.execute("PRAGMA user_version = 1")
+            db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+            db.execute("INSERT INTO ItemTable (key, value) VALUES (?, ?)",
+                       ("devin.acp.devinCloudForceEnableMigrationComplete", "true"))
         launch["executable"] = "/published/devin-desktop"
         launch["readOnlyBinds"] = [
             [str(destination / "app"), "/published"],

@@ -7,6 +7,9 @@ import subprocess
 import sys
 
 PACKAGE = Path(__file__).resolve().parents[1]
+DESKTOP_AGENT = "desktop-agent.json"
+DESKTOP_SUPERVISOR = "scripts/desktop_launch.py"
+DESKTOP_SUPERVISOR_NAME = "devin-desktop-magpie"
 sys.path.insert(0, str(PACKAGE.parents[1] / "scripts"))
 
 from _workspace import build_environment
@@ -17,6 +20,7 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
     source = PACKAGE / "src"
     manifest_name = "magpie-inbound.json" if inbound_only else "magpie-agent.json" if agent else "magpie-plugin.json"
     provenance = source_lock(PACKAGE, manifest_name)
+    supervisor_source = PACKAGE / DESKTOP_SUPERVISOR
     with build_environment(PACKAGE, sdk) as (env, _):
         target = json.loads(subprocess.check_output(
             ["go", "env", "-json", "GOOS", "GOARCH", "CGO_ENABLED"],
@@ -30,14 +34,28 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
             raise SystemExit("unsupported native distribution platform: " + platform)
         if desktop_development and (inbound_only or not agent or platform != "linux/amd64"):
             raise SystemExit("Desktop development requires the complete linux/amd64 distribution")
+        if desktop_development:
+            if supervisor_source.is_symlink() or not supervisor_source.is_file():
+                raise SystemExit("Desktop development requires " + DESKTOP_SUPERVISOR)
+            desktop_agent = json.loads((source / DESKTOP_AGENT).read_text())
+            agents = manifest.setdefault("agents", [])
+            if any(item.get("id") == desktop_agent.get("id") for item in agents):
+                raise SystemExit("duplicate Desktop agent descriptor")
+            manifest["agents"] = [*agents, desktop_agent]
         suffix = {"darwin": ".dylib", "windows": ".dll"}.get(target["GOOS"], ".so")
         destination = Path(destination).resolve()
         destination.mkdir(parents=True, exist_ok=not desktop_development)
         entry = "plugin" + suffix
+        native_entry = (
+            "./cmd/native-inbound" if inbound_only
+            else "./cmd/native-agent-desktop" if desktop_development
+            else "./cmd/native-agent" if agent
+            else "./cmd/native"
+        )
         subprocess.run([
             "go", "build", "-mod=readonly", "-trimpath", "-buildmode=c-shared",
             "-o", str(destination / entry),
-            "./cmd/native-inbound" if inbound_only else "./cmd/native-agent" if agent else "./cmd/native",
+            native_entry,
         ], cwd=source, env=env, check=True)
         if desktop_development:
             subprocess.run([
@@ -60,6 +78,9 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
     if desktop_development:
         for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py"):
             (destination / Path(name).name).write_bytes((PACKAGE / name).read_bytes())
+        supervisor = destination / DESKTOP_SUPERVISOR_NAME
+        supervisor.write_bytes(supervisor_source.read_bytes())
+        supervisor.chmod(0o755)
     (destination / "plugin.h").unlink(missing_ok=True)
     print(json.dumps({"directory": str(destination), "platform": platform, "entry": entry}))
 

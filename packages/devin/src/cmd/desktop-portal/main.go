@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 func main() {
 	var webAddress string
+	var readyFD int
 	config := desktop.PortalConfig{
 		ClientKey:  os.Getenv("MAGPIE_DEVIN_DESKTOP_KEY"),
 		GatewayKey: os.Getenv("MAGPIE_GATEWAY_KEY"),
@@ -26,13 +28,14 @@ func main() {
 	flag.StringVar(&config.GatewayURL, "gateway", "", "numeric loopback HTTP address of Magpie")
 	flag.StringVar(&config.Origin, "origin", "", "optional exact Desktop client origin")
 	flag.StringVar(&webAddress, "web-listen", "", "optional separate numeric loopback address for Desktop sign-in help")
+	flag.IntVar(&readyFD, "ready-fd", 0, "inherited launcher pipe to signal that all listeners are bound")
 	flag.Parse()
-	if err := run(config, webAddress); err != nil {
+	if err := run(config, webAddress, readyFD); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(config desktop.PortalConfig, webAddress string) error {
+func run(config desktop.PortalConfig, webAddress string, readyFD int) error {
 	portal, err := desktop.NewPortal(config)
 	if err != nil {
 		return err
@@ -55,6 +58,9 @@ func run(config desktop.PortalConfig, webAddress string) error {
 		}
 		defer listener.Close()
 		listeners = append(listeners, listener)
+	}
+	if err := signalLauncherReady(readyFD); err != nil {
+		return err
 	}
 	done := make(chan error, len(servers))
 	for index, server := range servers {
@@ -82,6 +88,31 @@ func run(config desktop.PortalConfig, webAddress string) error {
 		}
 	}
 	return result
+}
+
+func signalLauncherReady(fd int) error {
+	if fd == 0 {
+		return nil
+	}
+	if fd < 3 {
+		return fmt.Errorf("invalid launcher readiness descriptor %d", fd)
+	}
+	pipe := os.NewFile(uintptr(fd), "launcher-ready")
+	if pipe == nil {
+		return errors.New("launcher readiness descriptor is unavailable")
+	}
+	defer pipe.Close()
+	info, err := pipe.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect launcher readiness pipe: %w", err)
+	}
+	if info.Mode()&os.ModeNamedPipe == 0 {
+		return errors.New("launcher readiness descriptor is not a pipe")
+	}
+	if _, err := pipe.Write([]byte{1}); err != nil {
+		return fmt.Errorf("signal launcher readiness: %w", err)
+	}
+	return nil
 }
 
 func portalServer(address string, handler http.Handler) *http.Server {

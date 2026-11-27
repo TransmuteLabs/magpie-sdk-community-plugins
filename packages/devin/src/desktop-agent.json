@@ -1,0 +1,10 @@
+{
+  "id": "devin-desktop",
+  "name": "Devin Desktop",
+  "bin": "devin-desktop-magpie",
+  "launch": {
+    "env": {
+      "MAGPIE_DEVIN_GATEWAY_URL": "{url}"
+    }
+  }
+}
