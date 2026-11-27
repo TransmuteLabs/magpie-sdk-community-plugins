@@ -21,6 +21,7 @@ sys.path.insert(0, str(PACKAGE / "scripts"))
 
 import build as build_module
 from build import build
+from desktop_launch import LoopbackEndpoint, validate_extra_desktop_args, validate_launch_manifest
 from prepare_desktop import GUARD, RESTORED, prepare, prepare_package
 from provenance import source_lock, check_tracked_inputs
 
@@ -316,15 +317,24 @@ class DesktopProfileTests(unittest.TestCase):
         prepare_package(package, self.target, self.pins)
         self.assertEqual(package.read_bytes(), original_package)
         self.assertEqual((self.target / "app/resources/app/out/bootstrap-fork.js").read_bytes(), self.original)
-        self.assertEqual((self.target / "bootstrap-fork.js").read_bytes(), self.patched)
+        self.assertFalse((self.target / "bootstrap-fork.js").exists())
         self.assertEqual((self.target / "node-modules/feature.js").read_bytes(), b"feature")
         self.assertEqual((self.target / "node-modules/bundled.js").read_bytes(), b"bundled dependency")
         native = self.target / "node-modules/native.node"
         self.assertEqual(native.read_bytes(), b"native-module")
         self.assertTrue(native.stat().st_mode & 0o100)
         self.assertFalse(any(self.target.rglob("irrelevant")))
-        launch = json.loads((self.target / "launch.json").read_text())
+        launch_path = self.target / "launch.json"
+        launch = json.loads(launch_path.read_text())
         self.assertEqual(launch["executable"], "/published/devin-desktop")
+        extensions = self.target / "extensions"
+        marker = extensions / "codeium.codeium-dev-0.0.1"
+        self.assertEqual(launch["argv"], [
+            f"--user-data-dir={self.target / 'profile'}",
+            f"--extensions-dir={extensions}",
+        ])
+        self.assertEqual(list(extensions.iterdir()), [marker])
+        self.assertEqual(list(marker.iterdir()), [marker / "package.json"])
         storage = self.target / "profile/User/globalStorage/state.vscdb"
         self.assertEqual(storage.stat().st_mode & 0o777, 0o600)
         with closing(sqlite3.connect(storage)) as db:
@@ -333,9 +343,26 @@ class DesktopProfileTests(unittest.TestCase):
             ])
         self.assertEqual(launch["readOnlyBinds"], [
             [str(self.target / "app"), "/published"],
-            [str(self.target / "bootstrap-fork.js"), "/published/resources/app/out/bootstrap-fork.js"],
+            [str(self.target / "app/resources/app/out/bootstrap-fork.js"),
+             "/published/resources/app/out/bootstrap-fork.js"],
             [str(self.target / "node-modules"), "/published/resources/app/node_modules"],
         ])
+        api = LoopbackEndpoint("127.0.0.1", 50001, "127.0.0.1:50001")
+        web = LoopbackEndpoint("127.0.0.1", 3001, "127.0.0.1:3001")
+        planned = validate_launch_manifest(launch_path, api, web)
+        self.assertEqual(planned.argv, tuple(launch["argv"]))
+        with self.assertRaisesRegex(ValueError, "cannot override"):
+            validate_extra_desktop_args(["--extensionDevelopmentPath=/tmp/other"])
+        unexpected = marker / "index.js"
+        unexpected.write_text("throw new Error('unexpected activation')")
+        with self.assertRaisesRegex(ValueError, "pinned inert descriptor"):
+            validate_launch_manifest(launch_path, api, web)
+        unexpected.unlink()
+        legacy = marker.rename(extensions / "codeium.codeium-dev")
+        launch["argv"].append(f"--extensionDevelopmentPath={legacy}")
+        launch_path.write_text(json.dumps(launch))
+        self.assertEqual(validate_launch_manifest(launch_path, api, web).argv,
+                         tuple(launch["argv"]))
         with self.assertRaises(FileExistsError):
             prepare_package(package, self.target, self.pins)
 

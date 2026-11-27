@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import errno
+import hashlib
 import ipaddress
 import json
 import math
@@ -68,6 +69,9 @@ REQUIRED_ENV_KEYS = (
 )
 EXPECTED_EXECUTABLE = "/published/devin-desktop"
 EXPECTED_DEV_FLAG = '--extensionEnvironment={"VSCODE_DEV":"1"}'
+LOCAL_SETTINGS_EXTENSION = "codeium.codeium-dev"
+LOCAL_SETTINGS_EXTENSION_FOLDER = f"{LOCAL_SETTINGS_EXTENSION}-0.0.1"
+LOCAL_SETTINGS_SHA256 = "4e6b0972b4f89aa6842f81120ebd0c732d91a8f8665fc5896cfafa2bbb887287"
 EXPECTED_RO_TARGETS = (
     "/published",
     "/published/resources/app/out/bootstrap-fork.js",
@@ -77,6 +81,7 @@ FORBIDDEN_DESKTOP_ARG_PREFIXES = (
     "--user-data-dir",
     "--extensions-dir",
     "--extensionEnvironment",
+    "--extensionDevelopmentPath",
     "--proxy-server",
     "--proxy-pac-url",
     "--proxy-bypass-list",
@@ -504,17 +509,31 @@ def validate_launch_manifest(
 
     argv = raw["argv"]
     if (not isinstance(argv, list)
-            or len(argv) != 3
+            or len(argv) not in (2, 3)
             or not all(isinstance(item, str) and item and "\x00" not in item for item in argv)):
         raise ValueError("prepared launch.json argv is invalid")
     if not argv[0].startswith("--user-data-dir=") or not argv[1].startswith("--extensions-dir="):
         raise ValueError("prepared launch.json argv must pin private user-data-dir and extensions-dir")
-    if argv[2] != EXPECTED_DEV_FLAG:
-        raise ValueError("prepared launch.json argv must include the pinned extensionEnvironment flag")
     user_data_str = argv[0].split("=", 1)[1]
     extensions_str = argv[1].split("=", 1)[1]
     user_data_dir = _require_path_within(user_data_str, base_dir, "user-data-dir", expect_dir=True)
     extensions_dir = _require_path_within(extensions_str, base_dir, "extensions-dir", expect_dir=True)
+    development_flag = argv[2] if len(argv) == 3 else None
+    uses_local_extension = development_flag != EXPECTED_DEV_FLAG
+    if uses_local_extension:
+        if development_flag is None:
+            marker = extensions_dir / LOCAL_SETTINGS_EXTENSION_FOLDER
+        else:
+            marker = extensions_dir / LOCAL_SETTINGS_EXTENSION
+            if development_flag != f"--extensionDevelopmentPath={marker}":
+                raise ValueError("prepared launch.json must name the private local settings extension")
+        _require_path_within(str(marker), base_dir, "local settings extension", expect_dir=True)
+        manifest = marker / "package.json"
+        _require_path_within(str(manifest), base_dir, "extension descriptor", expect_dir=False)
+        with manifest.open("rb") as descriptor:
+            digest = hashlib.sha256(descriptor.read(1024)).hexdigest()
+        if digest != LOCAL_SETTINGS_SHA256 or set(marker.iterdir()) != {manifest}:
+            raise ValueError("prepared local settings extension must be the pinned inert descriptor")
 
     env = raw["environment"]
     if not isinstance(env, dict) or set(env.keys()) != set(REQUIRED_ENV_KEYS):
@@ -553,6 +572,10 @@ def validate_launch_manifest(
             if app_exe.is_symlink() or not app_exe.is_file() or not os.access(app_exe, os.X_OK):
                 raise ValueError("prepared app directory is missing an executable devin-desktop binary")
         ro_binds.append((src, dst))
+    if uses_local_extension:
+        original_bootstrap = Path(ro_binds[0][0]) / "resources/app/out/bootstrap-fork.js"
+        if Path(ro_binds[1][0]) != original_bootstrap:
+            raise ValueError("prepared local settings extension requires the original bootstrap")
 
     rw_raw = raw["readWriteBinds"]
     if not isinstance(rw_raw, list) or len(rw_raw) != len(private_dirs):

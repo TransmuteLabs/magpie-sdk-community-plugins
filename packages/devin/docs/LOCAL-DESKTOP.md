@@ -84,10 +84,15 @@ Desktop devkit files.
    installs the package or changes the system application. The new private
    profile also records the Desktop 3.15.14 cloud-enable migration as complete.
    This preserves the explicit disabled setting through first launch and restart.
-   The marker is the only row seeded in the private application storage.
+   The migration marker is the only row seeded in the private application
+   storage. The prepared profile also contains an inert
+   `Codeium.codeium-dev` extension descriptor. Desktop recognizes its
+   identity and reads the private portal URLs while loading NLS through
+   the original bootstrap. Its standard extension scanner registers the
+   versioned folder on first launch. Preparation writes only the descriptor
+   and requires no extension installation command.
 2. For an app already extracted, `--bootstrap /path/to/resources/app/out/bootstrap-fork.js`
-   instead of `--deb` writes only the profile and localization overlay.
-   The original bootstrap remains untouched in either mode.
+   keeps the legacy profile-only preparation with a localization overlay.
    The original bootstrap must hash to
    `a48dc5c297c17aa0207e0070827162483f9544360fa64f627954610f757fab27`.
    The tool replaces the one exact guard
@@ -121,10 +126,11 @@ Desktop devkit files.
    }
    ```
 
-   Pass `--extensionEnvironment={"VSCODE_DEV":"1"}` as a single argument to
-   Desktop. The setting for the bundled agent remains client-side and does
-   not change the portal's Connect protocol. The tested namespace allowed
-   only loopback; suppressed telemetry settings are not an egress boundary.
+   Use the arguments from the prepared manifest. Debian package preparation
+   starts with only the standard profile arguments. Previously prepared
+   `--extensionDevelopmentPath` profiles still work. Legacy
+   preparation uses `--extensionEnvironment={"VSCODE_DEV":"1"}` with the
+   corresponding overlay. The tested namespace allowed only loopback.
 4. With Magpie listening on the address above, start the portal in another
    terminal in the same isolated network:
 

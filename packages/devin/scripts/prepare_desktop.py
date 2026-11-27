@@ -16,6 +16,7 @@ GUARD = b"if(!(process.env.VSCODE_DEV||!e)){try{globalThis._VSCODE_NLS_MESSAGES=
 RESTORED = b"if(e){try{globalThis._VSCODE_NLS_MESSAGES="
 LIMIT = 4 << 20
 APP_ROOT = PurePosixPath("usr/share/devin-desktop")
+LOCAL_SETTINGS_EXTENSION_FOLDER = "codeium.codeium-dev-0.0.1"
 
 
 def bootstrap_overlay(source, controls):
@@ -31,7 +32,7 @@ def bootstrap_overlay(source, controls):
     return overlay
 
 
-def write_profile(destination, overlay, package=False):
+def write_profile(destination, overlay=None):
     profile = destination / "profile"
     user = profile / "User"
     directories = {
@@ -47,7 +48,6 @@ def write_profile(destination, overlay, package=False):
     for path in writable:
         path.mkdir(mode=0o700)
     user.mkdir(mode=0o700)
-    (destination / "bootstrap-fork.js").write_bytes(overlay)
     (user / "settings.json").write_text(json.dumps({
         "codeium.apiServerUrl": "http://localhost:50001",
         "codeium.inferenceApiServerUrl": "http://localhost:50001",
@@ -61,12 +61,25 @@ def write_profile(destination, overlay, package=False):
         "argv": [
             f"--user-data-dir={profile}",
             f"--extensions-dir={destination / 'extensions'}",
-            '--extensionEnvironment={"VSCODE_DEV":"1"}',
         ],
         "environment": {name: str(destination / path) for name, path in directories.items()},
         "readWriteBinds": [[str(path), str(path)] for path in writable],
     }
-    if package:
+    if overlay is not None:
+        (destination / "bootstrap-fork.js").write_bytes(overlay)
+        launch["argv"].append('--extensionEnvironment={"VSCODE_DEV":"1"}')
+    else:
+        # The published client recognizes this extension identity when
+        # reading local URLs. The descriptor has no executable entry.
+        marker = destination / "extensions" / LOCAL_SETTINGS_EXTENSION_FOLDER
+        marker.mkdir(mode=0o700)
+        (marker / "package.json").write_text(json.dumps({
+            "name": "codeium-dev",
+            "publisher": "Codeium",
+            "version": "0.0.1",
+            "displayName": "Magpie Local Settings",
+            "engines": {"vscode": "^1.0.0"},
+        }, sort_keys=True) + "\n")
         # Desktop 3.15.14's first-run migration drops an explicit false
         # for Devin Cloud. Seed only that marker in the new private profile.
         storage = user / "globalStorage"
@@ -81,7 +94,8 @@ def write_profile(destination, overlay, package=False):
         launch["executable"] = "/published/devin-desktop"
         launch["readOnlyBinds"] = [
             [str(destination / "app"), "/published"],
-            [str(destination / "bootstrap-fork.js"), "/published/resources/app/out/bootstrap-fork.js"],
+            [str(destination / "app/resources/app/out/bootstrap-fork.js"),
+             "/published/resources/app/out/bootstrap-fork.js"],
             [str(destination / "node-modules"), "/published/resources/app/node_modules"],
         ]
     (destination / "launch.json").write_text(json.dumps(launch, indent=2) + "\n")
@@ -180,9 +194,11 @@ def prepare_package(package, destination, controls):
         if not executable.is_file() or executable.stat().st_mode & 0o111 == 0:
             raise ValueError("pinned Desktop executable is missing")
         resources = app / "resources/app"
-        overlay = bootstrap_overlay(resources / "out/bootstrap-fork.js", controls)
+        with (resources / "out/bootstrap-fork.js").open("rb") as bootstrap:
+            if hashlib.file_digest(bootstrap, "sha256").hexdigest() != controls["bootstrapForkSHA256"]:
+                raise ValueError("bootstrap does not match the pinned Desktop release")
         expand_dependencies(resources, destination / "node-modules")
-        write_profile(destination, overlay, package=True)
+        write_profile(destination)
     except BaseException:
         shutil.rmtree(destination)
         raise
