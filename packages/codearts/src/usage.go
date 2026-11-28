@@ -45,12 +45,15 @@ func readPaidDownshift(ctx context.Context, stream *sdk.Stream, today string) (p
 		return paidDownshiftSnapshot{}, err
 	}
 	snap := paidDownshiftSnapshot{version: res.Version}
-	if res.Version != "" {
-		if ver, err := sdk.ParseUsageRevision(res.Version); err == nil {
-			snap.versionNum = ver
-			snap.hasVersion = true
-		}
+	if !res.Found && res.Version == "" {
+		snap.version = "0"
 	}
+	version, err := sdk.ParseUsageRevision(snap.version)
+	if err != nil {
+		return paidDownshiftSnapshot{}, err
+	}
+	snap.versionNum = version
+	snap.hasVersion = true
 	if !res.Found {
 		return snap, nil
 	}
@@ -257,6 +260,21 @@ func dailyTokenCount(raw any) (float64, bool) {
 	return val, true
 }
 
+func usageMetricNumber(raw any) (float64, bool) {
+	if s, ok := raw.(string); ok {
+		f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	}
+	f, ok := asFloat(raw)
+	if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
+}
+
 func parseBenefitWindow(raw map[string]any, nowMs int64) *sdk.UsageWindow {
 	if raw == nil {
 		return nil
@@ -350,15 +368,34 @@ func usageFromStatistics(raw map[string]any, station Station) (sdk.UsageResult, 
 		if !ok {
 			continue
 		}
-		limit, _ := asFloat(rec["package_credit_amount"])
-		remain, _ := asFloat(rec["package_credit_remain"])
-		if limit <= 0 && remain <= 0 {
+		limit, okLimit := usageMetricNumber(rec["package_credit_amount"])
+		remain, okRemain := usageMetricNumber(rec["package_credit_remain"])
+		if (!okLimit || limit <= 0) && (!okRemain || remain <= 0) {
 			continue
 		}
-		expiring, _ := asFloat(rec["package_credit_expiring_amount"])
 		var rAt int64
 		if monthlyCreditMetrics[metricName] {
 			rAt = resetsAt
+		}
+		if !okLimit || limit <= 0 || !okRemain || remain < 0 {
+			var windowLimit float64
+			if okLimit && limit > 0 {
+				windowLimit = limit
+			}
+			windows = append(windows, sdk.UsageWindow{
+				Name:     label,
+				Display:  "用量未知",
+				Limit:    windowLimit,
+				Unit:     "credits",
+				ResetsAt: rAt,
+				Unknown:  true,
+				Aside:    label != creditMetricLabels[totalCreditMetric],
+			})
+			continue
+		}
+		expiring, okExpiring := usageMetricNumber(rec["package_credit_expiring_amount"])
+		if !okExpiring || expiring < 0 {
+			expiring = 0
 		}
 		windows = append(windows, buildCreditWindow(label, limit, remain, expiring, rAt))
 	}
@@ -393,19 +430,30 @@ func usageFromStatistics(raw map[string]any, station Station) (sdk.UsageResult, 
 			if !ok {
 				continue
 			}
-			limit, _ := asFloat(rec["package_token_amount"])
-			if limit <= 0 {
+			limit, okLimit := usageMetricNumber(rec["package_token_amount"])
+			if !okLimit || limit <= 0 {
 				continue
 			}
-			used, _ := asFloat(rec["usage_token_num"])
-			if used < 0 {
-				used = 0
-			}
-			usedCopy := used
 			var span int64
 			if resetsAt > 0 && startAt > 0 && resetsAt > startAt {
 				span = (resetsAt - startAt) / 1000
 			}
+			used, okUsed := usageMetricNumber(rec["usage_token_num"])
+			if !okUsed || used < 0 {
+				windows = append(windows, sdk.UsageWindow{
+					Name:     "Tokens",
+					Display:  "用量未知",
+					Limit:    limit,
+					Unit:     "tokens",
+					ResetsAt: resetsAt,
+					Span:     span,
+					Unknown:  true,
+					Aside:    gated || tokCount > 0,
+				})
+				tokCount++
+				continue
+			}
+			usedCopy := used
 			windows = append(windows, sdk.UsageWindow{
 				Name:     "Tokens",
 				Used:     clampPct((used / limit) * 100),
@@ -446,6 +494,21 @@ func paidWindowAvailability(windows []sdk.UsageWindow, nowMs int64) (admitted bo
 		}
 	}
 	return admitted, resetsAt
+}
+
+func paidWindowConfirmedExhausted(windows []sdk.UsageWindow, nowMs int64) bool {
+	for _, w := range windows {
+		if w.Aside || w.Unknown || w.Error != "" || w.AsOf != 0 || w.Limit <= 0 {
+			continue
+		}
+		if w.ResetsAt > 0 && w.ResetsAt <= nowMs {
+			continue
+		}
+		if w.Used >= 100 {
+			return true
+		}
+	}
+	return false
 }
 
 func benefitUsageWindows(windows []sdk.UsageWindow, benefit *sdk.UsageWindow, benefitIDs []string, benefitSetKnown bool, downshifted map[string]bool) []sdk.UsageWindow {
@@ -539,6 +602,21 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 		st.mu.Unlock()
 	}()
 
+	durable := hasDurableScope(stream, scope)
+	var readDay string
+	var persisted paidDownshiftSnapshot
+	var persistedErr error
+	if durable {
+		readDay = day
+		persisted, persistedErr = readPaidDownshift(ctx, stream, readDay)
+		if persistedErr != nil && ctx.Err() != nil {
+			return sdk.UsageResult{
+				Error:        persistedErr.Error(),
+				ReadDeferred: true,
+			}
+		}
+	}
+
 	statsURL := strings.TrimRight(station.Snap, "/") + "/snap-manager/v1/statistics/plugin"
 	status, statsText, ok := owner.signedRead(ctx, stream, statsURL, cred, map[string]string{
 		"Agent-Type": "PromptCenter",
@@ -549,6 +627,17 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 	}
 	var statsObj map[string]any
 	_ = json.Unmarshal([]byte(statsText), &statsObj)
+	if durable && persistedErr != nil {
+		result, _ := usageFromStatistics(statsObj, station)
+		if result.Error != "" {
+			return result
+		}
+		st.recordLatestPaidDenial(reading, day, result.Windows, owner.options.Now().UnixMilli())
+		return sdk.UsageResult{
+			Error:        persistedErr.Error(),
+			ReadDeferred: true,
+		}
+	}
 
 	var measured *sdk.UsageWindow
 	if station.OpenGW != "" {
@@ -585,21 +674,6 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 		return result
 	}
 	st.recordLatestPaidDenial(reading, day, result.Windows, owner.options.Now().UnixMilli())
-	durable := hasDurableScope(stream, scope)
-	var readDay string
-	var persisted paidDownshiftSnapshot
-	var persistedErr error
-	if durable {
-		readDay = beijingDay(owner.options.Now().UnixMilli())
-		persisted, persistedErr = readPaidDownshift(ctx, stream, readDay)
-		if persistedErr != nil {
-			st.recordLatestPaidDenial(reading, day, result.Windows, owner.options.Now().UnixMilli())
-			return sdk.UsageResult{
-				Error:        persistedErr.Error(),
-				ReadDeferred: true,
-			}
-		}
-	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	nowMs := owner.options.Now().UnixMilli()
@@ -617,8 +691,10 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 	}
 	latest := st.dailyRead == reading && sameDay
 	paidAdmitted, paidResetsAt := false, int64(0)
+	paidConfirmedExhausted := false
 	if latest {
 		paidAdmitted, paidResetsAt = paidWindowAvailability(result.Windows, nowMs)
+		paidConfirmedExhausted = paidWindowConfirmedExhausted(result.Windows, nowMs)
 		st.paidWindowDay = today
 		st.paidWindowAdmitted = paidAdmitted
 		st.paidWindowResetsAt = paidResetsAt
@@ -671,12 +747,21 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 				}
 			} else {
 				for id := range st.paidDownshiftStoredRegular {
-					wantDownshift[id] = true
+					if !st.hasRegular || st.regular[id] {
+						wantDownshift[id] = true
+					}
 				}
 			}
 		}
 	}
-	revokePaid := latest && !paidAdmitted && durable && persistedPaidAdmitted(persisted.hasExpiry, persisted.resetsAt, nowMs)
+	// A fresh exhaustion observation advances the version even when the
+	// stored record already denies paid admission. An older read that saw
+	// headroom under that version must not be allowed to restore admission.
+	revokePaid := latest && !paidAdmitted && durable &&
+		(persistedPaidAdmitted(persisted.hasExpiry, persisted.resetsAt, nowMs) ||
+			(station.OpenGW != "" && paidConfirmedExhausted))
+	readmitPaid := latest && paidAdmitted && durable && persistedFresh &&
+		persisted.hasRecord && (!persisted.hasExpiry || persisted.resetsAt != paidResetsAt)
 	var downshifted map[string]bool
 	if len(wantDownshift) > 0 {
 		if durable {
@@ -693,8 +778,10 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 				}
 				if needPersist {
 					merged := make(map[string]bool, len(persisted.models)+len(wantDownshift))
-					for id := range persisted.models {
-						merged[id] = true
+					if !readmitPaid {
+						for id := range persisted.models {
+							merged[id] = true
+						}
 					}
 					for id := range wantDownshift {
 						merged[id] = true
@@ -714,6 +801,14 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 		} else {
 			st.mergePaidDownshiftLocked(scope.Generation, today, wantDownshift, false, false, true, paidResetsAt)
 			downshifted = wantDownshift
+		}
+	} else if readmitPaid {
+		if payload, mErr := marshalPaidDownshift(today, nil, paidResetsAt); mErr == nil {
+			result.StateCAS = &sdk.StateCASRequest{
+				Key:     paidDownshiftStateKey,
+				Version: persisted.version,
+				Value:   payload,
+			}
 		}
 	} else if revokePaid {
 		if !persistedFresh {
@@ -755,6 +850,9 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 			Error:        "CodeArts paid admission revocation requires a fresh usage result",
 			ReadDeferred: true,
 		}
+	}
+	if result.StateCAS != nil && !usageResultAuthoritative(result) {
+		result.StateCAS = nil
 	}
 	if confirmed != nil {
 		reading.Window = confirmed
