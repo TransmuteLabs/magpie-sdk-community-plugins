@@ -90,15 +90,17 @@ type storedEntry struct {
 }
 
 type testHarness struct {
-	t        *testing.T
-	conn     net.Conn
-	enc      *json.Encoder
-	dec      *json.Decoder
-	seq      int
-	mu       sync.Mutex
-	state    map[string]storedEntry
-	replaced []json.RawMessage
-	events   []sdk.Frame
+	t            *testing.T
+	conn         net.Conn
+	enc          *json.Encoder
+	dec          *json.Decoder
+	seq          int
+	mu           sync.Mutex
+	state        map[string]storedEntry
+	replaced     []json.RawMessage
+	events       []sdk.Frame
+	onHostCall   func(method string)
+	failStateGet func(key string) *sdk.Error
 }
 
 func rawJSON(v any) json.RawMessage {
@@ -187,14 +189,27 @@ func (fixture *testHarness) invoke(method string, scope sdk.Scope, params any, c
 				fixture.t.Fatal(err)
 			}
 		case sdk.KindHostCall:
+			fixture.mu.Lock()
+			hook := fixture.onHostCall
+			fixture.mu.Unlock()
+			if hook != nil {
+				hook(frame.Method)
+			}
 			resFrame := sdk.Frame{Kind: sdk.KindHostResult, ID: frame.ID, Parent: id}
 			switch frame.Method {
 			case sdk.MethodStateGet:
 				var getReq sdk.StateGetRequest
 				_ = json.Unmarshal(frame.Params, &getReq)
 				fixture.mu.Lock()
+				failFn := fixture.failStateGet
 				ent, ok := fixture.state[getReq.Key]
 				fixture.mu.Unlock()
+				if failFn != nil {
+					if err := failFn(getReq.Key); err != nil {
+						resFrame.Error = err
+						break
+					}
+				}
 				if ok {
 					resFrame.Result = rawJSON(sdk.StateValue{Found: true, Version: fmt.Sprint(ent.version), Value: ent.body})
 				} else {
@@ -969,4 +984,1764 @@ func TestOfficeAceEndToEnd(t *testing.T) {
 	if cRes.Outcome != "claimed" || cRes.Credit == nil || *cRes.Credit != 50 {
 		t.Fatalf("expected OA checkin claimed, got %+v", cRes)
 	}
+}
+
+func applyUsageStateCAS(t *testing.T, fx *testHarness, req *sdk.StateCASRequest) {
+	t.Helper()
+	if req == nil {
+		t.Fatal("expected non-nil UsageResult.StateCAS")
+	}
+	if req.Key != paidDownshiftStateKey {
+		t.Fatalf("unexpected StateCAS key %q", req.Key)
+	}
+	fx.mu.Lock()
+	defer fx.mu.Unlock()
+	ent := fx.state[req.Key]
+	expected := fmt.Sprint(ent.version)
+	if req.Version != "" && req.Version != expected {
+		t.Fatalf("StateCAS version mismatch: got %q want %q", req.Version, expected)
+	}
+	ent.version++
+	ent.body = append(json.RawMessage(nil), req.Value...)
+	fx.state[req.Key] = ent
+}
+
+func findUsageWindow(windows []sdk.UsageWindow, name string) (sdk.UsageWindow, bool) {
+	for _, w := range windows {
+		if w.Name == name {
+			return w, true
+		}
+	}
+	return sdk.UsageWindow{}, false
+}
+
+func assertAdmissionHandoff(t *testing.T, label string, eFrame sdk.Frame, out []byte, chatCalls []string) {
+	t.Helper()
+	if eFrame.Error != nil {
+		t.Fatalf("%s: unexpected RPC error %v", label, eFrame.Error)
+	}
+	var eRes sdk.ExecuteResult
+	if err := json.Unmarshal(eFrame.Result, &eRes); err != nil {
+		t.Fatalf("%s: unmarshal execute result: %v", label, err)
+	}
+	if eRes.Outcome != "not-started" || eRes.Status != http.StatusTooManyRequests ||
+		eRes.Refusal == nil || eRes.Refusal.Facts.Phase != "admission" || len(out) != 0 || len(chatCalls) != 0 {
+		t.Fatalf("%s: expected admission handoff with 0 POSTs, got status=%d outcome=%q refusal=%+v bytes=%d calls=%v",
+			label, eRes.Status, eRes.Outcome, eRes.Refusal, len(out), chatCalls)
+	}
+}
+
+func TestCodeArtsPaidAdmissionAndCapDistinctionC33(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		now          = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) // 11:00 Beijing
+		statsBody    = `{"code":0,"data":{"package":{"name":"Free"},"metrics":[]}}`
+		balanceUsed  = int64(1000)
+		balanceLimit = int64(1000)
+		chatCalls    []string
+	)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	mod := NewModule(ModuleOptions{
+		Endpoints: testEndpoints(),
+		Now:       nowFn,
+		HTTPFactory: func(string) (Doer, func(), error) {
+			return testDoer(func(req *http.Request) (*http.Response, error) {
+				u := req.URL.String()
+				switch {
+				case strings.Contains(u, "/api/v1/gateway/config"):
+					return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}}`, "application/json", nil), nil
+				case strings.Contains(u, "/api/v1/benefit/claim"):
+					return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+				case strings.Contains(u, "/v1/model/builtin"):
+					return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"},{"model_id":"paid-only-model","model_name":"Paid Only"}]}`, "application/json", nil), nil
+				case strings.Contains(u, "/v1/agents"):
+					return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+				case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+					mu.Lock()
+					body := statsBody
+					mu.Unlock()
+					return makeResponse(200, body, "application/json", nil), nil
+				case strings.Contains(u, "/api/v1/user/tokens/balance"):
+					mu.Lock()
+					used := balanceUsed
+					lim := balanceLimit
+					mu.Unlock()
+					return makeResponse(200, fmt.Sprintf(`{"error_code":"0000","result":{"daily_tokens_used":%d,"daily_token_limit":%d}}`, used, lim), "application/json", nil), nil
+				case strings.Contains(u, "/api/v2/chat/completions"):
+					mu.Lock()
+					chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+					mu.Unlock()
+					return makeResponse(200, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+				default:
+					return makeResponse(404, `{}`, "application/json", nil), nil
+				}
+			}), func() {}, nil
+		},
+	})
+	fx := newTestHarness(t, mod)
+	cred := sampleSTSCred(t, "mainland")
+	scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-paid-gate", Generation: 1}
+
+	readUsage := func(rev string) sdk.UsageResult {
+		t.Helper()
+		uFrame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: rev}, &cred)
+		if uFrame.Error != nil {
+			t.Fatalf("usage rev=%s failed: %v", rev, uFrame.Error)
+		}
+		var uRes sdk.UsageResult
+		if err := json.Unmarshal(uFrame.Result, &uRes); err != nil {
+			t.Fatalf("unmarshal usage rev=%s: %v", rev, err)
+		}
+		return uRes
+	}
+	execAuto := func() (sdk.Frame, []byte) {
+		return fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    "deepseek-v4-flash-0731",
+			Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		}, &cred)
+	}
+	takeCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]string(nil), chatCalls...)
+		chatCalls = nil
+		return out
+	}
+
+	mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred)
+	if mFrame.Error != nil {
+		t.Fatalf("models failed: %v", mFrame.Error)
+	}
+
+	// 1. Free-only, aside-only, 100%-exhausted, and expired dated credit windows
+	// must not downshift, must keep bare models inside 免费额度.Models, and must fail closed.
+	blockedCases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "zero-credit",
+			body: `{"code":0,"data":{"package":{"name":"Free"},"metrics":[]}}`,
+		},
+		{
+			name: "aside-only-subpackage",
+			body: `{"code":0,"data":{"package":{"name":"Basic"},"metrics":[{"name":"usageBasicPackageCredit","package_credit_amount":500,"package_credit_remain":400}]}}`,
+		},
+		{
+			name: "exhausted-total-credit-no-end-date",
+			body: `{"code":0,"data":{"package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":0}]}}`,
+		},
+		{
+			name: "expired-dated-credit",
+			body: `{"code":0,"data":{"end_date":"2026-11-24T02:59:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`,
+		},
+	}
+	for idx, tc := range blockedCases {
+		mu.Lock()
+		statsBody = tc.body
+		balanceUsed = 1000
+		chatCalls = nil
+		mu.Unlock()
+		uRes := readUsage(fmt.Sprintf("%d", idx+1))
+		if uRes.StateCAS != nil {
+			t.Fatalf("%s: expected nil StateCAS without admitted paid window, got %+v", tc.name, uRes.StateCAS)
+		}
+		bw, ok := findUsageWindow(uRes.Windows, BenefitWindowLabel)
+		if !ok || !slices.Contains(bw.Models, "deepseek-v4-flash-0731") || !slices.Contains(bw.Models, "deepseek-v4-flash-0731:benefit") {
+			t.Fatalf("%s: expected bare and :benefit models to stay in 免费额度, got %+v", tc.name, uRes.Windows)
+		}
+		eFrame, out := execAuto()
+		assertAdmissionHandoff(t, tc.name, eFrame, out, takeCalls())
+	}
+
+	// 2. Distinguish plugin paid availability (Used < 100) from host named cap (e.g. 70%):
+	// at 总积分=80% (<100%) and 免费额度=100%, plugin still omits bare from 免费额度 so the
+	// host evaluates the 70% named cap on 总积分 rather than mislabeling bare under 免费额度.
+	mu.Lock()
+	statsBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":200}]}}`
+	balanceUsed = 1000
+	chatCalls = nil
+	mu.Unlock()
+	uRes80 := readUsage("10")
+	applyUsageStateCAS(t, fx, uRes80.StateCAS)
+	cw80, okCW := findUsageWindow(uRes80.Windows, creditMetricLabels[totalCreditMetric])
+	bw80, okBW := findUsageWindow(uRes80.Windows, BenefitWindowLabel)
+	if !okCW || cw80.Aside || cw80.Used != 80 || !slices.Contains(cw80.NotModels, "deepseek-v4-flash-0731:benefit") || slices.Contains(cw80.NotModels, "deepseek-v4-flash-0731") {
+		t.Fatalf("expected active 总积分 at 80%% covering bare and excluding :benefit, got %+v", cw80)
+	}
+	if !okBW || slices.Contains(bw80.Models, "deepseek-v4-flash-0731") || !slices.Contains(bw80.Models, "deepseek-v4-flash-0731:benefit") {
+		t.Fatalf("expected bare omitted from 免费额度 while :benefit remains, got %+v", bw80)
+	}
+
+	// 3. When 总积分 drops to 20% (below host cap), bare executes on the paid lane.
+	// An unchanged end_date skips redundant StateCAS; tightening end_date updates paid_resets_at.
+	mu.Lock()
+	statsBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+	balanceUsed = 1000
+	chatCalls = nil
+	mu.Unlock()
+	uResSameExpiry := readUsage("11")
+	if uResSameExpiry.StateCAS != nil {
+		t.Fatalf("expected already-latched model with unchanged expiry to skip redundant StateCAS, got %+v", uResSameExpiry.StateCAS)
+	}
+	mu.Lock()
+	statsBody = `{"code":0,"data":{"end_date":"2026-11-24T03:10:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+	mu.Unlock()
+	uRes20 := readUsage("12")
+	applyUsageStateCAS(t, fx, uRes20.StateCAS)
+	ePaid, _ := execAuto()
+	if ePaid.Error != nil {
+		t.Fatalf("expected paid execute without RPC error, got %v", ePaid.Error)
+	}
+	var paidRes sdk.ExecuteResult
+	_ = json.Unmarshal(ePaid.Result, &paidRes)
+	if calls := takeCalls(); paidRes.Status != 200 || !slices.Equal(calls, []string{""}) {
+		t.Fatalf("expected paid route on active 总积分, status=%d calls=%v", paidRes.Status, calls)
+	}
+
+	// 4. Same-day expiration of the dated credit window (now >= end_date) blocks paid execution
+	// even before the next Usage read, while the durable latch keeps benefit closed.
+	mu.Lock()
+	now = time.Date(2026, 11, 24, 3, 15, 0, 0, time.UTC)
+	mu.Unlock()
+	eExpired, expiredOut := execAuto()
+	assertAdmissionHandoff(t, "same-day-expired-credit", eExpired, expiredOut, takeCalls())
+
+	// 5. Mid-day disappearance of paid credits returns bare to 免费额度.Models (holding at 85% / cap 75%)
+	// and keeps execute fail-closed even if 免费额度 later drops to 50%.
+	mu.Lock()
+	statsBody = `{"code":0,"data":{"package":{"name":"Free"},"metrics":[]}}`
+	balanceUsed = 850
+	mu.Unlock()
+	uLost85 := readUsage("13")
+	if uLost85.StateCAS != nil {
+		t.Fatalf("expected nil StateCAS after mid-day credit loss, got %+v", uLost85.StateCAS)
+	}
+	bwLost, ok := findUsageWindow(uLost85.Windows, BenefitWindowLabel)
+	if !ok || !slices.Contains(bwLost.Models, "deepseek-v4-flash-0731") {
+		t.Fatalf("expected bare model back in 免费额度.Models after credit loss, got %+v", uLost85.Windows)
+	}
+	mu.Lock()
+	balanceUsed = 500
+	mu.Unlock()
+	_ = readUsage("14")
+	eLost50, lostOut := execAuto()
+	assertAdmissionHandoff(t, "mid-day-credit-loss-at-50pct", eLost50, lostOut, takeCalls())
+}
+
+func TestCodeArtsStaleDownshiftColdRestartAndNextDayRolloverC33(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		now          = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) // 11:00 Beijing
+		statsBody    = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+		balanceUsed  = int64(1000)
+		balanceFail  = false
+		advanceOnBal time.Time
+		chatCalls    []string
+	)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	makeMod := func() sdk.Module {
+		return NewModule(ModuleOptions{
+			Endpoints: testEndpoints(),
+			Now:       nowFn,
+			HTTPFactory: func(string) (Doer, func(), error) {
+				return testDoer(func(req *http.Request) (*http.Response, error) {
+					u := req.URL.String()
+					switch {
+					case strings.Contains(u, "/api/v1/gateway/config"):
+						return makeResponse(200, `{"result":{"models":[{"model_id":"glm-5.3-flash","model_name":"GLM 5.3 Flash"},{"model_id":"deepseek-v4.1-flash","model_name":"DeepSeek V4.1 Flash"},{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"},{"model_id":"deepseek-v4-pro-0813","model_name":"DeepSeek V4 Pro"},{"model_id":"custom-flash-2026","model_name":"Custom Flash"}]}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/benefit/claim"):
+						return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/model/builtin"):
+						return makeResponse(200, `{"builtinModels":[{"model_id":"glm-5.3-flash","model_name":"GLM 5.3 Flash"},{"model_id":"deepseek-v4.1-flash","model_name":"DeepSeek V4.1 Flash"},{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"},{"model_id":"deepseek-v4-pro-0813","model_name":"DeepSeek V4 Pro"},{"model_id":"custom-flash-2026","model_name":"Custom Flash"}]}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/agents"):
+						return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+					case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+						mu.Lock()
+						body := statsBody
+						mu.Unlock()
+						return makeResponse(200, body, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/user/tokens/balance"):
+						mu.Lock()
+						fail := balanceFail
+						used := balanceUsed
+						if !advanceOnBal.IsZero() {
+							now = advanceOnBal
+							advanceOnBal = time.Time{}
+						}
+						mu.Unlock()
+						if fail {
+							return makeResponse(502, `bad gateway`, "text/plain", nil), nil
+						}
+						return makeResponse(200, fmt.Sprintf(`{"error_code":"0000","result":{"daily_tokens_used":%d,"daily_token_limit":1000}}`, used), "application/json", nil), nil
+					case strings.Contains(u, "/api/v2/chat/completions"):
+						mu.Lock()
+						chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+						mu.Unlock()
+						return makeResponse(200, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+					default:
+						return makeResponse(404, `{}`, "application/json", nil), nil
+					}
+				}), func() {}, nil
+			},
+		})
+	}
+	cred := sampleSTSCred(t, "mainland")
+	scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-rollover", Generation: 1}
+	execModel := func(fx *testHarness, model string) (sdk.Frame, []byte) {
+		return fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    model,
+			Body:     rawJSON(map[string]any{"model": model, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		}, &cred)
+	}
+	readUsage := func(fx *testHarness, rev string) sdk.UsageResult {
+		t.Helper()
+		uFrame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: rev}, &cred)
+		if uFrame.Error != nil {
+			t.Fatalf("usage rev=%s failed: %v", rev, uFrame.Error)
+		}
+		var uRes sdk.UsageResult
+		if err := json.Unmarshal(uFrame.Result, &uRes); err != nil {
+			t.Fatalf("unmarshal usage rev=%s: %v", rev, err)
+		}
+		return uRes
+	}
+	takeCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]string(nil), chatCalls...)
+		chatCalls = nil
+		return out
+	}
+
+	// 1. Stale "上次已知：" balance at 100% after a late Models load must not emit StateCAS,
+	// must keep bare models in 免费额度.Models, and must not trigger unlatched paid execution.
+	fx := newTestHarness(t, makeMod())
+	uPreModels := readUsage(fx, "1")
+	if uPreModels.StateCAS != nil {
+		t.Fatalf("expected nil StateCAS before Models load, got %+v", uPreModels.StateCAS)
+	}
+	if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+		t.Fatalf("models failed: %v", mFrame.Error)
+	}
+	mu.Lock()
+	balanceFail = true
+	mu.Unlock()
+	uStale := readUsage(fx, "2")
+	if uStale.StateCAS != nil {
+		t.Fatalf("stale balance unexpectedly emitted StateCAS: %+v", uStale.StateCAS)
+	}
+	bwStale, ok := findUsageWindow(uStale.Windows, BenefitWindowLabel)
+	if !ok || !strings.HasPrefix(bwStale.Display, "上次已知：") || bwStale.AsOf != 0 || !slices.Contains(bwStale.Models, "deepseek-v4-flash-0731") {
+		t.Fatalf("expected stale 免费额度 to preserve cap hold without downshifting bare model, got %+v", uStale.Windows)
+	}
+	eStale, staleOut := execModel(fx, "deepseek-v4-flash-0731")
+	assertAdmissionHandoff(t, "stale-100pct-unlatched", eStale, staleOut, takeCalls())
+
+	// 2. Fresh 100% commits durable latch for all fallback models plus custom-flash-2026.
+	mu.Lock()
+	balanceFail = false
+	balanceUsed = 1000
+	mu.Unlock()
+	uCommit := readUsage(fx, "3")
+	applyUsageStateCAS(t, fx, uCommit.StateCAS)
+
+	// 3. Cold restart: Usage before Models preserves 免费额度 window and :benefit alias isolation
+	// on both 免费额度.Models and 总积分.NotModels even when every fallback model is downshifted.
+	copyState := func(dst, src *testHarness) {
+		src.mu.Lock()
+		defer src.mu.Unlock()
+		dst.mu.Lock()
+		defer dst.mu.Unlock()
+		for k, v := range src.state {
+			dst.state[k] = storedEntry{version: v.version, body: append(json.RawMessage(nil), v.body...)}
+		}
+	}
+	fxColdUsage := newTestHarness(t, makeMod())
+	copyState(fxColdUsage, fx)
+	mu.Lock()
+	balanceUsed = 850
+	mu.Unlock()
+	uCold := readUsage(fxColdUsage, "4")
+	cwCold, okCW := findUsageWindow(uCold.Windows, creditMetricLabels[totalCreditMetric])
+	bwCold, okBW := findUsageWindow(uCold.Windows, BenefitWindowLabel)
+	if !okCW || !okBW {
+		t.Fatalf("expected both 总积分 and 免费额度 after cold-restart Usage before Models, got %+v", uCold.Windows)
+	}
+	for _, id := range append(append([]string(nil), benefitModelFallback...), "custom-flash-2026") {
+		alias := benefitModelID(id)
+		if slices.Contains(bwCold.Models, id) {
+			t.Fatalf("cold-restart Usage kept downshifted bare %q in 免费额度.Models: %+v", id, bwCold.Models)
+		}
+		if !slices.Contains(bwCold.Models, alias) || !slices.Contains(cwCold.NotModels, alias) {
+			t.Fatalf("cold-restart Usage missing alias %q isolation: benefit=%+v creditNot=%+v", alias, bwCold.Models, cwCold.NotModels)
+		}
+	}
+
+	// Cold restart before Models and before Usage still routes latched bare model on paid lane.
+	fxColdExec := newTestHarness(t, makeMod())
+	copyState(fxColdExec, fx)
+	eColdPaid, _ := execModel(fxColdExec, "deepseek-v4-flash-0731")
+	if eColdPaid.Error != nil {
+		t.Fatalf("cold-restart latched execute RPC error: %v", eColdPaid.Error)
+	}
+	var coldPaidRes sdk.ExecuteResult
+	_ = json.Unmarshal(eColdPaid.Result, &coldPaidRes)
+	if calls := takeCalls(); coldPaidRes.Status != 200 || !slices.Equal(calls, []string{""}) {
+		t.Fatalf("expected cold-restart latched execute on paid lane, status=%d calls=%v", coldPaidRes.Status, calls)
+	}
+
+	// 4. Midnight-straddling Usage started on Day D (23:59:58 Beijing) and finishing on Day D+1
+	// (00:00:02 Beijing) must not stamp Day D's credit observation onto Day D+1 or downshift.
+	fxMid := newTestHarness(t, makeMod())
+	mu.Lock()
+	now = time.Date(2026, 11, 24, 15, 59, 58, 0, time.UTC) // 23:59:58 Beijing
+	statsBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+	balanceUsed = 1000
+	mu.Unlock()
+	if mFrame, _ := fxMid.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+		t.Fatalf("midnight models failed: %v", mFrame.Error)
+	}
+	mu.Lock()
+	advanceOnBal = time.Date(2026, 11, 24, 16, 0, 2, 0, time.UTC) // 00:00:02 Beijing (2026-11-25)
+	mu.Unlock()
+	uStraddle := readUsage(fxMid, "5")
+	if uStraddle.StateCAS != nil {
+		t.Fatalf("midnight-straddling read unexpectedly emitted StateCAS: %+v", uStraddle.StateCAS)
+	}
+	bwStraddle, ok := findUsageWindow(uStraddle.Windows, BenefitWindowLabel)
+	if !ok || !slices.Contains(bwStraddle.Models, "deepseek-v4-flash-0731") {
+		t.Fatalf("midnight-straddling read mislabeled bare model out of 免费额度: %+v", uStraddle.Windows)
+	}
+
+	// 5. Next-day rollover on fx (which held Day D's latch and Day D's paidWindowAdmitted=true):
+	// Day D's latch and dated credit observation cannot mislabel Day D+1 onto paid or reopen
+	// paid routing once Day D+1 has no active credit window.
+	mu.Lock()
+	now = time.Date(2026, 11, 25, 1, 0, 0, 0, time.UTC) // 09:00 Beijing next day
+	balanceUsed = 850
+	mu.Unlock()
+	uNext85 := readUsage(fx, "6")
+	if uNext85.StateCAS != nil {
+		t.Fatalf("next day at 85%% unexpectedly emitted StateCAS: %+v", uNext85.StateCAS)
+	}
+	bwNext85, ok := findUsageWindow(uNext85.Windows, BenefitWindowLabel)
+	if !ok || !slices.Contains(bwNext85.Models, "deepseek-v4-flash-0731") {
+		t.Fatalf("Day D latch mislabeled Day D+1 bare model at 85%% out of 免费额度: %+v", uNext85.Windows)
+	}
+	eNextDayBen, _ := execModel(fx, "deepseek-v4-flash-0731")
+	if eNextDayBen.Error != nil {
+		t.Fatalf("next-day benefit execute RPC error: %v", eNextDayBen.Error)
+	}
+	var nextDayBenRes sdk.ExecuteResult
+	_ = json.Unmarshal(eNextDayBen.Result, &nextDayBenRes)
+	if calls := takeCalls(); nextDayBenRes.Status != 200 || !slices.Equal(calls, []string{"benefit"}) {
+		t.Fatalf("expected next-day bare request to reopen benefit cleanly, status=%d calls=%v", nextDayBenRes.Status, calls)
+	}
+	mu.Lock()
+	statsBody = `{"code":0,"data":{"end_date":"2026-11-24T16:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+	balanceUsed = 1000
+	mu.Unlock()
+	uNextExpired := readUsage(fx, "7")
+	if uNextExpired.StateCAS != nil {
+		t.Fatalf("next day with expired Day D end_date unexpectedly emitted StateCAS: %+v", uNextExpired.StateCAS)
+	}
+	bwNext, ok := findUsageWindow(uNextExpired.Windows, BenefitWindowLabel)
+	if !ok || !slices.Contains(bwNext.Models, "deepseek-v4-flash-0731") {
+		t.Fatalf("next day with expired Day D credit must keep bare in 免费额度.Models, got %+v", uNextExpired.Windows)
+	}
+	eNextBlocked, nextBlockedOut := execModel(fx, "deepseek-v4-flash-0731")
+	assertAdmissionHandoff(t, "next-day-expired-credit", eNextBlocked, nextBlockedOut, takeCalls())
+}
+
+func (fixture *testHarness) invokeTwoUsage(scope sdk.Scope, revA, revB string, cred *CodeArtsCredential, readyForB <-chan struct{}, aDone, bDone chan struct{}) (sdk.UsageResult, sdk.UsageResult) {
+	fixture.t.Helper()
+	fixture.seq++
+	idA := fmt.Sprintf("call-%d", fixture.seq)
+	fixture.seq++
+	idB := fmt.Sprintf("call-%d", fixture.seq)
+
+	scopeA := scope
+	scopeA.Plugin = ModuleID
+	scopeA.Operation = idA
+	reqA := sdk.Frame{Kind: "call", ID: idA, Method: sdk.MethodProviderUsage, Scope: scopeA, Params: rawJSON(sdk.UsageRequest{Revision: revA})}
+	if cred != nil {
+		reqA.Auth = rawJSON(cred)
+	}
+
+	scopeB := scope
+	scopeB.Plugin = ModuleID
+	scopeB.Operation = idB
+	reqB := sdk.Frame{Kind: "call", ID: idB, Method: sdk.MethodProviderUsage, Scope: scopeB, Params: rawJSON(sdk.UsageRequest{Revision: revB})}
+	if cred != nil {
+		reqB.Auth = rawJSON(cred)
+	}
+
+	fixture.conn.SetDeadline(time.Now().Add(10 * time.Second))
+	var encMu sync.Mutex
+	encode := func(f sdk.Frame) error {
+		encMu.Lock()
+		defer encMu.Unlock()
+		return fixture.enc.Encode(f)
+	}
+	if err := encode(reqA); err != nil {
+		fixture.t.Fatal(err)
+	}
+	sendErr := make(chan error, 1)
+	go func() {
+		<-readyForB
+		sendErr <- encode(reqB)
+	}()
+
+	results := map[string]sdk.Frame{}
+	for len(results) < 2 {
+		var frame sdk.Frame
+		if err := fixture.dec.Decode(&frame); err != nil {
+			fixture.t.Fatalf("decode during concurrent usage: %v", err)
+		}
+		switch frame.Kind {
+		case sdk.KindHostCall:
+			resFrame := sdk.Frame{Kind: sdk.KindHostResult, ID: frame.ID, Parent: frame.Parent}
+			switch frame.Method {
+			case sdk.MethodStateGet:
+				var getReq sdk.StateGetRequest
+				_ = json.Unmarshal(frame.Params, &getReq)
+				fixture.mu.Lock()
+				failFn := fixture.failStateGet
+				ent, ok := fixture.state[getReq.Key]
+				fixture.mu.Unlock()
+				if failFn != nil {
+					if err := failFn(getReq.Key); err != nil {
+						resFrame.Error = err
+						break
+					}
+				}
+				if ok {
+					resFrame.Result = rawJSON(sdk.StateValue{Found: true, Version: fmt.Sprint(ent.version), Value: ent.body})
+				} else {
+					resFrame.Result = rawJSON(sdk.StateValue{Found: false, Version: "0"})
+				}
+			case sdk.MethodStateCAS:
+				var casReq sdk.StateCASRequest
+				_ = json.Unmarshal(frame.Params, &casReq)
+				fixture.mu.Lock()
+				ent := fixture.state[casReq.Key]
+				expected := fmt.Sprint(ent.version)
+				if casReq.Version == "" || casReq.Version == expected {
+					ent.version++
+					ent.body = append(json.RawMessage(nil), casReq.Value...)
+					fixture.state[casReq.Key] = ent
+					resFrame.Result = rawJSON(sdk.StateCASResult{Swapped: true, Version: fmt.Sprint(ent.version)})
+				} else {
+					resFrame.Result = rawJSON(sdk.StateCASResult{Swapped: false, Version: expected})
+				}
+				fixture.mu.Unlock()
+			case sdk.MethodNetworkProxy:
+				resFrame.Result = rawJSON(sdk.NetworkProxyResult{})
+			default:
+				resFrame.Error = &sdk.Error{Code: "unsupported", Message: "unexpected host call " + frame.Method}
+			}
+			if err := encode(resFrame); err != nil {
+				fixture.t.Fatal(err)
+			}
+		case sdk.KindResult:
+			results[frame.ID] = frame
+			if frame.ID == idA && aDone != nil {
+				close(aDone)
+			}
+			if frame.ID == idB && bDone != nil {
+				close(bDone)
+			}
+		default:
+			fixture.t.Fatalf("unexpected frame kind %q during concurrent usage", frame.Kind)
+		}
+	}
+	if err := <-sendErr; err != nil {
+		fixture.t.Fatal(err)
+	}
+
+	decodeUsage := func(label string, f sdk.Frame) sdk.UsageResult {
+		if f.Error != nil {
+			fixture.t.Fatalf("%s: unexpected RPC error %v", label, f.Error)
+		}
+		var res sdk.UsageResult
+		if err := json.Unmarshal(f.Result, &res); err != nil {
+			fixture.t.Fatalf("%s: unmarshal usage result: %v", label, err)
+		}
+		return res
+	}
+	return decodeUsage("usageA", results[idA]), decodeUsage("usageB", results[idB])
+}
+
+func TestCodeArtsConcurrentStaleUsageDeferredC33(t *testing.T) {
+	cred := sampleSTSCred(t, "mainland")
+	scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-concurrent-usage", Generation: 1}
+
+	// Subcase A: Reader A sees active paid credits, gets superseded by in-flight Reader B
+	// (which sees missing paid credits), and finishes before Reader B. Reader A must return
+	// ReadDeferred=true with nil StateCAS and no windows, without poisoning paid admission.
+	t.Run("superseded-while-newer-in-flight", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			now       = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
+			statsSeq  int
+			chatCalls []string
+		)
+		aInStats := make(chan struct{})
+		bEnteredStats := make(chan struct{})
+		aDone := make(chan struct{})
+		mod := NewModule(ModuleOptions{
+			Endpoints: testEndpoints(),
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return now
+			},
+			HTTPFactory: func(string) (Doer, func(), error) {
+				return testDoer(func(req *http.Request) (*http.Response, error) {
+					u := req.URL.String()
+					switch {
+					case strings.Contains(u, "/api/v1/gateway/config"):
+						return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/benefit/claim"):
+						return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/model/builtin"):
+						return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/agents"):
+						return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+					case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+						mu.Lock()
+						statsSeq++
+						seq := statsSeq
+						mu.Unlock()
+						switch seq {
+						case 1:
+							// Prime fresh 100% daily balance with no paid credits.
+							return makeResponse(200, `{"code":0,"data":{"package":{"name":"Free"},"metrics":[]}}`, "application/json", nil), nil
+						case 2:
+							// Reader A: stale read sees active paid credits, waits until Reader B supersedes st.dailyRead.
+							close(aInStats)
+							<-bEnteredStats
+							return makeResponse(200, `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`, "application/json", nil), nil
+						default:
+							// Reader B: supersedes st.dailyRead, lets Reader A finish first, then returns missing paid credits.
+							close(bEnteredStats)
+							<-aDone
+							return makeResponse(200, `{"code":0,"data":{"package":{"name":"Free"},"metrics":[]}}`, "application/json", nil), nil
+						}
+					case strings.Contains(u, "/api/v1/user/tokens/balance"):
+						return makeResponse(200, `{"error_code":"0000","result":{"daily_tokens_used":1000,"daily_token_limit":1000}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v2/chat/completions"):
+						mu.Lock()
+						chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+						mu.Unlock()
+						return makeResponse(200, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+					default:
+						return makeResponse(404, `{}`, "application/json", nil), nil
+					}
+				}), func() {}, nil
+			},
+		})
+		fx := newTestHarness(t, mod)
+		if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models failed: %v", mFrame.Error)
+		}
+		// Prime st.daily with fresh 100% benefit window.
+		if uPrime, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: "1"}, &cred); uPrime.Error != nil {
+			t.Fatalf("prime usage failed: %v", uPrime.Error)
+		}
+
+		resA, resB := fx.invokeTwoUsage(scope, "2", "3", &cred, aInStats, aDone, nil)
+		if !resA.ReadDeferred || resA.StateCAS != nil || len(resA.Windows) != 0 || resA.Revision != "2" {
+			t.Fatalf("stale Reader A must defer without StateCAS or windows, got %+v", resA)
+		}
+		if resB.ReadDeferred || resB.StateCAS != nil || resB.Revision != "3" {
+			t.Fatalf("newer Reader B must succeed without StateCAS, got %+v", resB)
+		}
+		bwB, ok := findUsageWindow(resB.Windows, BenefitWindowLabel)
+		if !ok || !slices.Contains(bwB.Models, "deepseek-v4-flash-0731") {
+			t.Fatalf("Reader B must keep bare model in 免费额度.Models, got %+v", resB.Windows)
+		}
+		eFrame, out := fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    "deepseek-v4-flash-0731",
+			Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		}, &cred)
+		mu.Lock()
+		calls := append([]string(nil), chatCalls...)
+		mu.Unlock()
+		assertAdmissionHandoff(t, "post-concurrent-stale-usage", eFrame, out, calls)
+	})
+
+	// Subcase B: Reader A fetches unbounded paid credits, Reader B finishes first with a dated
+	// paid window expiring at 03:10, clock advances past 03:10, and Reader A resumes. Reader A
+	// must return ReadDeferred=true with nil StateCAS and must not overwrite the expired window.
+	t.Run("superseded-after-newer-dated-window-expired", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			now       = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
+			statsSeq  int
+			chatCalls []string
+		)
+		aInStats := make(chan struct{})
+		bDone := make(chan struct{})
+		mod := NewModule(ModuleOptions{
+			Endpoints: testEndpoints(),
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return now
+			},
+			HTTPFactory: func(string) (Doer, func(), error) {
+				return testDoer(func(req *http.Request) (*http.Response, error) {
+					u := req.URL.String()
+					switch {
+					case strings.Contains(u, "/api/v1/gateway/config"):
+						return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/benefit/claim"):
+						return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/model/builtin"):
+						return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/agents"):
+						return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+					case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+						mu.Lock()
+						statsSeq++
+						seq := statsSeq
+						mu.Unlock()
+						if seq == 1 {
+							// Reader A: unbounded paid credits, held until Reader B finishes and expires.
+							close(aInStats)
+							<-bDone
+							mu.Lock()
+							now = time.Date(2026, 11, 24, 3, 15, 0, 0, time.UTC)
+							mu.Unlock()
+							return makeResponse(200, `{"code":0,"data":{"package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`, "application/json", nil), nil
+						}
+						// Reader B: dated paid credits expiring at 03:10:00Z.
+						return makeResponse(200, `{"code":0,"data":{"end_date":"2026-11-24T03:10:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/user/tokens/balance"):
+						return makeResponse(200, `{"error_code":"0000","result":{"daily_tokens_used":1000,"daily_token_limit":1000}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v2/chat/completions"):
+						mu.Lock()
+						chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+						mu.Unlock()
+						return makeResponse(200, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+					default:
+						return makeResponse(404, `{}`, "application/json", nil), nil
+					}
+				}), func() {}, nil
+			},
+		})
+		fx := newTestHarness(t, mod)
+		if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models failed: %v", mFrame.Error)
+		}
+		resA, resB := fx.invokeTwoUsage(scope, "10", "11", &cred, aInStats, nil, bDone)
+		if !resA.ReadDeferred || resA.StateCAS != nil || len(resA.Windows) != 0 {
+			t.Fatalf("stale Reader A after expiry must defer without StateCAS or windows, got %+v", resA)
+		}
+		if resB.ReadDeferred || resB.StateCAS == nil {
+			t.Fatalf("newer Reader B at 03:00 should emit StateCAS, got %+v", resB)
+		}
+		applyUsageStateCAS(t, fx, resB.StateCAS)
+		eFrame, out := fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    "deepseek-v4-flash-0731",
+			Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		}, &cred)
+		mu.Lock()
+		calls := append([]string(nil), chatCalls...)
+		mu.Unlock()
+		assertAdmissionHandoff(t, "expired-newer-not-overwritten-by-stale-A", eFrame, out, calls)
+	})
+}
+
+func TestCodeArtsLegacyRetryMemoAndPaidOnlyDispatchC33(t *testing.T) {
+	var (
+		mu                sync.Mutex
+		now               = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
+		statsBody         = `{"code":0,"data":{"package":{"name":"Free"},"metrics":[]}}`
+		refuseBenefitCode string
+		chatCalls         []string
+	)
+	mod := NewModule(ModuleOptions{
+		Endpoints: testEndpoints(),
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		},
+		HTTPFactory: func(string) (Doer, func(), error) {
+			return testDoer(func(req *http.Request) (*http.Response, error) {
+				u := req.URL.String()
+				switch {
+				case strings.Contains(u, "/api/v1/gateway/config"):
+					return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"},{"model_id":"glm-5.3-flash","model_name":"GLM 5.3 Flash"}]}}`, "application/json", nil), nil
+				case strings.Contains(u, "/api/v1/benefit/claim"):
+					return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+				case strings.Contains(u, "/v1/model/builtin"):
+					return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"},{"model_id":"glm-5.3-flash","model_name":"GLM 5.3 Flash"},{"model_id":"paid-only-model","model_name":"Paid Only"}]}`, "application/json", nil), nil
+				case strings.Contains(u, "/v1/agents"):
+					return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+				case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+					mu.Lock()
+					body := statsBody
+					mu.Unlock()
+					return makeResponse(200, body, "application/json", nil), nil
+				case strings.Contains(u, "/api/v1/user/tokens/balance"):
+					return makeResponse(200, `{"error_code":"0000","result":{"daily_tokens_used":200,"daily_token_limit":1000}}`, "application/json", nil), nil
+				case strings.Contains(u, "/api/v2/chat/completions"):
+					mt := req.Header.Get("maas_type")
+					mu.Lock()
+					chatCalls = append(chatCalls, mt)
+					refuse := refuseBenefitCode
+					mu.Unlock()
+					if mt == "benefit" && refuse != "" {
+						return makeResponse(404, fmt.Sprintf(`{"error_code":%q,"error_msg":"benefit not found"}`, refuse), "application/json", nil), nil
+					}
+					return makeResponse(200, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+				default:
+					return makeResponse(404, `{}`, "application/json", nil), nil
+				}
+			}), func() {}, nil
+		},
+	})
+	fx := newTestHarness(t, mod)
+	cred := sampleSTSCred(t, "mainland")
+	scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-legacy-retry", Generation: 1}
+	execModel := func(model string) (sdk.Frame, []byte) {
+		return fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    model,
+			Body:     rawJSON(map[string]any{"model": model, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		}, &cred)
+	}
+	takeCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]string(nil), chatCalls...)
+		chatCalls = nil
+		return out
+	}
+
+	// 1. Purely paid-only model dispatches normally before Models/Usage and after missing paid Usage.
+	ePaidCold, _ := execModel("paid-only-model")
+	var rPaidCold sdk.ExecuteResult
+	_ = json.Unmarshal(ePaidCold.Result, &rPaidCold)
+	if ePaidCold.Error != nil || rPaidCold.Status != 200 || !slices.Equal(takeCalls(), []string{""}) {
+		t.Fatalf("cold paid-only model must dispatch normally, err=%v res=%+v", ePaidCold.Error, rPaidCold)
+	}
+	if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+		t.Fatalf("models failed: %v", mFrame.Error)
+	}
+	if uFrame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: "1"}, &cred); uFrame.Error != nil {
+		t.Fatalf("usage failed: %v", uFrame.Error)
+	}
+	ePaidAfter, _ := execModel("paid-only-model")
+	var rPaidAfter sdk.ExecuteResult
+	_ = json.Unmarshal(ePaidAfter.Result, &rPaidAfter)
+	if ePaidAfter.Error != nil || rPaidAfter.Status != 200 || !slices.Equal(takeCalls(), []string{""}) {
+		t.Fatalf("paid-only model must keep normal dispatch after Usage, err=%v res=%+v", ePaidAfter.Error, rPaidAfter)
+	}
+
+	// 2. Legacy noBenefitChannel refusal on bare benefit model without confirmed paid headroom
+	// must NOT retry paid (only the initial benefit POST) and must hand off.
+	mu.Lock()
+	refuseBenefitCode = "InferHub.APIG.0101.404"
+	mu.Unlock()
+	eRefuse, outRefuse := execModel("deepseek-v4-flash-0731")
+	var rRefuse sdk.ExecuteResult
+	_ = json.Unmarshal(eRefuse.Result, &rRefuse)
+	callsRefuse := takeCalls()
+	if rRefuse.Outcome != "not-started" || rRefuse.Status != http.StatusTooManyRequests ||
+		rRefuse.Refusal == nil || rRefuse.Refusal.Facts.Phase != "admission" || len(outRefuse) != 0 ||
+		!slices.Equal(callsRefuse, []string{"benefit"}) {
+		t.Fatalf("legacy retry without paid headroom must fail closed after benefit refusal, res=%+v calls=%v", rRefuse, callsRefuse)
+	}
+
+	// 3. Subsequent bare request hits st.noBenefit memo and fails closed with 0 POSTs.
+	eMemo, outMemo := execModel("deepseek-v4-flash-0731")
+	assertAdmissionHandoff(t, "legacy-noBenefit-memo-without-paid", eMemo, outMemo, takeCalls())
+
+	// 4. Alias refusal memo (st.aliasRefusals) also fails closed when paid headroom is absent.
+	mu.Lock()
+	refuseBenefitCode = "InferHub.4004.200"
+	mu.Unlock()
+	eAlias, _ := execModel("glm-5.3-flash:benefit")
+	var rAlias sdk.ExecuteResult
+	_ = json.Unmarshal(eAlias.Result, &rAlias)
+	if rAlias.Status != 404 || !slices.Equal(takeCalls(), []string{"benefit"}) {
+		t.Fatalf("expected 404 on :benefit alias refusal, res=%+v", rAlias)
+	}
+	eAliasMemo, outAliasMemo := execModel("glm-5.3-flash")
+	assertAdmissionHandoff(t, "aliasRefusals-memo-without-paid", eAliasMemo, outAliasMemo, takeCalls())
+
+	// 5. Once Usage confirms active paid headroom, memoized benefit->paid transitions succeed.
+	mu.Lock()
+	statsBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+	refuseBenefitCode = ""
+	mu.Unlock()
+	if uFrame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: "2"}, &cred); uFrame.Error != nil {
+		t.Fatalf("paid usage failed: %v", uFrame.Error)
+	}
+	eMemoPaid, _ := execModel("deepseek-v4-flash-0731")
+	var rMemoPaid sdk.ExecuteResult
+	_ = json.Unmarshal(eMemoPaid.Result, &rMemoPaid)
+	if rMemoPaid.Status != 200 || !slices.Equal(takeCalls(), []string{""}) {
+		t.Fatalf("expected paid dispatch after confirmed headroom, res=%+v", rMemoPaid)
+	}
+}
+
+func TestCodeArtsColdFallbackAliasesAndPersistedLatchExpiryC33(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		now         = time.Date(2026, 11, 24, 3, 15, 0, 0, time.UTC)
+		statsBody   = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+		balanceUsed = int64(200)
+		chatCalls   []string
+	)
+	makeMod := func() sdk.Module {
+		return NewModule(ModuleOptions{
+			Endpoints: testEndpoints(),
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return now
+			},
+			HTTPFactory: func(string) (Doer, func(), error) {
+				return testDoer(func(req *http.Request) (*http.Response, error) {
+					u := req.URL.String()
+					switch {
+					case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+						mu.Lock()
+						body := statsBody
+						mu.Unlock()
+						return makeResponse(200, body, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/user/tokens/balance"):
+						mu.Lock()
+						used := balanceUsed
+						mu.Unlock()
+						return makeResponse(200, fmt.Sprintf(`{"error_code":"0000","result":{"daily_tokens_used":%d,"daily_token_limit":1000}}`, used), "application/json", nil), nil
+					case strings.Contains(u, "/api/v2/chat/completions"):
+						mu.Lock()
+						chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+						mu.Unlock()
+						return makeResponse(200, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+					default:
+						return makeResponse(404, `{}`, "application/json", nil), nil
+					}
+				}), func() {}, nil
+			},
+		})
+	}
+	cred := sampleSTSCred(t, "mainland")
+	scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-cold-alias-expiry", Generation: 1}
+	takeCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]string(nil), chatCalls...)
+		chatCalls = nil
+		return out
+	}
+
+	// 1. Cold Usage before Models with empty downshifted set still isolates every fallback
+	// :benefit alias in 总积分.NotModels and 免费额度.Models.
+	fxColdEmpty := newTestHarness(t, makeMod())
+	uFrame, _ := fxColdEmpty.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: "1"}, &cred)
+	if uFrame.Error != nil {
+		t.Fatalf("cold usage failed: %v", uFrame.Error)
+	}
+	var uCold sdk.UsageResult
+	_ = json.Unmarshal(uFrame.Result, &uCold)
+	cw, okCW := findUsageWindow(uCold.Windows, creditMetricLabels[totalCreditMetric])
+	bw, okBW := findUsageWindow(uCold.Windows, BenefitWindowLabel)
+	if !okCW || !okBW {
+		t.Fatalf("expected 总积分 and 免费额度 on cold Usage, got %+v", uCold.Windows)
+	}
+	for _, id := range benefitModelFallback {
+		alias := benefitModelID(id)
+		if !slices.Contains(cw.NotModels, alias) || !slices.Contains(bw.Models, alias) || !slices.Contains(bw.Models, id) {
+			t.Fatalf("cold Usage missing fallback isolation for %q: creditNot=%+v benefitModels=%+v", id, cw.NotModels, bw.Models)
+		}
+	}
+
+	// 2. Cold restart with expired persisted v3 latch (paid_resets_at <= now) fails closed before Usage.
+	fxExpired := newTestHarness(t, makeMod())
+	expiredAt := time.Date(2026, 11, 24, 3, 10, 0, 0, time.UTC).UnixMilli()
+	expiredRaw, err := marshalPaidDownshift("2026-11-24", map[string]bool{"deepseek-v4-flash-0731": true}, expiredAt)
+	if err != nil {
+		t.Fatalf("marshal expired latch: %v", err)
+	}
+	fxExpired.mu.Lock()
+	fxExpired.state[paidDownshiftStateKey] = storedEntry{version: 1, body: expiredRaw}
+	fxExpired.mu.Unlock()
+	eExpired, outExpired := fxExpired.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+		Protocol: "chat",
+		Model:    "deepseek-v4-flash-0731",
+		Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+	}, &cred)
+	assertAdmissionHandoff(t, "cold-restart-expired-persisted-latch", eExpired, outExpired, takeCalls())
+
+	// 3. Cold restart with legacy persisted record lacking paid_resets_at fails closed before Usage,
+	// then upgrades via StateCAS on the first confirming Usage read and admits paid execution.
+	fxLegacy := newTestHarness(t, makeMod())
+	fxLegacy.mu.Lock()
+	fxLegacy.state[paidDownshiftStateKey] = storedEntry{
+		version: 1,
+		body:    json.RawMessage(`{"day":"2026-11-24","regular_models":["deepseek-v4-flash-0731"]}`),
+	}
+	fxLegacy.mu.Unlock()
+	eLegacy, outLegacy := fxLegacy.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+		Protocol: "chat",
+		Model:    "deepseek-v4-flash-0731",
+		Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+	}, &cred)
+	assertAdmissionHandoff(t, "cold-restart-legacy-record-without-expiry", eLegacy, outLegacy, takeCalls())
+
+	uLegacyFrame, _ := fxLegacy.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: "2"}, &cred)
+	if uLegacyFrame.Error != nil {
+		t.Fatalf("legacy upgrade usage failed: %v", uLegacyFrame.Error)
+	}
+	var uLegacy sdk.UsageResult
+	_ = json.Unmarshal(uLegacyFrame.Result, &uLegacy)
+	applyUsageStateCAS(t, fxLegacy, uLegacy.StateCAS)
+	eUpgraded, _ := fxLegacy.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+		Protocol: "chat",
+		Model:    "deepseek-v4-flash-0731",
+		Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+	}, &cred)
+	var rUpgraded sdk.ExecuteResult
+	_ = json.Unmarshal(eUpgraded.Result, &rUpgraded)
+	if eUpgraded.Error != nil || rUpgraded.Status != 200 || !slices.Equal(takeCalls(), []string{""}) {
+		t.Fatalf("expected paid execution after confirming legacy record, err=%v res=%+v", eUpgraded.Error, rUpgraded)
+	}
+}
+
+func TestCodeArtsCrossMidnightSupersededUsageC33(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		now         = time.Date(2026, 11, 24, 15, 59, 58, 0, time.UTC) // 23:59:58 Beijing (Day D)
+		statsSeq    int
+		balanceUsed = int64(1000)
+		chatCalls   []string
+	)
+	aInStats := make(chan struct{})
+	bEnteredStats := make(chan struct{})
+	aDone := make(chan struct{})
+	mod := NewModule(ModuleOptions{
+		Endpoints: testEndpoints(),
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		},
+		HTTPFactory: func(string) (Doer, func(), error) {
+			return testDoer(func(req *http.Request) (*http.Response, error) {
+				u := req.URL.String()
+				switch {
+				case strings.Contains(u, "/api/v1/gateway/config"):
+					return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}}`, "application/json", nil), nil
+				case strings.Contains(u, "/api/v1/benefit/claim"):
+					return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+				case strings.Contains(u, "/v1/model/builtin"):
+					return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}`, "application/json", nil), nil
+				case strings.Contains(u, "/v1/agents"):
+					return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+				case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+					mu.Lock()
+					statsSeq++
+					seq := statsSeq
+					mu.Unlock()
+					if seq == 1 {
+						// Reader A starts on Day D, then clock crosses 00:00 Beijing before Reader B begins.
+						mu.Lock()
+						now = time.Date(2026, 11, 24, 16, 0, 2, 0, time.UTC) // 00:00:02 Beijing (Day D+1)
+						balanceUsed = 100
+						mu.Unlock()
+						close(aInStats)
+						<-bEnteredStats
+						return makeResponse(200, `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`, "application/json", nil), nil
+					}
+					// Reader B supersedes st.dailyRead on Day D+1 and waits for Reader A to finish first.
+					close(bEnteredStats)
+					<-aDone
+					return makeResponse(200, `{"code":0,"data":{"package":{"name":"Free"},"metrics":[]}}`, "application/json", nil), nil
+				case strings.Contains(u, "/api/v1/user/tokens/balance"):
+					mu.Lock()
+					used := balanceUsed
+					mu.Unlock()
+					return makeResponse(200, fmt.Sprintf(`{"error_code":"0000","result":{"daily_tokens_used":%d,"daily_token_limit":1000}}`, used), "application/json", nil), nil
+				case strings.Contains(u, "/api/v2/chat/completions"):
+					mu.Lock()
+					chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+					mu.Unlock()
+					return makeResponse(200, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+				default:
+					return makeResponse(404, `{}`, "application/json", nil), nil
+				}
+			}), func() {}, nil
+		},
+	})
+	fx := newTestHarness(t, mod)
+	cred := sampleSTSCred(t, "mainland")
+	scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-midnight-superseded", Generation: 1}
+	if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+		t.Fatalf("models failed: %v", mFrame.Error)
+	}
+
+	resA, resB := fx.invokeTwoUsage(scope, "1", "2", &cred, aInStats, aDone, nil)
+	if !resA.ReadDeferred || resA.StateCAS != nil || len(resA.Windows) != 0 || resA.Revision != "1" {
+		t.Fatalf("cross-midnight superseded Reader A must defer with no windows or CAS, got %+v", resA)
+	}
+	if resB.ReadDeferred || resB.StateCAS != nil || resB.Revision != "2" {
+		t.Fatalf("Day D+1 Reader B must remain primary without deferred error, got %+v", resB)
+	}
+	bwB, ok := findUsageWindow(resB.Windows, BenefitWindowLabel)
+	if !ok || bwB.Used != 10 || !slices.Contains(bwB.Models, "deepseek-v4-flash-0731") {
+		t.Fatalf("Day D+1 Reader B must publish fresh benefit window with bare model, got %+v", resB.Windows)
+	}
+	eFrame, _ := fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+		Protocol: "chat",
+		Model:    "deepseek-v4-flash-0731",
+		Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+	}, &cred)
+	var eRes sdk.ExecuteResult
+	_ = json.Unmarshal(eFrame.Result, &eRes)
+	mu.Lock()
+	calls := append([]string(nil), chatCalls...)
+	mu.Unlock()
+	if eFrame.Error != nil || eRes.Status != 200 || !slices.Equal(calls, []string{"benefit"}) {
+		t.Fatalf("Day D+1 execute should proceed on benefit lane, err=%v res=%+v calls=%v", eFrame.Error, eRes, calls)
+	}
+}
+
+func TestCodeArtsInternationalFallbackPaidOnlyBeforeModelsC33(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		chatCalls []string
+		usageHits int
+	)
+	mod := NewModule(ModuleOptions{
+		Endpoints: testEndpoints(),
+		Now:       func() time.Time { return time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) },
+		HTTPFactory: func(string) (Doer, func(), error) {
+			return testDoer(func(req *http.Request) (*http.Response, error) {
+				u := req.URL.String()
+				switch {
+				case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+					mu.Lock()
+					usageHits++
+					mu.Unlock()
+					return makeResponse(200, `{"code":0,"data":{"package":{"name":"Intl"},"metrics":[]}}`, "application/json", nil), nil
+				case strings.Contains(u, "/api/v2/chat/completions"):
+					mt := req.Header.Get("maas_type")
+					mu.Lock()
+					chatCalls = append(chatCalls, mt)
+					mu.Unlock()
+					if mt == "benefit" {
+						return makeResponse(404, `{"error_code":"InferHub.APIG.0101.404","error_msg":"group not found"}`, "application/json", nil), nil
+					}
+					return makeResponse(200, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+				default:
+					return makeResponse(404, `{}`, "application/json", nil), nil
+				}
+			}), func() {}, nil
+		},
+	})
+	fx := newTestHarness(t, mod)
+	cred := sampleSTSCred(t, "international")
+	scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-intl-cold", Generation: 1}
+
+	// Bare fallback model on international (OpenGW == "") before Models/Usage dispatches paid-only directly.
+	eBare, _ := fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+		Protocol: "chat",
+		Model:    "deepseek-v4-flash-0731",
+		Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+	}, &cred)
+	var rBare sdk.ExecuteResult
+	_ = json.Unmarshal(eBare.Result, &rBare)
+	mu.Lock()
+	bareCalls := append([]string(nil), chatCalls...)
+	chatCalls = nil
+	hits := usageHits
+	mu.Unlock()
+	if eBare.Error != nil || rBare.Status != 200 || !slices.Equal(bareCalls, []string{""}) || hits != 0 {
+		t.Fatalf("international fallback ID must dispatch paid-only without benefit or Usage RPC, err=%v res=%+v calls=%v usageHits=%d",
+			eBare.Error, rBare, bareCalls, hits)
+	}
+
+	// Strict :benefit alias on international still hands off locally with zero POSTs.
+	eAlias, aliasOut := fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+		Protocol: "chat",
+		Model:    "deepseek-v4-flash-0731:benefit",
+		Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731:benefit", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+	}, &cred)
+	mu.Lock()
+	aliasCalls := append([]string(nil), chatCalls...)
+	mu.Unlock()
+	assertAdmissionHandoff(t, "international-strict-benefit-alias", eAlias, aliasOut, aliasCalls)
+}
+
+func TestCodeArtsGatedPaidRecheckedAfterStateGetAndBeforeDoC33(t *testing.T) {
+	runCase := func(t *testing.T, triggerMethod string) {
+		t.Helper()
+		var (
+			mu        sync.Mutex
+			now       = time.Date(2026, 11, 24, 3, 9, 59, 0, time.UTC)
+			chatCalls []string
+		)
+		mod := NewModule(ModuleOptions{
+			Endpoints: testEndpoints(),
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return now
+			},
+			HTTPFactory: func(string) (Doer, func(), error) {
+				return testDoer(func(req *http.Request) (*http.Response, error) {
+					u := req.URL.String()
+					switch {
+					case strings.Contains(u, "/api/v1/gateway/config"):
+						return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/benefit/claim"):
+						return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/model/builtin"):
+						return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/agents"):
+						return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+					case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+						return makeResponse(200, `{"code":0,"data":{"end_date":"2026-11-24T03:10:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/user/tokens/balance"):
+						return makeResponse(200, `{"error_code":"0000","result":{"daily_tokens_used":1000,"daily_token_limit":1000}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v2/chat/completions"):
+						mu.Lock()
+						chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+						mu.Unlock()
+						return makeResponse(200, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+					default:
+						return makeResponse(404, `{}`, "application/json", nil), nil
+					}
+				}), func() {}, nil
+			},
+		})
+		fx := newTestHarness(t, mod)
+		cred := sampleSTSCred(t, "mainland")
+		scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-recheck-" + triggerMethod, Generation: 1}
+		if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models failed: %v", mFrame.Error)
+		}
+		uFrame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: "1"}, &cred)
+		if uFrame.Error != nil {
+			t.Fatalf("usage failed: %v", uFrame.Error)
+		}
+		var uRes sdk.UsageResult
+		_ = json.Unmarshal(uFrame.Result, &uRes)
+		applyUsageStateCAS(t, fx, uRes.StateCAS)
+
+		// Advance clock past paid window end_date (03:10:00Z) while Execute is blocked inside the target HostCall.
+		fx.mu.Lock()
+		fx.onHostCall = func(method string) {
+			if method == triggerMethod {
+				mu.Lock()
+				now = time.Date(2026, 11, 24, 3, 10, 5, 0, time.UTC)
+				mu.Unlock()
+			}
+		}
+		fx.mu.Unlock()
+
+		eFrame, out := fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    "deepseek-v4-flash-0731",
+			Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		}, &cred)
+		mu.Lock()
+		calls := append([]string(nil), chatCalls...)
+		mu.Unlock()
+		assertAdmissionHandoff(t, "expired-during-"+triggerMethod, eFrame, out, calls)
+	}
+
+	t.Run("expired-during-state-get", func(t *testing.T) {
+		runCase(t, sdk.MethodStateGet)
+	})
+	t.Run("expired-during-network-proxy-before-do", func(t *testing.T) {
+		runCase(t, sdk.MethodNetworkProxy)
+	})
+}
+
+func TestCodeArtsTotalCreditsFullRevokesPaidAdmissionAndCASRetryC33(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		now         = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) // 11:00 Beijing
+		statsBody   = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+		balanceUsed = int64(1000)
+		balanceFail = false
+		chatCalls   []string
+	)
+	makeMod := func() sdk.Module {
+		return NewModule(ModuleOptions{
+			Endpoints: testEndpoints(),
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return now
+			},
+			HTTPFactory: func(string) (Doer, func(), error) {
+				return testDoer(func(req *http.Request) (*http.Response, error) {
+					u := req.URL.String()
+					switch {
+					case strings.Contains(u, "/api/v1/gateway/config"):
+						return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"},{"model_id":"custom-flash-2026","model_name":"Custom Flash"}]}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/benefit/claim"):
+						return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/model/builtin"):
+						return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"},{"model_id":"custom-flash-2026","model_name":"Custom Flash"}]}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/agents"):
+						return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+					case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+						mu.Lock()
+						body := statsBody
+						mu.Unlock()
+						return makeResponse(200, body, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/user/tokens/balance"):
+						mu.Lock()
+						fail := balanceFail
+						used := balanceUsed
+						mu.Unlock()
+						if fail {
+							return makeResponse(500, `{"error":"unavailable"}`, "application/json", nil), nil
+						}
+						return makeResponse(200, fmt.Sprintf(`{"error_code":"0000","result":{"daily_token_limit":1000,"daily_tokens_used":%d}}`, used), "application/json", nil), nil
+					case strings.Contains(u, "/api/v2/chat/completions"):
+						mu.Lock()
+						chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+						mu.Unlock()
+						return makeResponse(200, `{"choices":[{"message":{"content":"ok"}}]}`, "application/json", nil), nil
+					default:
+						return makeResponse(404, `{}`, "application/json", nil), nil
+					}
+				}), func() {}, nil
+			},
+		})
+	}
+
+	cred := sampleSTSCred(t, "mainland")
+	scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-c33-v5-revoke", Generation: 1}
+	readUsage := func(fx *testHarness, rev string) sdk.UsageResult {
+		t.Helper()
+		frame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: rev}, &cred)
+		if frame.Error != nil {
+			t.Fatalf("usage rev %s failed: %v", rev, frame.Error)
+		}
+		var res sdk.UsageResult
+		if err := json.Unmarshal(frame.Result, &res); err != nil {
+			t.Fatalf("unmarshal usage rev %s: %v", rev, err)
+		}
+		return res
+	}
+	execModel := func(fx *testHarness, model string) (sdk.Frame, []byte) {
+		return fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    model,
+			Body:     rawJSON(map[string]any{"model": model, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		}, &cred)
+	}
+	takeCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]string(nil), chatCalls...)
+		chatCalls = nil
+		return out
+	}
+	copyState := func(dst, src *testHarness) {
+		src.mu.Lock()
+		defer src.mu.Unlock()
+		dst.mu.Lock()
+		defer dst.mu.Unlock()
+		for k, v := range src.state {
+			dst.state[k] = storedEntry{version: v.version, body: append(json.RawMessage(nil), v.body...)}
+		}
+	}
+
+	// 1. Commit paid downshift while total credits have headroom (20% used) and benefit is 100%.
+	fx := newTestHarness(t, makeMod())
+	if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+		t.Fatalf("models failed: %v", mFrame.Error)
+	}
+	uCommit := readUsage(fx, "1")
+	applyUsageStateCAS(t, fx, uCommit.StateCAS)
+	eInitialPaid, _ := execModel(fx, "deepseek-v4-flash-0731")
+	if eInitialPaid.Error != nil {
+		t.Fatalf("initial paid execute RPC error: %v", eInitialPaid.Error)
+	}
+	var initialPaidRes sdk.ExecuteResult
+	_ = json.Unmarshal(eInitialPaid.Result, &initialPaidRes)
+	if calls := takeCalls(); initialPaidRes.Status != 200 || !slices.Equal(calls, []string{""}) {
+		t.Fatalf("expected initial paid POST, status=%d calls=%v", initialPaidRes.Status, calls)
+	}
+
+	// 2. Fresh valid billing total credits 100% must emit a revocation CAS that clears paid_resets_at
+	// while preserving closed benefit models. Simulate a host CAS conflict and verify safe retry.
+	mu.Lock()
+	statsBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":0}]}}`
+	mu.Unlock()
+	uFull1 := readUsage(fx, "2")
+	if uFull1.ReadDeferred || uFull1.StateCAS == nil || uFull1.StateCAS.Version != "1" {
+		t.Fatalf("expected non-deferred revocation StateCAS at version 1, got %+v", uFull1)
+	}
+	var revoked1 paidDownshiftRecord
+	if err := json.Unmarshal(uFull1.StateCAS.Value, &revoked1); err != nil {
+		t.Fatalf("unmarshal revocation payload: %v", err)
+	}
+	if revoked1.Day != "2026-11-24" || revoked1.PaidResetsAt != nil || !slices.Equal(revoked1.RegularModels, []string{"custom-flash-2026", "deepseek-v4-flash-0731"}) {
+		t.Fatalf("unexpected revocation payload: %+v", revoked1)
+	}
+
+	// Simulate concurrent writer bumping stored state to version 2 (still with unexpired paid_resets_at),
+	// so uFull1.StateCAS (expected version 1) conflicts in the host and is not committed.
+	futureResetsAt := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC).UnixMilli()
+	conflictBody, err := marshalPaidDownshift("2026-11-24", map[string]bool{
+		"custom-flash-2026":      true,
+		"deepseek-v4-flash-0731": true,
+		"extra-flash-2026":       true,
+	}, futureResetsAt)
+	if err != nil {
+		t.Fatalf("marshal conflict state: %v", err)
+	}
+	fx.mu.Lock()
+	fx.state[paidDownshiftStateKey] = storedEntry{version: 2, body: conflictBody}
+	fx.mu.Unlock()
+
+	// Even before retry commits CAS, the current worker is already fail-closed (0 paid POSTs).
+	eDuringConflict, outDuringConflict := execModel(fx, "deepseek-v4-flash-0731")
+	assertAdmissionHandoff(t, "in-worker-fail-closed-before-cas-retry", eDuringConflict, outDuringConflict, takeCalls())
+
+	// Retry Usage reads version 2 and emits revocation CAS at version 2 preserving all closed models.
+	uFullRetry := readUsage(fx, "3")
+	if uFullRetry.ReadDeferred || uFullRetry.StateCAS == nil || uFullRetry.StateCAS.Version != "2" {
+		t.Fatalf("expected retry revocation StateCAS at version 2, got %+v", uFullRetry)
+	}
+	var revoked2 paidDownshiftRecord
+	if err := json.Unmarshal(uFullRetry.StateCAS.Value, &revoked2); err != nil {
+		t.Fatalf("unmarshal retry revocation payload: %v", err)
+	}
+	if revoked2.Day != "2026-11-24" || revoked2.PaidResetsAt != nil || !slices.Equal(revoked2.RegularModels, []string{"custom-flash-2026", "deepseek-v4-flash-0731", "extra-flash-2026"}) {
+		t.Fatalf("unexpected retry revocation payload: %+v", revoked2)
+	}
+	applyUsageStateCAS(t, fx, uFullRetry.StateCAS)
+
+	// Subsequent read at 100% is idempotent and skips redundant StateCAS.
+	uFullIdem := readUsage(fx, "4")
+	if uFullIdem.ReadDeferred || uFullIdem.StateCAS != nil {
+		t.Fatalf("expected idempotent nil StateCAS after durable revocation, got %+v", uFullIdem)
+	}
+
+	// 3. Reconstruct worker: 0 paid POST and 0 benefit POST (closed benefit models preserved).
+	fxCold := newTestHarness(t, makeMod())
+	copyState(fxCold, fx)
+	eColdBlocked, outColdBlocked := execModel(fxCold, "deepseek-v4-flash-0731")
+	assertAdmissionHandoff(t, "cold-restart-after-total-credits-100", eColdBlocked, outColdBlocked, takeCalls())
+
+	// 4. Fresh headroom on reconstructed worker re-admits paid via CAS and sends paid POST.
+	mu.Lock()
+	statsBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+	balanceUsed = 500
+	mu.Unlock()
+	uHeadroom := readUsage(fxCold, "5")
+	if uHeadroom.ReadDeferred || uHeadroom.StateCAS == nil || uHeadroom.StateCAS.Version != "3" {
+		t.Fatalf("expected fresh headroom to re-admit paid via StateCAS v3, got %+v", uHeadroom)
+	}
+	var readmitted paidDownshiftRecord
+	if err := json.Unmarshal(uHeadroom.StateCAS.Value, &readmitted); err != nil {
+		t.Fatalf("unmarshal readmitted payload: %v", err)
+	}
+	if readmitted.PaidResetsAt == nil || *readmitted.PaidResetsAt != futureResetsAt || !slices.Contains(readmitted.RegularModels, "deepseek-v4-flash-0731") {
+		t.Fatalf("unexpected readmitted payload: %+v", readmitted)
+	}
+	applyUsageStateCAS(t, fxCold, uHeadroom.StateCAS)
+	ePaidAfterHeadroom, _ := execModel(fxCold, "deepseek-v4-flash-0731")
+	if ePaidAfterHeadroom.Error != nil {
+		t.Fatalf("paid execute after fresh headroom RPC error: %v", ePaidAfterHeadroom.Error)
+	}
+	var paidAfterRes sdk.ExecuteResult
+	_ = json.Unmarshal(ePaidAfterHeadroom.Result, &paidAfterRes)
+	if calls := takeCalls(); paidAfterRes.Status != 200 || !slices.Equal(calls, []string{""}) {
+		t.Fatalf("expected paid POST after fresh headroom, status=%d calls=%v", paidAfterRes.Status, calls)
+	}
+
+	// 5. When revocation is required but the usage result is non-authoritative (no fresh non-Aside window),
+	// return ReadDeferred=true with nil StateCAS rather than publishing without durable revocation.
+	mu.Lock()
+	statsBody = `{"code":0,"data":{"package":{"name":"Free"},"metrics":[]}}`
+	balanceFail = true
+	mu.Unlock()
+	uDeferred := readUsage(fxCold, "6")
+	if !uDeferred.ReadDeferred || uDeferred.StateCAS != nil || len(uDeferred.Windows) != 0 || uDeferred.Revision != "6" {
+		t.Fatalf("expected ReadDeferred=true without StateCAS or windows on non-authoritative revocation, got %+v", uDeferred)
+	}
+	eAfterDeferred, outAfterDeferred := execModel(fxCold, "deepseek-v4-flash-0731")
+	assertAdmissionHandoff(t, "fail-closed-after-deferred-revocation", eAfterDeferred, outAfterDeferred, takeCalls())
+}
+
+func TestCodeArtsTransientStateGetOnFullBillingDeniesWarmExecuteAndRetriesCASC33(t *testing.T) {
+	t.Run("transient-state-get-on-100-denies-warm-execute-and-retries-cas", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			now       = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) // 11:00 Beijing
+			statsBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+			chatCalls []string
+		)
+		makeMod := func() sdk.Module {
+			return NewModule(ModuleOptions{
+				Endpoints: testEndpoints(),
+				Now: func() time.Time {
+					mu.Lock()
+					defer mu.Unlock()
+					return now
+				},
+				HTTPFactory: func(string) (Doer, func(), error) {
+					return testDoer(func(req *http.Request) (*http.Response, error) {
+						u := req.URL.String()
+						switch {
+						case strings.Contains(u, "/api/v1/gateway/config"):
+							return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}}`, "application/json", nil), nil
+						case strings.Contains(u, "/api/v1/benefit/claim"):
+							return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+						case strings.Contains(u, "/v1/model/builtin"):
+							return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}`, "application/json", nil), nil
+						case strings.Contains(u, "/v1/agents"):
+							return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+						case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+							mu.Lock()
+							body := statsBody
+							mu.Unlock()
+							return makeResponse(200, body, "application/json", nil), nil
+						case strings.Contains(u, "/api/v1/user/tokens/balance"):
+							return makeResponse(200, `{"error_code":"0000","result":{"daily_token_limit":1000,"daily_tokens_used":1000}}`, "application/json", nil), nil
+						case strings.Contains(u, "/api/v2/chat/completions"):
+							mu.Lock()
+							chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+							mu.Unlock()
+							return makeResponse(200, `{"choices":[{"message":{"content":"ok"}}]}`, "application/json", nil), nil
+						default:
+							return makeResponse(404, `{}`, "application/json", nil), nil
+						}
+					}), func() {}, nil
+				},
+			})
+		}
+
+		cred := sampleSTSCred(t, "mainland")
+		scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-c33-v6-transient", Generation: 1}
+		readUsage := func(fx *testHarness, rev string) sdk.UsageResult {
+			t.Helper()
+			frame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: rev}, &cred)
+			if frame.Error != nil {
+				t.Fatalf("usage rev %s failed: %v", rev, frame.Error)
+			}
+			var res sdk.UsageResult
+			if err := json.Unmarshal(frame.Result, &res); err != nil {
+				t.Fatalf("unmarshal usage rev %s: %v", rev, err)
+			}
+			return res
+		}
+		execModel := func(fx *testHarness, model string) (sdk.Frame, []byte) {
+			return fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+				Protocol: "chat",
+				Model:    model,
+				Body:     rawJSON(map[string]any{"model": model, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+			}, &cred)
+		}
+		takeCalls := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			out := append([]string(nil), chatCalls...)
+			chatCalls = nil
+			return out
+		}
+
+		// 1. Warm worker commits paid downshift at 20% total credits and executes paid POST.
+		fx := newTestHarness(t, makeMod())
+		if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models failed: %v", mFrame.Error)
+		}
+		uCommit := readUsage(fx, "1")
+		applyUsageStateCAS(t, fx, uCommit.StateCAS)
+		eWarm, _ := execModel(fx, "deepseek-v4-flash-0731")
+		if eWarm.Error != nil {
+			t.Fatalf("warm paid execute RPC error: %v", eWarm.Error)
+		}
+		var warmRes sdk.ExecuteResult
+		_ = json.Unmarshal(eWarm.Result, &warmRes)
+		if calls := takeCalls(); warmRes.Status != 200 || !slices.Equal(calls, []string{""}) {
+			t.Fatalf("expected warm paid POST, status=%d calls=%v", warmRes.Status, calls)
+		}
+
+		// 2. Fresh valid 100% billing + one transient StateGet failure during Usage must defer
+		// while publishing the latest same-day denial in memory.
+		mu.Lock()
+		statsBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":0}]}}`
+		mu.Unlock()
+		var stateGetFails atomic.Int32
+		fx.mu.Lock()
+		fx.failStateGet = func(key string) *sdk.Error {
+			if key == paidDownshiftStateKey && stateGetFails.Add(1) == 1 {
+				return &sdk.Error{Code: "unavailable", Message: "transient state.get failure"}
+			}
+			return nil
+		}
+		fx.mu.Unlock()
+
+		uTransient := readUsage(fx, "2")
+		if !uTransient.ReadDeferred || uTransient.StateCAS != nil || len(uTransient.Windows) != 0 || uTransient.Revision != "2" || uTransient.Error == "" {
+			t.Fatalf("expected ReadDeferred on transient StateGet failure, got %+v", uTransient)
+		}
+
+		// 3. StateGet recovers on the very next Execute: must still send 0 paid/benefit POSTs.
+		eAfterTransient, outAfterTransient := execModel(fx, "deepseek-v4-flash-0731")
+		assertAdmissionHandoff(t, "execute-after-transient-state-get-on-100", eAfterTransient, outAfterTransient, takeCalls())
+
+		// 4. Retry Usage succeeds and emits durable revocation CAS preserving closed benefit models.
+		uRetry := readUsage(fx, "3")
+		if uRetry.ReadDeferred || uRetry.StateCAS == nil || uRetry.StateCAS.Version != "1" {
+			t.Fatalf("expected retry revocation StateCAS at version 1, got %+v", uRetry)
+		}
+		var revoked paidDownshiftRecord
+		if err := json.Unmarshal(uRetry.StateCAS.Value, &revoked); err != nil {
+			t.Fatalf("unmarshal retry revocation payload: %v", err)
+		}
+		if revoked.Day != "2026-11-24" || revoked.PaidResetsAt != nil || !slices.Equal(revoked.RegularModels, []string{"deepseek-v4-flash-0731"}) {
+			t.Fatalf("unexpected retry revocation payload: %+v", revoked)
+		}
+		applyUsageStateCAS(t, fx, uRetry.StateCAS)
+
+		// 5. Reconstructed worker with committed revocation also sends 0 POSTs.
+		fxCold := newTestHarness(t, makeMod())
+		fx.mu.Lock()
+		for k, v := range fx.state {
+			fxCold.state[k] = storedEntry{version: v.version, body: append(json.RawMessage(nil), v.body...)}
+		}
+		fx.mu.Unlock()
+		eCold, outCold := execModel(fxCold, "deepseek-v4-flash-0731")
+		assertAdmissionHandoff(t, "cold-restart-after-retry-revocation", eCold, outCold, takeCalls())
+	})
+
+	t.Run("stale-100-reader-with-state-get-failure-never-overwrites-newer-headroom", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			now       = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) // 11:00 Beijing
+			statsSeq  int
+			chatCalls []string
+		)
+		aInStats := make(chan struct{})
+		bDone := make(chan struct{})
+		mod := NewModule(ModuleOptions{
+			Endpoints: testEndpoints(),
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return now
+			},
+			HTTPFactory: func(string) (Doer, func(), error) {
+				return testDoer(func(req *http.Request) (*http.Response, error) {
+					u := req.URL.String()
+					switch {
+					case strings.Contains(u, "/api/v1/gateway/config"):
+						return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v1/benefit/claim"):
+						return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/model/builtin"):
+						return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}`, "application/json", nil), nil
+					case strings.Contains(u, "/v1/agents"):
+						return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+					case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+						mu.Lock()
+						statsSeq++
+						seq := statsSeq
+						mu.Unlock()
+						switch seq {
+						case 1:
+							return makeResponse(200, `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`, "application/json", nil), nil
+						case 2:
+							// Stale Reader A: observes 100%, waits until newer Reader B finishes with 20% headroom.
+							close(aInStats)
+							<-bDone
+							return makeResponse(200, `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":0}]}}`, "application/json", nil), nil
+						default:
+							// Newer Reader B: observes fresh 20% headroom and finishes first.
+							return makeResponse(200, `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`, "application/json", nil), nil
+						}
+					case strings.Contains(u, "/api/v1/user/tokens/balance"):
+						return makeResponse(200, `{"error_code":"0000","result":{"daily_token_limit":1000,"daily_tokens_used":1000}}`, "application/json", nil), nil
+					case strings.Contains(u, "/api/v2/chat/completions"):
+						mu.Lock()
+						chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+						mu.Unlock()
+						return makeResponse(200, `{"choices":[{"message":{"content":"ok"}}]}`, "application/json", nil), nil
+					default:
+						return makeResponse(404, `{}`, "application/json", nil), nil
+					}
+				}), func() {}, nil
+			},
+		})
+		fx := newTestHarness(t, mod)
+		cred := sampleSTSCred(t, "mainland")
+		scope := sdk.Scope{Provider: CodeArtsProvider, Account: "acc-c33-v6-stale", Generation: 1}
+		if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models failed: %v", mFrame.Error)
+		}
+		uPrimeFrame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: "1"}, &cred)
+		if uPrimeFrame.Error != nil {
+			t.Fatalf("prime usage failed: %v", uPrimeFrame.Error)
+		}
+		var uPrime sdk.UsageResult
+		_ = json.Unmarshal(uPrimeFrame.Result, &uPrime)
+		applyUsageStateCAS(t, fx, uPrime.StateCAS)
+
+		var stateGetCalls atomic.Int32
+		fx.mu.Lock()
+		fx.failStateGet = func(key string) *sdk.Error {
+			// Reader B calls StateGet first (succeeds); stale Reader A calls StateGet second (fails transiently).
+			if key == paidDownshiftStateKey && stateGetCalls.Add(1) == 2 {
+				return &sdk.Error{Code: "unavailable", Message: "transient state.get failure on stale reader"}
+			}
+			return nil
+		}
+		fx.mu.Unlock()
+
+		resA, resB := fx.invokeTwoUsage(scope, "2", "3", &cred, aInStats, nil, bDone)
+		if !resA.ReadDeferred || resA.StateCAS != nil || len(resA.Windows) != 0 || resA.Revision != "2" {
+			t.Fatalf("stale Reader A must defer without StateCAS or windows, got %+v", resA)
+		}
+		if resB.ReadDeferred || resB.StateCAS != nil || resB.Revision != "3" {
+			t.Fatalf("newer Reader B must succeed without StateCAS, got %+v", resB)
+		}
+
+		ePaid, _ := fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    "deepseek-v4-flash-0731",
+			Body:     rawJSON(map[string]any{"model": "deepseek-v4-flash-0731", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		}, &cred)
+		if ePaid.Error != nil {
+			t.Fatalf("execute after stale deferred reader RPC error: %v", ePaid.Error)
+		}
+		var paidRes sdk.ExecuteResult
+		_ = json.Unmarshal(ePaid.Result, &paidRes)
+		mu.Lock()
+		calls := append([]string(nil), chatCalls...)
+		mu.Unlock()
+		if paidRes.Status != 200 || !slices.Equal(calls, []string{""}) {
+			t.Fatalf("stale 100%% reader with StateGet failure must not overwrite newer headroom, status=%d calls=%v", paidRes.Status, calls)
+		}
+	})
 }

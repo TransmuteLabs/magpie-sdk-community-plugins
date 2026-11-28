@@ -174,6 +174,11 @@ type accountState struct {
 	paidDownshiftDay           string
 	paidDownshiftModels        map[string]bool
 	paidDownshiftStoredRegular map[string]bool
+	paidDownshiftHasExpiry     bool
+	paidDownshiftResetsAt      int64
+	paidWindowDay              string
+	paidWindowAdmitted         bool
+	paidWindowResetsAt         int64
 	agentID                    string
 	batches                    []creditBatch
 	batchesAt                  int64
@@ -185,13 +190,20 @@ type accountStateKey struct {
 	generation uint64
 }
 
-func (st *accountState) mergePaidDownshiftLocked(gen uint64, day string, models map[string]bool, replace bool, storedRegular bool) {
+func (st *accountState) mergePaidDownshiftLocked(gen uint64, day string, models map[string]bool, replace bool, storedRegular bool, hasExpiry bool, resetsAt int64) {
 	reset := st.paidDownshiftGen != gen || st.paidDownshiftDay != day
 	if reset || replace || st.paidDownshiftModels == nil {
 		st.paidDownshiftModels = make(map[string]bool, len(models))
 	}
 	if reset || (replace && storedRegular) || st.paidDownshiftStoredRegular == nil {
 		st.paidDownshiftStoredRegular = make(map[string]bool, len(models))
+	}
+	if reset || replace {
+		st.paidDownshiftHasExpiry = hasExpiry
+		st.paidDownshiftResetsAt = resetsAt
+	} else if hasExpiry {
+		st.paidDownshiftHasExpiry = true
+		st.paidDownshiftResetsAt = resetsAt
 	}
 	st.paidDownshiftGen = gen
 	st.paidDownshiftDay = day
@@ -443,6 +455,10 @@ func (owner *module) thinkingDefault() bool {
 }
 
 func (owner *module) doHTTP(ctx context.Context, stream *sdk.Stream, req *http.Request) (*http.Response, error) {
+	return owner.doHTTPWithGuard(ctx, stream, req, nil)
+}
+
+func (owner *module) doHTTPWithGuard(ctx context.Context, stream *sdk.Stream, req *http.Request, beforeDo func() error) (*http.Response, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -456,6 +472,12 @@ func (owner *module) doHTTP(ctx context.Context, stream *sdk.Stream, req *http.R
 	client, cleanup, err := owner.options.HTTPFactory(proxy.URL)
 	if err != nil {
 		return nil, err
+	}
+	if beforeDo != nil {
+		if err := beforeDo(); err != nil {
+			cleanup()
+			return nil, err
+		}
 	}
 	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {

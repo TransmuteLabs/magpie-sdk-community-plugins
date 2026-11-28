@@ -22,65 +22,125 @@ const paidDownshiftStateKey = "quota.paid-downshift"
 type paidDownshiftRecord struct {
 	Day           string   `json:"day"`
 	RegularModels []string `json:"regular_models"`
+	PaidResetsAt  *int64   `json:"paid_resets_at,omitempty"`
 }
 
 func hasDurableScope(stream *sdk.Stream, scope sdk.Scope) bool {
 	return stream != nil && scope.Account != "" && scope.Generation != 0
 }
 
-func readPaidDownshift(ctx context.Context, stream *sdk.Stream, today string) (string, map[string]bool, error) {
+func readPaidDownshift(ctx context.Context, stream *sdk.Stream, today string) (string, map[string]bool, bool, int64, error) {
 	var res sdk.StateValue
 	if err := stream.HostCall(ctx, sdk.MethodStateGet, sdk.StateGetRequest{Key: paidDownshiftStateKey}, &res); err != nil {
-		return "", nil, err
+		return "", nil, false, 0, err
 	}
 	if !res.Found {
-		return res.Version, nil, nil
+		return res.Version, nil, false, 0, nil
 	}
 	var saved paidDownshiftRecord
 	dec := json.NewDecoder(bytes.NewReader(res.Value))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&saved); err != nil {
-		return "", nil, fmt.Errorf("malformed paid downshift state: %w", err)
+		return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: %w", err)
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return "", nil, fmt.Errorf("malformed paid downshift state: trailing data")
+		return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: trailing data")
 	}
 	if saved.Day == "" {
-		return "", nil, fmt.Errorf("malformed paid downshift state: missing day")
+		return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: missing day")
 	}
 	if _, err := time.Parse("2006-01-02", saved.Day); err != nil {
-		return "", nil, fmt.Errorf("malformed paid downshift state: invalid day %q", saved.Day)
+		return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: invalid day %q", saved.Day)
 	}
 	if saved.Day > today {
-		return "", nil, fmt.Errorf("paid downshift state day %q is ahead of %q", saved.Day, today)
+		return "", nil, false, 0, fmt.Errorf("paid downshift state day %q is ahead of %q", saved.Day, today)
+	}
+	var hasExpiry bool
+	var paidResetsAt int64
+	if saved.PaidResetsAt != nil {
+		if *saved.PaidResetsAt < 0 {
+			return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: negative paid_resets_at %d", *saved.PaidResetsAt)
+		}
+		hasExpiry = true
+		paidResetsAt = *saved.PaidResetsAt
 	}
 	if saved.Day < today {
-		return res.Version, nil, nil
+		return res.Version, nil, false, 0, nil
 	}
 	models := make(map[string]bool, len(saved.RegularModels))
 	for _, id := range saved.RegularModels {
 		if id == "" {
-			return "", nil, fmt.Errorf("malformed paid downshift state: empty model id")
+			return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: empty model id")
 		}
 		models[id] = true
 	}
-	return res.Version, models, nil
+	return res.Version, models, hasExpiry, paidResetsAt, nil
 }
 
-func marshalPaidDownshift(day string, models map[string]bool) (json.RawMessage, error) {
+func persistedPaidAdmitted(hasExpiry bool, resetsAt, nowMs int64) bool {
+	if !hasExpiry {
+		return false
+	}
+	if resetsAt > 0 && nowMs >= resetsAt {
+		return false
+	}
+	return true
+}
+
+func (st *accountState) recordLatestPaidDenial(reading *dailyReadState, day string, windows []sdk.UsageWindow, nowMs int64) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	today := beijingDay(nowMs)
+	if st.dailyRead != reading || day != today {
+		return
+	}
+	if admitted, _ := paidWindowAvailability(windows, nowMs); !admitted {
+		st.paidWindowDay = today
+		st.paidWindowAdmitted = false
+		st.paidWindowResetsAt = 0
+	}
+}
+
+func usageResultAuthoritative(result sdk.UsageResult) bool {
+	if result.Error != "" || result.AsOf != 0 || result.ReadDeferred {
+		return false
+	}
+	ordinary := false
+	for _, w := range result.Windows {
+		if w.Aside {
+			continue
+		}
+		ordinary = true
+		if w.Unknown || w.Error != "" || w.AsOf != 0 {
+			return false
+		}
+	}
+	return ordinary
+}
+
+func marshalPaidDownshiftRecord(day string, models map[string]bool, hasPaidExpiry bool, paidResetsAt int64) (json.RawMessage, error) {
 	sorted := make([]string, 0, len(models))
 	for id := range models {
 		sorted = append(sorted, id)
 	}
 	slices.Sort(sorted)
-	raw, err := json.Marshal(paidDownshiftRecord{
+	rec := paidDownshiftRecord{
 		Day:           day,
 		RegularModels: sorted,
-	})
+	}
+	if hasPaidExpiry {
+		resetsCopy := paidResetsAt
+		rec.PaidResetsAt = &resetsCopy
+	}
+	raw, err := json.Marshal(rec)
 	if err != nil {
 		return nil, err
 	}
 	return json.RawMessage(raw), nil
+}
+
+func marshalPaidDownshift(day string, models map[string]bool, paidResetsAt int64) (json.RawMessage, error) {
+	return marshalPaidDownshiftRecord(day, models, true, paidResetsAt)
 }
 
 var (
@@ -349,17 +409,49 @@ func usageFromStatistics(raw map[string]any, station Station) (sdk.UsageResult, 
 	return result, "该账号无积分额度"
 }
 
+func paidWindowAvailability(windows []sdk.UsageWindow, nowMs int64) (admitted bool, resetsAt int64) {
+	hasUnbounded := false
+	for _, w := range windows {
+		if w.Aside || w.Unknown || w.Error != "" || w.AsOf != 0 || w.Limit <= 0 || w.Used >= 100 {
+			continue
+		}
+		if w.ResetsAt > 0 && w.ResetsAt <= nowMs {
+			continue
+		}
+		admitted = true
+		if w.ResetsAt == 0 {
+			hasUnbounded = true
+			resetsAt = 0
+		} else if !hasUnbounded && w.ResetsAt > resetsAt {
+			resetsAt = w.ResetsAt
+		}
+	}
+	return admitted, resetsAt
+}
+
 func benefitUsageWindows(windows []sdk.UsageWindow, benefit *sdk.UsageWindow, benefitIDs []string, benefitSetKnown bool, downshifted map[string]bool) []sdk.UsageWindow {
-	var aliases []string
+	aliasSet := map[string]bool{}
 	if benefitSetKnown {
 		for _, id := range benefitIDs {
-			aliases = append(aliases, benefitModelID(id))
+			aliasSet[benefitModelID(id)] = true
+		}
+	} else {
+		for _, id := range benefitModelFallback {
+			aliasSet[benefitModelID(id)] = true
+		}
+		for id := range downshifted {
+			aliasSet[benefitModelID(id)] = true
+		}
+	}
+	var aliases []string
+	if len(aliasSet) > 0 {
+		aliases = make([]string, 0, len(aliasSet))
+		for alias := range aliasSet {
+			aliases = append(aliases, alias)
 		}
 		slices.Sort(aliases)
-		if len(aliases) > 0 {
-			for idx := range windows {
-				windows[idx].NotModels = append([]string(nil), aliases...)
-			}
+		for idx := range windows {
+			windows[idx].NotModels = append([]string(nil), aliases...)
 		}
 	}
 
@@ -377,6 +469,7 @@ func benefitUsageWindows(windows []sdk.UsageWindow, benefit *sdk.UsageWindow, be
 				dailyModels = append(dailyModels, id)
 			}
 		}
+		dailyModels = append(dailyModels, aliases...)
 	}
 	slices.Sort(dailyModels)
 
@@ -387,7 +480,7 @@ func benefitUsageWindows(windows []sdk.UsageWindow, benefit *sdk.UsageWindow, be
 			bw.Aside = true
 		}
 		windows = append(windows, bw)
-	} else if len(aliases) > 0 {
+	} else if len(aliases) > 0 && (benefitSetKnown || len(windows) > 0 || len(downshifted) > 0) {
 		windows = append(windows, sdk.UsageWindow{
 			Name:    BenefitWindowLabel,
 			Models:  dailyModels,
@@ -472,15 +565,19 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 	if result.Error != "" {
 		return result
 	}
+	st.recordLatestPaidDenial(reading, day, result.Windows, owner.options.Now().UnixMilli())
 	durable := hasDurableScope(stream, scope)
 	var readDay string
 	var persistedVersion string
 	var persistedModels map[string]bool
+	var persistedHasExpiry bool
+	var persistedResetsAt int64
 	var persistedErr error
 	if durable {
 		readDay = beijingDay(owner.options.Now().UnixMilli())
-		persistedVersion, persistedModels, persistedErr = readPaidDownshift(ctx, stream, readDay)
+		persistedVersion, persistedModels, persistedHasExpiry, persistedResetsAt, persistedErr = readPaidDownshift(ctx, stream, readDay)
 		if persistedErr != nil {
+			st.recordLatestPaidDenial(reading, day, result.Windows, owner.options.Now().UnixMilli())
 			return sdk.UsageResult{
 				Error:        persistedErr.Error(),
 				ReadDeferred: true,
@@ -489,12 +586,27 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	today := beijingDay(owner.options.Now().UnixMilli())
+	nowMs := owner.options.Now().UnixMilli()
+	today := beijingDay(nowMs)
+	sameDay := day == today
+	if st.dailyRead != reading {
+		return sdk.UsageResult{
+			Error:        "CodeArts usage read superseded by a newer read",
+			ReadDeferred: true,
+		}
+	}
 	persistedFresh := durable && persistedErr == nil && readDay == today
 	if persistedFresh {
-		st.mergePaidDownshiftLocked(scope.Generation, today, persistedModels, true, true)
+		st.mergePaidDownshiftLocked(scope.Generation, today, persistedModels, true, true, persistedHasExpiry, persistedResetsAt)
 	}
-	latest := st.dailyRead == reading && day == today
+	latest := st.dailyRead == reading && sameDay
+	paidAdmitted, paidResetsAt := false, int64(0)
+	if latest {
+		paidAdmitted, paidResetsAt = paidWindowAvailability(result.Windows, nowMs)
+		st.paidWindowDay = today
+		st.paidWindowAdmitted = paidAdmitted
+		st.paidWindowResetsAt = paidResetsAt
+	}
 	var current *dailyReadState
 	if st.daily != nil && st.daily.Day == today {
 		current = st.daily
@@ -526,8 +638,8 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 	}
 
 	wantDownshift := map[string]bool{}
-	if !durable || persistedErr == nil {
-		if currentKnown && st.hasRegular && displayBenefit != nil && !displayBenefit.Unknown && displayBenefit.AsOf == 0 && displayBenefit.Used >= 100 {
+	if paidAdmitted && (!durable || persistedErr == nil) {
+		if fresh && currentKnown && st.hasRegular && displayBenefit != nil && !displayBenefit.Unknown && displayBenefit.AsOf == 0 && displayBenefit.Used >= 100 {
 			for _, id := range currentBenefitIDs {
 				if st.regular[id] {
 					wantDownshift[id] = true
@@ -542,14 +654,13 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 					}
 				}
 			} else {
-				for _, id := range benefitModelFallback {
-					if st.paidDownshiftStoredRegular[id] {
-						wantDownshift[id] = true
-					}
+				for id := range st.paidDownshiftStoredRegular {
+					wantDownshift[id] = true
 				}
 			}
 		}
 	}
+	revokePaid := latest && !paidAdmitted && durable && persistedPaidAdmitted(persistedHasExpiry, persistedResetsAt, nowMs)
 	var downshifted map[string]bool
 	if len(wantDownshift) > 0 {
 		if durable {
@@ -561,6 +672,9 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 						break
 					}
 				}
+				if !needPersist && (!persistedHasExpiry || persistedResetsAt != paidResetsAt) {
+					needPersist = true
+				}
 				if needPersist {
 					merged := make(map[string]bool, len(persistedModels)+len(wantDownshift))
 					for id := range persistedModels {
@@ -569,7 +683,7 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 					for id := range wantDownshift {
 						merged[id] = true
 					}
-					if payload, mErr := marshalPaidDownshift(today, merged); mErr == nil {
+					if payload, mErr := marshalPaidDownshift(today, merged, paidResetsAt); mErr == nil {
 						result.StateCAS = &sdk.StateCASRequest{
 							Key:     paidDownshiftStateKey,
 							Version: persistedVersion,
@@ -582,16 +696,49 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 				}
 			}
 		} else {
-			st.mergePaidDownshiftLocked(scope.Generation, today, wantDownshift, false, false)
+			st.mergePaidDownshiftLocked(scope.Generation, today, wantDownshift, false, false, true, paidResetsAt)
 			downshifted = wantDownshift
+		}
+	} else if revokePaid {
+		if !persistedFresh {
+			return sdk.UsageResult{
+				Error:        "CodeArts paid admission revocation deferred",
+				ReadDeferred: true,
+			}
+		}
+		payload, mErr := marshalPaidDownshiftRecord(today, persistedModels, false, 0)
+		if mErr != nil {
+			return sdk.UsageResult{
+				Error:        "CodeArts paid admission revocation failed: " + mErr.Error(),
+				ReadDeferred: true,
+			}
+		}
+		result.StateCAS = &sdk.StateCASRequest{
+			Key:     paidDownshiftStateKey,
+			Version: persistedVersion,
+			Value:   payload,
 		}
 	}
 
-	result.Windows = benefitUsageWindows(result.Windows, displayBenefit, currentBenefitIDs, currentKnown, downshifted)
+	if station.OpenGW != "" {
+		result.Windows = benefitUsageWindows(result.Windows, displayBenefit, currentBenefitIDs, currentKnown, downshifted)
+	}
 	if len(result.Windows) == 0 {
+		if revokePaid {
+			return sdk.UsageResult{
+				Error:        emptyReason,
+				ReadDeferred: true,
+			}
+		}
 		result.Error = emptyReason
 		result.StateCAS = nil
 		return result
+	}
+	if revokePaid && !usageResultAuthoritative(result) {
+		return sdk.UsageResult{
+			Error:        "CodeArts paid admission revocation requires a fresh usage result",
+			ReadDeferred: true,
+		}
 	}
 	if confirmed != nil {
 		reading.Window = confirmed

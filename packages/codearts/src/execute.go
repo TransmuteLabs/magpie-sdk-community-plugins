@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,22 +16,11 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
-func (st *accountState) isBenefitModel(model string) bool {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	var free bool
+func (st *accountState) isBenefitCandidateLocked(model string) bool {
 	if st.hasActiveBen {
-		free = st.benefit[model]
-	} else {
-		free = slices.Contains(benefitModelFallback, model)
+		return st.benefit[model]
 	}
-	if !free || st.noBenefit[model] {
-		return false
-	}
-	if st.hasRegular && st.regular[model] && st.aliasRefusals[model] {
-		return false
-	}
-	return true
+	return slices.Contains(benefitModelFallback, model)
 }
 
 func (st *accountState) canSendBenefit(model, day string) bool {
@@ -52,20 +42,82 @@ func (st *accountState) isRegularModel(model string) bool {
 	return st.regular[model]
 }
 
-func (st *accountState) isDailyExhaustedForAuto(model string, useBenefit bool, gen uint64, day string) (exhausted bool, allowedPaid bool) {
+func (st *accountState) paidWindowActiveLocked(day string, nowMs int64) (known bool, admitted bool) {
+	if st.paidWindowDay != day {
+		return false, false
+	}
+	if !st.paidWindowAdmitted {
+		return true, false
+	}
+	if st.paidWindowResetsAt > 0 && nowMs >= st.paidWindowResetsAt {
+		return true, false
+	}
+	return true, true
+}
+
+func (st *accountState) persistedPaidAdmittedLocked(nowMs int64) bool {
+	if !st.paidDownshiftHasExpiry {
+		return false
+	}
+	if st.paidDownshiftResetsAt > 0 && nowMs >= st.paidDownshiftResetsAt {
+		return false
+	}
+	return true
+}
+
+func (st *accountState) canFallbackToPaidLocked(model, day string, nowMs int64) bool {
+	if st.hasRegular && !st.regular[model] {
+		return false
+	}
+	paidKnown, paidAdmitted := st.paidWindowActiveLocked(day, nowMs)
+	return paidKnown && paidAdmitted
+}
+
+var errPaidAdmissionLost = errors.New("paid admission lost")
+
+func (st *accountState) autoAdmission(model string, forcedPaid bool, gen uint64, day string, nowMs int64) (signedBenefit bool, gatedPaid bool, allowed bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.paidDownshiftGen == gen && st.paidDownshiftDay == day && st.paidDownshiftModels[model] {
-		if st.hasRegular {
-			return true, st.regular[model]
+	paidKnown, paidAdmitted := st.paidWindowActiveLocked(day, nowMs)
+	latched := st.paidDownshiftGen == gen && st.paidDownshiftDay == day && st.paidDownshiftModels[model]
+	if forcedPaid {
+		if !st.canFallbackToPaidLocked(model, day, nowMs) {
+			return false, true, false
 		}
-		return true, st.paidDownshiftStoredRegular[model]
+		if latched {
+			if st.hasRegular {
+				return false, true, st.regular[model]
+			}
+			return false, true, st.paidDownshiftStoredRegular[model]
+		}
+		return false, true, true
 	}
-	if (useBenefit || (st.hasActiveBen && st.benefit[model])) &&
-		st.daily != nil && st.daily.Day == day && st.daily.Window != nil && st.daily.Window.Used >= 100 {
-		return true, st.hasRegular && st.regular[model]
+	if latched {
+		if paidKnown {
+			if !paidAdmitted {
+				return false, true, false
+			}
+		} else if !st.persistedPaidAdmittedLocked(nowMs) {
+			return false, true, false
+		}
+		if st.hasRegular {
+			return false, true, st.regular[model]
+		}
+		return false, true, st.paidDownshiftStoredRegular[model]
 	}
-	return false, true
+	if !st.isBenefitCandidateLocked(model) {
+		return false, false, true
+	}
+	if st.noBenefit[model] || (st.hasRegular && st.regular[model] && st.aliasRefusals[model]) {
+		if !st.canFallbackToPaidLocked(model, day, nowMs) {
+			return false, true, false
+		}
+		return false, true, true
+	}
+	if st.daily != nil && st.daily.Day == day && st.daily.Window != nil && st.daily.Window.Used >= 100 {
+		return false, true, st.daily.Fresh && st.hasRegular && st.regular[model] && paidKnown && paidAdmitted
+	}
+	return true, false, true
 }
 
 func (st *accountState) acquire(ctx context.Context) (func(), error) {
@@ -188,42 +240,50 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 
 	sessionID, chatID := AccountSessionIDs(cred)
 	targetURL := strings.TrimRight(station.Snap, "/") + "/api/v2/chat/completions"
-	useBenefit := benefitOnly || st.isBenefitModel(model)
+	hasBenefitChannel := station.OpenGW != ""
+	forcedPaid := false
 	active := cred
 	renewed := false
 	claimTried := false
 
 	for attempt := 0; attempt < 6; attempt++ {
-		day := beijingDay(owner.options.Now().UnixMilli())
+		nowMs := owner.options.Now().UnixMilli()
+		day := beijingDay(nowMs)
 		if benefitOnly && !st.canSendBenefit(model, day) {
 			if attempt == 0 {
 				return benefitHandoff(), nil
 			}
 			return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusNotFound, "", benefitUnavailableMessage, nil)
 		}
-		exhausted, allowedPaid := false, true
-		if !benefitOnly {
+		signedBenefit := benefitOnly
+		gatedPaid := false
+		if !benefitOnly && hasBenefitChannel {
 			if hasDurableScope(stream, call.Scope) {
-				_, persistedModels, persistedErr := readPaidDownshift(ctx, stream, day)
+				readDay := day
+				_, persistedModels, persistedHasExpiry, persistedResetsAt, persistedErr := readPaidDownshift(ctx, stream, readDay)
 				if persistedErr != nil {
 					if attempt == 0 {
 						return benefitHandoff(), nil
 					}
 					return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusNotFound, "", benefitUnavailableMessage, nil)
 				}
-				st.mu.Lock()
-				st.mergePaidDownshiftLocked(call.Scope.Generation, day, persistedModels, true, true)
-				st.mu.Unlock()
+				nowMs = owner.options.Now().UnixMilli()
+				day = beijingDay(nowMs)
+				if readDay == day {
+					st.mu.Lock()
+					st.mergePaidDownshiftLocked(call.Scope.Generation, day, persistedModels, true, true, persistedHasExpiry, persistedResetsAt)
+					st.mu.Unlock()
+				}
 			}
-			exhausted, allowedPaid = st.isDailyExhaustedForAuto(model, useBenefit, call.Scope.Generation, day)
-			if exhausted && !allowedPaid {
-				if attempt == 0 {
+			var allowed bool
+			signedBenefit, gatedPaid, allowed = st.autoAdmission(model, forcedPaid, call.Scope.Generation, day, nowMs)
+			if !allowed {
+				if attempt == 0 || forcedPaid {
 					return benefitHandoff(), nil
 				}
 				return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusNotFound, "", benefitUnavailableMessage, nil)
 			}
 		}
-		signedBenefit := useBenefit && !exhausted
 		var extraSigned map[string]string
 		if signedBenefit {
 			extraSigned = map[string]string{"maas_type": "benefit"}
@@ -265,8 +325,23 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 		req.Header.Set("x-snap-traceid", randomHex(16))
 		req.Header.Set("lang", "en")
 
-		resp, err := owner.doHTTP(ctx, stream, req)
+		var beforeDo func() error
+		if gatedPaid {
+			beforeDo = func() error {
+				checkMs := owner.options.Now().UnixMilli()
+				checkDay := beijingDay(checkMs)
+				reSignedBenefit, _, reAllowed := st.autoAdmission(model, forcedPaid, call.Scope.Generation, checkDay, checkMs)
+				if !reAllowed || reSignedBenefit {
+					return errPaidAdmissionLost
+				}
+				return nil
+			}
+		}
+		resp, err := owner.doHTTPWithGuard(ctx, stream, req, beforeDo)
 		if err != nil {
+			if errors.Is(err, errPaidAdmissionLost) {
+				return benefitHandoff(), nil
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -381,12 +456,18 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 				}
 			}
 			if noBenefitChannel || st.isRegularModel(model) {
+				retryMs := owner.options.Now().UnixMilli()
+				retryDay := beijingDay(retryMs)
 				st.mu.Lock()
 				if st.claim == sentClaim {
 					st.noBenefit[model] = true
 				}
+				canRetryPaid := st.canFallbackToPaidLocked(model, retryDay, retryMs)
 				st.mu.Unlock()
-				useBenefit = false
+				if !canRetryPaid {
+					return benefitHandoff(), nil
+				}
+				forcedPaid = true
 				continue
 			}
 		}
