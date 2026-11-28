@@ -89,6 +89,52 @@ type storedEntry struct {
 	body    json.RawMessage
 }
 
+type sharedStateStore struct {
+	mu      sync.Mutex
+	entries map[string]storedEntry
+}
+
+func newSharedStateStore() *sharedStateStore {
+	return &sharedStateStore{entries: map[string]storedEntry{}}
+}
+
+func (s *sharedStateStore) get(key string) (storedEntry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ent, ok := s.entries[key]
+	if ok {
+		ent.body = append(json.RawMessage(nil), ent.body...)
+	}
+	return ent, ok
+}
+
+func (s *sharedStateStore) cas(req sdk.StateCASRequest) sdk.StateCASResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ent := s.entries[req.Key]
+	expected := fmt.Sprint(ent.version)
+	if req.Version == "" || req.Version == expected {
+		ent.version++
+		ent.body = append(json.RawMessage(nil), req.Value...)
+		s.entries[req.Key] = ent
+		return sdk.StateCASResult{Swapped: true, Version: fmt.Sprint(ent.version)}
+	}
+	return sdk.StateCASResult{Swapped: false, Version: expected}
+}
+
+func (s *sharedStateStore) applyUsageCAS(t *testing.T, req *sdk.StateCASRequest) {
+	t.Helper()
+	if req == nil {
+		t.Fatal("expected non-nil UsageResult.StateCAS")
+	}
+	if req.Key != paidDownshiftStateKey {
+		t.Fatalf("unexpected StateCAS key %q", req.Key)
+	}
+	if res := s.cas(*req); !res.Swapped {
+		t.Fatalf("shared StateCAS version mismatch: expected %q, current %q", req.Version, res.Version)
+	}
+}
+
 type testHarness struct {
 	t            *testing.T
 	conn         net.Conn
@@ -97,6 +143,7 @@ type testHarness struct {
 	seq          int
 	mu           sync.Mutex
 	state        map[string]storedEntry
+	store        *sharedStateStore
 	replaced     []json.RawMessage
 	events       []sdk.Frame
 	onHostCall   func(method string)
@@ -154,6 +201,15 @@ func newTestHarness(t *testing.T, mod sdk.Module) *testHarness {
 	return fixture
 }
 
+func newTestHarnessWithStore(t *testing.T, mod sdk.Module, store *sharedStateStore) *testHarness {
+	t.Helper()
+	fixture := newTestHarness(t, mod)
+	fixture.mu.Lock()
+	fixture.store = store
+	fixture.mu.Unlock()
+	return fixture
+}
+
 func (fixture *testHarness) invoke(method string, scope sdk.Scope, params any, cred *CodeArtsCredential) (sdk.Frame, []byte) {
 	fixture.t.Helper()
 	fixture.seq++
@@ -202,13 +258,21 @@ func (fixture *testHarness) invoke(method string, scope sdk.Scope, params any, c
 				_ = json.Unmarshal(frame.Params, &getReq)
 				fixture.mu.Lock()
 				failFn := fixture.failStateGet
-				ent, ok := fixture.state[getReq.Key]
+				store := fixture.store
+				var ent storedEntry
+				var ok bool
+				if store == nil {
+					ent, ok = fixture.state[getReq.Key]
+				}
 				fixture.mu.Unlock()
 				if failFn != nil {
 					if err := failFn(getReq.Key); err != nil {
 						resFrame.Error = err
 						break
 					}
+				}
+				if store != nil {
+					ent, ok = store.get(getReq.Key)
 				}
 				if ok {
 					resFrame.Result = rawJSON(sdk.StateValue{Found: true, Version: fmt.Sprint(ent.version), Value: ent.body})
@@ -219,17 +283,23 @@ func (fixture *testHarness) invoke(method string, scope sdk.Scope, params any, c
 				var casReq sdk.StateCASRequest
 				_ = json.Unmarshal(frame.Params, &casReq)
 				fixture.mu.Lock()
-				ent := fixture.state[casReq.Key]
-				expected := fmt.Sprint(ent.version)
-				if casReq.Version == "" || casReq.Version == expected {
-					ent.version++
-					ent.body = append(json.RawMessage(nil), casReq.Value...)
-					fixture.state[casReq.Key] = ent
-					resFrame.Result = rawJSON(sdk.StateCASResult{Swapped: true, Version: fmt.Sprint(ent.version)})
-				} else {
-					resFrame.Result = rawJSON(sdk.StateCASResult{Swapped: false, Version: expected})
+				store := fixture.store
+				if store == nil {
+					ent := fixture.state[casReq.Key]
+					expected := fmt.Sprint(ent.version)
+					if casReq.Version == "" || casReq.Version == expected {
+						ent.version++
+						ent.body = append(json.RawMessage(nil), casReq.Value...)
+						fixture.state[casReq.Key] = ent
+						resFrame.Result = rawJSON(sdk.StateCASResult{Swapped: true, Version: fmt.Sprint(ent.version)})
+					} else {
+						resFrame.Result = rawJSON(sdk.StateCASResult{Swapped: false, Version: expected})
+					}
 				}
 				fixture.mu.Unlock()
+				if store != nil {
+					resFrame.Result = rawJSON(store.cas(casReq))
+				}
 			case sdk.MethodAccountReplace:
 				var repReq sdk.AccountReplaceRequest
 				_ = json.Unmarshal(frame.Params, &repReq)
@@ -2778,5 +2848,329 @@ func TestCodeArtsTransientStateGetOnFullBillingDeniesWarmExecuteAndRetriesCASC33
 		if paidRes.Status != 200 || !slices.Equal(calls, []string{""}) {
 			t.Fatalf("stale 100%% reader with StateGet failure must not overwrite newer headroom, status=%d calls=%v", paidRes.Status, calls)
 		}
+	})
+}
+
+func TestCodeArtsSharedStoreRevocationC33(t *testing.T) {
+	newSharedFixture := func(t *testing.T, account string, nowA func() time.Time) (
+		store *sharedStateStore,
+		fxA *testHarness,
+		fxB *testHarness,
+		cred CodeArtsCredential,
+		scope sdk.Scope,
+		setBilling func(stats string, used int64),
+		makeModule func(nowFn func() time.Time) sdk.Module,
+		takeCalls func() []string,
+	) {
+		t.Helper()
+		var (
+			mu          sync.Mutex
+			now         = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) // 11:00 Beijing
+			statsBody   = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+			balanceUsed = int64(1000)
+			chatCalls   []string
+		)
+		baseNow := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
+		makeModule = func(nowFn func() time.Time) sdk.Module {
+			if nowFn == nil {
+				nowFn = baseNow
+			}
+			return NewModule(ModuleOptions{
+				Endpoints: testEndpoints(),
+				Now:       nowFn,
+				HTTPFactory: func(string) (Doer, func(), error) {
+					return testDoer(func(req *http.Request) (*http.Response, error) {
+						u := req.URL.String()
+						switch {
+						case strings.Contains(u, "/api/v1/gateway/config"):
+							return makeResponse(200, `{"result":{"models":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"}]}}`, "application/json", nil), nil
+						case strings.Contains(u, "/api/v1/benefit/claim"):
+							return makeResponse(200, `{"error_code":"0000","error_msg":"ok"}`, "application/json", nil), nil
+						case strings.Contains(u, "/v1/model/builtin"):
+							return makeResponse(200, `{"builtinModels":[{"model_id":"deepseek-v4-flash-0731","model_name":"DeepSeek V4 Flash"},{"model_id":"paid-only-model","model_name":"Paid Only"}]}`, "application/json", nil), nil
+						case strings.Contains(u, "/v1/agents"):
+							return makeResponse(200, `{"agents":[]}`, "application/json", nil), nil
+						case strings.Contains(u, "/snap-manager/v1/statistics/plugin"):
+							mu.Lock()
+							body := statsBody
+							mu.Unlock()
+							return makeResponse(200, body, "application/json", nil), nil
+						case strings.Contains(u, "/api/v1/user/tokens/balance"):
+							mu.Lock()
+							used := balanceUsed
+							mu.Unlock()
+							return makeResponse(200, fmt.Sprintf(`{"error_code":"0000","result":{"daily_token_limit":1000,"daily_tokens_used":%d}}`, used), "application/json", nil), nil
+						case strings.Contains(u, "/api/v2/chat/completions"):
+							mu.Lock()
+							chatCalls = append(chatCalls, req.Header.Get("maas_type"))
+							mu.Unlock()
+							return makeResponse(200, `{"choices":[{"message":{"content":"ok"}}]}`, "application/json", nil), nil
+						default:
+							return makeResponse(404, `{}`, "application/json", nil), nil
+						}
+					}), func() {}, nil
+				},
+			})
+		}
+		store = newSharedStateStore()
+		fxA = newTestHarnessWithStore(t, makeModule(nowA), store)
+		fxB = newTestHarnessWithStore(t, makeModule(nil), store)
+		cred = sampleSTSCred(t, "mainland")
+		scope = sdk.Scope{Provider: CodeArtsProvider, Account: account, Generation: 1}
+		setBilling = func(stats string, used int64) {
+			mu.Lock()
+			statsBody = stats
+			balanceUsed = used
+			mu.Unlock()
+		}
+		takeCalls = func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			out := append([]string(nil), chatCalls...)
+			chatCalls = nil
+			return out
+		}
+		return store, fxA, fxB, cred, scope, setBilling, makeModule, takeCalls
+	}
+
+	readUsage := func(t *testing.T, fx *testHarness, scope sdk.Scope, cred *CodeArtsCredential, rev string) sdk.UsageResult {
+		t.Helper()
+		frame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: rev}, cred)
+		if frame.Error != nil {
+			t.Fatalf("usage rev %s failed: %v", rev, frame.Error)
+		}
+		var res sdk.UsageResult
+		if err := json.Unmarshal(frame.Result, &res); err != nil {
+			t.Fatalf("unmarshal usage rev %s: %v", rev, err)
+		}
+		return res
+	}
+
+	execModel := func(fx *testHarness, scope sdk.Scope, cred *CodeArtsCredential, model string) (sdk.Frame, []byte) {
+		return fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+			Protocol: "chat",
+			Model:    model,
+			Body:     rawJSON(map[string]any{"model": model, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		}, cred)
+	}
+
+	const fullCreditsBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":0}]}}`
+	const newerHeadroomBody = `{"code":0,"data":{"end_date":"2026-12-25T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+
+	t.Run("warm-A-admits-paid-B-commits-revocation-A-execute-hands-off", func(t *testing.T) {
+		store, fxA, fxB, cred, scope, setBilling, makeModule, takeCalls := newSharedFixture(t, "acc-c33-shared-revoke", nil)
+		if mFrame, _ := fxA.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models A failed: %v", mFrame.Error)
+		}
+		uA := readUsage(t, fxA, scope, &cred, "1")
+		store.applyUsageCAS(t, uA.StateCAS)
+
+		eWarm, _ := execModel(fxA, scope, &cred, "deepseek-v4-flash-0731")
+		if eWarm.Error != nil {
+			t.Fatalf("warm A initial paid execute RPC error: %v", eWarm.Error)
+		}
+		var warmRes sdk.ExecuteResult
+		_ = json.Unmarshal(eWarm.Result, &warmRes)
+		if calls := takeCalls(); warmRes.Status != 200 || !slices.Equal(calls, []string{""}) {
+			t.Fatalf("expected warm A initial paid POST, status=%d calls=%v", warmRes.Status, calls)
+		}
+
+		setBilling(fullCreditsBody, 1000)
+		uB := readUsage(t, fxB, scope, &cred, "2")
+		if uB.ReadDeferred || uB.StateCAS == nil || uB.StateCAS.Version != "1" {
+			t.Fatalf("expected B revocation StateCAS at version 1, got %+v", uB)
+		}
+		var revoked paidDownshiftRecord
+		if err := json.Unmarshal(uB.StateCAS.Value, &revoked); err != nil {
+			t.Fatalf("unmarshal B revocation payload: %v", err)
+		}
+		if revoked.Day != "2026-11-24" || revoked.PaidResetsAt != nil || !slices.Equal(revoked.RegularModels, []string{"deepseek-v4-flash-0731"}) {
+			t.Fatalf("unexpected B revocation payload: %+v", revoked)
+		}
+		store.applyUsageCAS(t, uB.StateCAS)
+
+		eAfterRevoke, outAfterRevoke := execModel(fxA, scope, &cred, "deepseek-v4-flash-0731")
+		assertAdmissionHandoff(t, "warm-A-after-B-revocation", eAfterRevoke, outAfterRevoke, takeCalls())
+
+		// Preserved boundaries on the same revoked store: paid-only dispatch, auth/scope guards, cold catalog isolation.
+		ePaidOnly, _ := execModel(fxA, scope, &cred, "paid-only-model")
+		var paidOnlyRes sdk.ExecuteResult
+		_ = json.Unmarshal(ePaidOnly.Result, &paidOnlyRes)
+		if ePaidOnly.Error != nil || paidOnlyRes.Status != 200 || !slices.Equal(takeCalls(), []string{""}) {
+			t.Fatalf("paid-only model must still dispatch after revocation, err=%v res=%+v", ePaidOnly.Error, paidOnlyRes)
+		}
+		badScope := scope
+		badScope.Generation = 0
+		if eBadScope, _ := execModel(fxA, badScope, &cred, "deepseek-v4-flash-0731"); eBadScope.Error == nil || eBadScope.Error.Code != "permission_denied" || len(takeCalls()) != 0 {
+			t.Fatalf("missing generation must still fail permission_denied, got %+v", eBadScope.Error)
+		}
+		badCred := cred
+		badCred.AccessKeyID = ""
+		if eBadCred, _ := execModel(fxA, scope, &badCred, "deepseek-v4-flash-0731"); eBadCred.Error == nil || eBadCred.Error.Code != "permission_denied" || len(takeCalls()) != 0 {
+			t.Fatalf("invalid STS credentials must still fail permission_denied, got %+v", eBadCred.Error)
+		}
+
+		fxCold := newTestHarnessWithStore(t, makeModule(nil), store)
+		eCold, outCold := execModel(fxCold, scope, &cred, "deepseek-v4-flash-0731")
+		assertAdmissionHandoff(t, "cold-C-after-B-revocation", eCold, outCold, takeCalls())
+		uCold := readUsage(t, fxCold, scope, &cred, "3")
+		if uCold.StateCAS != nil {
+			t.Fatalf("cold Usage on already-revoked store must skip redundant StateCAS, got %+v", uCold.StateCAS)
+		}
+		cw, okCW := findUsageWindow(uCold.Windows, creditMetricLabels[totalCreditMetric])
+		bw, okBW := findUsageWindow(uCold.Windows, BenefitWindowLabel)
+		if !okCW || !okBW {
+			t.Fatalf("cold Usage missing credit or benefit window: %+v", uCold.Windows)
+		}
+		for _, id := range benefitModelFallback {
+			alias := benefitModelID(id)
+			if !slices.Contains(cw.NotModels, alias) || !slices.Contains(bw.Models, alias) || !slices.Contains(bw.Models, id) {
+				t.Fatalf("cold Usage broke fallback isolation for %q: creditNot=%+v benefitModels=%+v", id, cw.NotModels, bw.Models)
+			}
+		}
+	})
+
+	t.Run("B-commits-revocation-while-A-waits-for-signing", func(t *testing.T) {
+		var (
+			armSigning           atomic.Bool
+			stateGetSeen         atomic.Bool
+			afterStateGetNow     atomic.Int32
+			revokedDuringSigning atomic.Bool
+			signingCASMu         sync.Mutex
+			signingCAS           sdk.StateCASResult
+			pendingRevokeCAS     sdk.StateCASRequest
+			sharedRef            *sharedStateStore
+		)
+		fixedNow := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
+		nowA := func() time.Time {
+			if armSigning.Load() && stateGetSeen.Load() && afterStateGetNow.Add(1) == 2 {
+				res := sharedRef.cas(pendingRevokeCAS)
+				signingCASMu.Lock()
+				signingCAS = res
+				signingCASMu.Unlock()
+				revokedDuringSigning.Store(true)
+			}
+			return fixedNow
+		}
+		store, fxA, fxB, cred, scope, setBilling, _, takeCalls := newSharedFixture(t, "acc-c33-shared-signing", nowA)
+		if mFrame, _ := fxA.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models A failed: %v", mFrame.Error)
+		}
+		uA := readUsage(t, fxA, scope, &cred, "1")
+		store.applyUsageCAS(t, uA.StateCAS)
+
+		setBilling(fullCreditsBody, 1000)
+		uB := readUsage(t, fxB, scope, &cred, "2")
+		if uB.ReadDeferred || uB.StateCAS == nil || uB.StateCAS.Version != "1" {
+			t.Fatalf("expected B revocation StateCAS at version 1, got %+v", uB)
+		}
+		sharedRef = store
+		pendingRevokeCAS = *uB.StateCAS
+		fxA.mu.Lock()
+		fxA.onHostCall = func(method string) {
+			if armSigning.Load() && method == sdk.MethodStateGet {
+				stateGetSeen.Store(true)
+			}
+		}
+		fxA.mu.Unlock()
+		armSigning.Store(true)
+
+		eFrame, out := execModel(fxA, scope, &cred, "deepseek-v4-flash-0731")
+		signingCASMu.Lock()
+		gotCAS := signingCAS
+		signingCASMu.Unlock()
+		if !revokedDuringSigning.Load() || !gotCAS.Swapped || gotCAS.Version != "2" {
+			t.Fatalf("fixture did not commit B revocation during A signing: triggered=%v cas=%+v", revokedDuringSigning.Load(), gotCAS)
+		}
+		assertAdmissionHandoff(t, "B-revoked-during-A-signing", eFrame, out, takeCalls())
+	})
+
+	t.Run("B-commits-revocation-while-A-waits-for-network-proxy", func(t *testing.T) {
+		store, fxA, fxB, cred, scope, setBilling, _, takeCalls := newSharedFixture(t, "acc-c33-shared-proxy", nil)
+		if mFrame, _ := fxA.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models A failed: %v", mFrame.Error)
+		}
+		uA := readUsage(t, fxA, scope, &cred, "1")
+		store.applyUsageCAS(t, uA.StateCAS)
+
+		setBilling(fullCreditsBody, 1000)
+		var revokedDuringProxy atomic.Bool
+		fxA.mu.Lock()
+		fxA.onHostCall = func(method string) {
+			if method == sdk.MethodNetworkProxy && revokedDuringProxy.CompareAndSwap(false, true) {
+				uB := readUsage(t, fxB, scope, &cred, "2")
+				store.applyUsageCAS(t, uB.StateCAS)
+			}
+		}
+		fxA.mu.Unlock()
+
+		eFrame, out := execModel(fxA, scope, &cred, "deepseek-v4-flash-0731")
+		if !revokedDuringProxy.Load() {
+			t.Fatal("fixture did not trigger B revocation during A network.proxy")
+		}
+		assertAdmissionHandoff(t, "B-revoked-during-A-network-proxy", eFrame, out, takeCalls())
+	})
+
+	t.Run("warm-A-same-day-denial-preserved-despite-newer-durable-positive-from-B", func(t *testing.T) {
+		store, fxA, fxB, cred, scope, setBilling, _, takeCalls := newSharedFixture(t, "acc-c33-shared-warm-denial", nil)
+		if mFrame, _ := fxA.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models A failed: %v", mFrame.Error)
+		}
+		uA1 := readUsage(t, fxA, scope, &cred, "1")
+		store.applyUsageCAS(t, uA1.StateCAS)
+
+		// A observes 100% total credits and records warm same-day denial, while its revocation CAS is not committed.
+		setBilling(fullCreditsBody, 1000)
+		uADeny := readUsage(t, fxA, scope, &cred, "2")
+		if uADeny.ReadDeferred || uADeny.StateCAS == nil || uADeny.StateCAS.Version != "1" {
+			t.Fatalf("expected A revocation StateCAS at version 1, got %+v", uADeny)
+		}
+
+		// B commits a newer durable positive record at version 2 (updated paid_resets_at).
+		setBilling(newerHeadroomBody, 1000)
+		uBPos := readUsage(t, fxB, scope, &cred, "3")
+		if uBPos.ReadDeferred || uBPos.StateCAS == nil || uBPos.StateCAS.Version != "1" {
+			t.Fatalf("expected B positive StateCAS at version 1, got %+v", uBPos)
+		}
+		store.applyUsageCAS(t, uBPos.StateCAS)
+		ent, ok := store.get(paidDownshiftStateKey)
+		if !ok || ent.version != 2 {
+			t.Fatalf("expected shared store at version 2 after B positive commit, got ok=%v ver=%d", ok, ent.version)
+		}
+
+		eA, outA := execModel(fxA, scope, &cred, "deepseek-v4-flash-0731")
+		assertAdmissionHandoff(t, "warm-A-denial-over-newer-durable-positive", eA, outA, takeCalls())
+	})
+
+	t.Run("benefit-only-preserved-after-B-commits-revocation", func(t *testing.T) {
+		store, fxA, fxB, cred, scope, setBilling, _, takeCalls := newSharedFixture(t, "acc-c33-shared-benefit-only", nil)
+		if mFrame, _ := fxA.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+			t.Fatalf("models A failed: %v", mFrame.Error)
+		}
+		uA := readUsage(t, fxA, scope, &cred, "1")
+		store.applyUsageCAS(t, uA.StateCAS)
+
+		setBilling(fullCreditsBody, 1000)
+		uB := readUsage(t, fxB, scope, &cred, "2")
+		store.applyUsageCAS(t, uB.StateCAS)
+
+		// Refresh A with fresh benefit headroom while paid credits stay exhausted.
+		setBilling(fullCreditsBody, 100)
+		uARefresh := readUsage(t, fxA, scope, &cred, "3")
+		if uARefresh.StateCAS != nil {
+			t.Fatalf("expected nil StateCAS on already-revoked store, got %+v", uARefresh.StateCAS)
+		}
+		eBen, _ := execModel(fxA, scope, &cred, "deepseek-v4-flash-0731:benefit")
+		var benRes sdk.ExecuteResult
+		_ = json.Unmarshal(eBen.Result, &benRes)
+		if eBen.Error != nil || benRes.Status != 200 || !slices.Equal(takeCalls(), []string{"benefit"}) {
+			t.Fatalf(":benefit alias must remain usable on fresh benefit balance after paid revocation, err=%v res=%+v", eBen.Error, benRes)
+		}
+		eAuto, outAuto := execModel(fxA, scope, &cred, "deepseek-v4-flash-0731")
+		assertAdmissionHandoff(t, "latched-auto-still-blocked-after-revocation", eAuto, outAuto, takeCalls())
 	})
 }

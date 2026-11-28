@@ -174,6 +174,9 @@ type accountState struct {
 	paidDownshiftDay           string
 	paidDownshiftModels        map[string]bool
 	paidDownshiftStoredRegular map[string]bool
+	paidDownshiftHasRecord     bool
+	paidDownshiftHasVersion    bool
+	paidDownshiftVersion       uint64
 	paidDownshiftHasExpiry     bool
 	paidDownshiftResetsAt      int64
 	paidWindowDay              string
@@ -192,6 +195,11 @@ type accountStateKey struct {
 
 func (st *accountState) mergePaidDownshiftLocked(gen uint64, day string, models map[string]bool, replace bool, storedRegular bool, hasExpiry bool, resetsAt int64) {
 	reset := st.paidDownshiftGen != gen || st.paidDownshiftDay != day
+	if reset {
+		st.paidDownshiftHasRecord = false
+		st.paidDownshiftHasVersion = false
+		st.paidDownshiftVersion = 0
+	}
 	if reset || replace || st.paidDownshiftModels == nil {
 		st.paidDownshiftModels = make(map[string]bool, len(models))
 	}
@@ -213,6 +221,17 @@ func (st *accountState) mergePaidDownshiftLocked(gen uint64, day string, models 
 			st.paidDownshiftStoredRegular[id] = true
 		}
 	}
+}
+
+func (st *accountState) applyPersistedPaidDownshiftLocked(gen uint64, day string, snap paidDownshiftSnapshot) {
+	reset := st.paidDownshiftGen != gen || st.paidDownshiftDay != day
+	if !reset && snap.hasVersion && st.paidDownshiftHasVersion && snap.versionNum < st.paidDownshiftVersion {
+		return
+	}
+	st.mergePaidDownshiftLocked(gen, day, snap.models, true, true, snap.hasExpiry, snap.resetsAt)
+	st.paidDownshiftHasRecord = snap.hasRecord
+	st.paidDownshiftHasVersion = snap.hasVersion
+	st.paidDownshiftVersion = snap.versionNum
 }
 
 type oaRatesEntry struct {

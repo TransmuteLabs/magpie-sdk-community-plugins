@@ -25,56 +25,75 @@ type paidDownshiftRecord struct {
 	PaidResetsAt  *int64   `json:"paid_resets_at,omitempty"`
 }
 
+type paidDownshiftSnapshot struct {
+	version    string
+	versionNum uint64
+	hasVersion bool
+	hasRecord  bool
+	models     map[string]bool
+	hasExpiry  bool
+	resetsAt   int64
+}
+
 func hasDurableScope(stream *sdk.Stream, scope sdk.Scope) bool {
 	return stream != nil && scope.Account != "" && scope.Generation != 0
 }
 
-func readPaidDownshift(ctx context.Context, stream *sdk.Stream, today string) (string, map[string]bool, bool, int64, error) {
+func readPaidDownshift(ctx context.Context, stream *sdk.Stream, today string) (paidDownshiftSnapshot, error) {
 	var res sdk.StateValue
 	if err := stream.HostCall(ctx, sdk.MethodStateGet, sdk.StateGetRequest{Key: paidDownshiftStateKey}, &res); err != nil {
-		return "", nil, false, 0, err
+		return paidDownshiftSnapshot{}, err
+	}
+	snap := paidDownshiftSnapshot{version: res.Version}
+	if res.Version != "" {
+		if ver, err := sdk.ParseUsageRevision(res.Version); err == nil {
+			snap.versionNum = ver
+			snap.hasVersion = true
+		}
 	}
 	if !res.Found {
-		return res.Version, nil, false, 0, nil
+		return snap, nil
 	}
 	var saved paidDownshiftRecord
 	dec := json.NewDecoder(bytes.NewReader(res.Value))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&saved); err != nil {
-		return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: %w", err)
+		return paidDownshiftSnapshot{}, fmt.Errorf("malformed paid downshift state: %w", err)
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: trailing data")
+		return paidDownshiftSnapshot{}, fmt.Errorf("malformed paid downshift state: trailing data")
 	}
 	if saved.Day == "" {
-		return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: missing day")
+		return paidDownshiftSnapshot{}, fmt.Errorf("malformed paid downshift state: missing day")
 	}
 	if _, err := time.Parse("2006-01-02", saved.Day); err != nil {
-		return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: invalid day %q", saved.Day)
+		return paidDownshiftSnapshot{}, fmt.Errorf("malformed paid downshift state: invalid day %q", saved.Day)
 	}
 	if saved.Day > today {
-		return "", nil, false, 0, fmt.Errorf("paid downshift state day %q is ahead of %q", saved.Day, today)
+		return paidDownshiftSnapshot{}, fmt.Errorf("paid downshift state day %q is ahead of %q", saved.Day, today)
 	}
-	var hasExpiry bool
-	var paidResetsAt int64
 	if saved.PaidResetsAt != nil {
 		if *saved.PaidResetsAt < 0 {
-			return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: negative paid_resets_at %d", *saved.PaidResetsAt)
+			return paidDownshiftSnapshot{}, fmt.Errorf("malformed paid downshift state: negative paid_resets_at %d", *saved.PaidResetsAt)
 		}
-		hasExpiry = true
-		paidResetsAt = *saved.PaidResetsAt
+		snap.hasExpiry = true
+		snap.resetsAt = *saved.PaidResetsAt
 	}
 	if saved.Day < today {
-		return res.Version, nil, false, 0, nil
+		snap.hasExpiry = false
+		snap.resetsAt = 0
+		return snap, nil
 	}
 	models := make(map[string]bool, len(saved.RegularModels))
 	for _, id := range saved.RegularModels {
 		if id == "" {
-			return "", nil, false, 0, fmt.Errorf("malformed paid downshift state: empty model id")
+			return paidDownshiftSnapshot{}, fmt.Errorf("malformed paid downshift state: empty model id")
 		}
 		models[id] = true
 	}
-	return res.Version, models, hasExpiry, paidResetsAt, nil
+	snap.hasRecord = true
+	snap.models = models
+	return snap, nil
 }
 
 func persistedPaidAdmitted(hasExpiry bool, resetsAt, nowMs int64) bool {
@@ -568,14 +587,11 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 	st.recordLatestPaidDenial(reading, day, result.Windows, owner.options.Now().UnixMilli())
 	durable := hasDurableScope(stream, scope)
 	var readDay string
-	var persistedVersion string
-	var persistedModels map[string]bool
-	var persistedHasExpiry bool
-	var persistedResetsAt int64
+	var persisted paidDownshiftSnapshot
 	var persistedErr error
 	if durable {
 		readDay = beijingDay(owner.options.Now().UnixMilli())
-		persistedVersion, persistedModels, persistedHasExpiry, persistedResetsAt, persistedErr = readPaidDownshift(ctx, stream, readDay)
+		persisted, persistedErr = readPaidDownshift(ctx, stream, readDay)
 		if persistedErr != nil {
 			st.recordLatestPaidDenial(reading, day, result.Windows, owner.options.Now().UnixMilli())
 			return sdk.UsageResult{
@@ -597,7 +613,7 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 	}
 	persistedFresh := durable && persistedErr == nil && readDay == today
 	if persistedFresh {
-		st.mergePaidDownshiftLocked(scope.Generation, today, persistedModels, true, true, persistedHasExpiry, persistedResetsAt)
+		st.applyPersistedPaidDownshiftLocked(scope.Generation, today, persisted)
 	}
 	latest := st.dailyRead == reading && sameDay
 	paidAdmitted, paidResetsAt := false, int64(0)
@@ -660,24 +676,24 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 			}
 		}
 	}
-	revokePaid := latest && !paidAdmitted && durable && persistedPaidAdmitted(persistedHasExpiry, persistedResetsAt, nowMs)
+	revokePaid := latest && !paidAdmitted && durable && persistedPaidAdmitted(persisted.hasExpiry, persisted.resetsAt, nowMs)
 	var downshifted map[string]bool
 	if len(wantDownshift) > 0 {
 		if durable {
 			if persistedFresh {
 				needPersist := false
 				for id := range wantDownshift {
-					if !persistedModels[id] {
+					if !persisted.models[id] {
 						needPersist = true
 						break
 					}
 				}
-				if !needPersist && (!persistedHasExpiry || persistedResetsAt != paidResetsAt) {
+				if !needPersist && (!persisted.hasExpiry || persisted.resetsAt != paidResetsAt) {
 					needPersist = true
 				}
 				if needPersist {
-					merged := make(map[string]bool, len(persistedModels)+len(wantDownshift))
-					for id := range persistedModels {
+					merged := make(map[string]bool, len(persisted.models)+len(wantDownshift))
+					for id := range persisted.models {
 						merged[id] = true
 					}
 					for id := range wantDownshift {
@@ -686,7 +702,7 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 					if payload, mErr := marshalPaidDownshift(today, merged, paidResetsAt); mErr == nil {
 						result.StateCAS = &sdk.StateCASRequest{
 							Key:     paidDownshiftStateKey,
-							Version: persistedVersion,
+							Version: persisted.version,
 							Value:   payload,
 						}
 						downshifted = wantDownshift
@@ -706,7 +722,7 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 				ReadDeferred: true,
 			}
 		}
-		payload, mErr := marshalPaidDownshiftRecord(today, persistedModels, false, 0)
+		payload, mErr := marshalPaidDownshiftRecord(today, persisted.models, false, 0)
 		if mErr != nil {
 			return sdk.UsageResult{
 				Error:        "CodeArts paid admission revocation failed: " + mErr.Error(),
@@ -715,7 +731,7 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 		}
 		result.StateCAS = &sdk.StateCASRequest{
 			Key:     paidDownshiftStateKey,
-			Version: persistedVersion,
+			Version: persisted.version,
 			Value:   payload,
 		}
 	}

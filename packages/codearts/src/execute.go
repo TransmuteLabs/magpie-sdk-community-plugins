@@ -65,8 +65,16 @@ func (st *accountState) persistedPaidAdmittedLocked(nowMs int64) bool {
 	return true
 }
 
-func (st *accountState) canFallbackToPaidLocked(model, day string, nowMs int64) bool {
+func (st *accountState) persistedPaidDeniedLocked(gen uint64, day string, nowMs int64) bool {
+	return st.paidDownshiftGen == gen && st.paidDownshiftDay == day &&
+		st.paidDownshiftHasRecord && !st.persistedPaidAdmittedLocked(nowMs)
+}
+
+func (st *accountState) canFallbackToPaidLocked(model string, gen uint64, day string, nowMs int64) bool {
 	if st.hasRegular && !st.regular[model] {
+		return false
+	}
+	if st.persistedPaidDeniedLocked(gen, day, nowMs) {
 		return false
 	}
 	paidKnown, paidAdmitted := st.paidWindowActiveLocked(day, nowMs)
@@ -78,10 +86,15 @@ var errPaidAdmissionLost = errors.New("paid admission lost")
 func (st *accountState) autoAdmission(model string, forcedPaid bool, gen uint64, day string, nowMs int64) (signedBenefit bool, gatedPaid bool, allowed bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	return st.autoAdmissionLocked(model, forcedPaid, gen, day, nowMs)
+}
+
+func (st *accountState) autoAdmissionLocked(model string, forcedPaid bool, gen uint64, day string, nowMs int64) (signedBenefit bool, gatedPaid bool, allowed bool) {
 	paidKnown, paidAdmitted := st.paidWindowActiveLocked(day, nowMs)
+	persistedDenied := st.persistedPaidDeniedLocked(gen, day, nowMs)
 	latched := st.paidDownshiftGen == gen && st.paidDownshiftDay == day && st.paidDownshiftModels[model]
 	if forcedPaid {
-		if !st.canFallbackToPaidLocked(model, day, nowMs) {
+		if !st.canFallbackToPaidLocked(model, gen, day, nowMs) {
 			return false, true, false
 		}
 		if latched {
@@ -93,6 +106,9 @@ func (st *accountState) autoAdmission(model string, forcedPaid bool, gen uint64,
 		return false, true, true
 	}
 	if latched {
+		if persistedDenied {
+			return false, true, false
+		}
 		if paidKnown {
 			if !paidAdmitted {
 				return false, true, false
@@ -109,13 +125,13 @@ func (st *accountState) autoAdmission(model string, forcedPaid bool, gen uint64,
 		return false, false, true
 	}
 	if st.noBenefit[model] || (st.hasRegular && st.regular[model] && st.aliasRefusals[model]) {
-		if !st.canFallbackToPaidLocked(model, day, nowMs) {
+		if !st.canFallbackToPaidLocked(model, gen, day, nowMs) {
 			return false, true, false
 		}
 		return false, true, true
 	}
 	if st.daily != nil && st.daily.Day == day && st.daily.Window != nil && st.daily.Window.Used >= 100 {
-		return false, true, st.daily.Fresh && st.hasRegular && st.regular[model] && paidKnown && paidAdmitted
+		return false, true, st.daily.Fresh && st.hasRegular && st.regular[model] && paidKnown && paidAdmitted && !persistedDenied
 	}
 	return true, false, true
 }
@@ -258,9 +274,10 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 		signedBenefit := benefitOnly
 		gatedPaid := false
 		if !benefitOnly && hasBenefitChannel {
+			var allowed bool
 			if hasDurableScope(stream, call.Scope) {
 				readDay := day
-				_, persistedModels, persistedHasExpiry, persistedResetsAt, persistedErr := readPaidDownshift(ctx, stream, readDay)
+				persisted, persistedErr := readPaidDownshift(ctx, stream, readDay)
 				if persistedErr != nil {
 					if attempt == 0 || forcedPaid {
 						return benefitHandoff(), nil
@@ -269,14 +286,15 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 				}
 				nowMs = owner.options.Now().UnixMilli()
 				day = beijingDay(nowMs)
+				st.mu.Lock()
 				if readDay == day {
-					st.mu.Lock()
-					st.mergePaidDownshiftLocked(call.Scope.Generation, day, persistedModels, true, true, persistedHasExpiry, persistedResetsAt)
-					st.mu.Unlock()
+					st.applyPersistedPaidDownshiftLocked(call.Scope.Generation, day, persisted)
 				}
+				signedBenefit, gatedPaid, allowed = st.autoAdmissionLocked(model, forcedPaid, call.Scope.Generation, day, nowMs)
+				st.mu.Unlock()
+			} else {
+				signedBenefit, gatedPaid, allowed = st.autoAdmission(model, forcedPaid, call.Scope.Generation, day, nowMs)
 			}
-			var allowed bool
-			signedBenefit, gatedPaid, allowed = st.autoAdmission(model, forcedPaid, call.Scope.Generation, day, nowMs)
 			if !allowed {
 				if attempt == 0 || forcedPaid {
 					return benefitHandoff(), nil
@@ -327,11 +345,41 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 
 		var beforeDo func() error
 		if gatedPaid {
+			admittedDay := day
 			beforeDo = func() error {
+				if hasDurableScope(stream, call.Scope) {
+					readDay := beijingDay(owner.options.Now().UnixMilli())
+					if readDay != admittedDay {
+						return errPaidAdmissionLost
+					}
+					persisted, persistedErr := readPaidDownshift(ctx, stream, readDay)
+					if persistedErr != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						return errPaidAdmissionLost
+					}
+					checkMs := owner.options.Now().UnixMilli()
+					checkDay := beijingDay(checkMs)
+					if checkDay != admittedDay {
+						return errPaidAdmissionLost
+					}
+					st.mu.Lock()
+					st.applyPersistedPaidDownshiftLocked(call.Scope.Generation, checkDay, persisted)
+					reSignedBenefit, reGatedPaid, reAllowed := st.autoAdmissionLocked(model, forcedPaid, call.Scope.Generation, checkDay, checkMs)
+					st.mu.Unlock()
+					if !reAllowed || reSignedBenefit || !reGatedPaid {
+						return errPaidAdmissionLost
+					}
+					return nil
+				}
 				checkMs := owner.options.Now().UnixMilli()
 				checkDay := beijingDay(checkMs)
-				reSignedBenefit, _, reAllowed := st.autoAdmission(model, forcedPaid, call.Scope.Generation, checkDay, checkMs)
-				if !reAllowed || reSignedBenefit {
+				if checkDay != admittedDay {
+					return errPaidAdmissionLost
+				}
+				reSignedBenefit, reGatedPaid, reAllowed := st.autoAdmission(model, forcedPaid, call.Scope.Generation, checkDay, checkMs)
+				if !reAllowed || reSignedBenefit || !reGatedPaid {
 					return errPaidAdmissionLost
 				}
 				return nil
@@ -462,7 +510,7 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 				if st.claim == sentClaim {
 					st.noBenefit[model] = true
 				}
-				canRetryPaid := st.canFallbackToPaidLocked(model, retryDay, retryMs)
+				canRetryPaid := st.canFallbackToPaidLocked(model, call.Scope.Generation, retryDay, retryMs)
 				st.mu.Unlock()
 				if !canRetryPaid {
 					return benefitHandoff(), nil
