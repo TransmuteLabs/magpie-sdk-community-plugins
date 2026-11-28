@@ -2868,6 +2868,7 @@ func TestCodeArtsTransientStateGetOnFullBillingDeniesWarmExecuteAndRetriesCASC33
 }
 
 func TestCodeArtsSharedStoreRevocationC33(t *testing.T) {
+	const headroomBody = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
 	newSharedFixture := func(t *testing.T, account string, nowA func() time.Time) (
 		store *sharedStateStore,
 		fxA *testHarness,
@@ -2882,7 +2883,7 @@ func TestCodeArtsSharedStoreRevocationC33(t *testing.T) {
 		var (
 			mu          sync.Mutex
 			now         = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) // 11:00 Beijing
-			statsBody   = `{"code":0,"data":{"end_date":"2026-12-24T00:00:00Z","package":{"name":"Pro"},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_remain":800}]}}`
+			statsBody   = headroomBody
 			balanceUsed = int64(1000)
 			chatCalls   []string
 		)
@@ -3049,6 +3050,99 @@ func TestCodeArtsSharedStoreRevocationC33(t *testing.T) {
 			if !slices.Contains(cw.NotModels, alias) || !slices.Contains(bw.Models, alias) || !slices.Contains(bw.Models, id) {
 				t.Fatalf("cold Usage broke fallback isolation for %q: creditNot=%+v benefitModels=%+v", id, cw.NotModels, bw.Models)
 			}
+		}
+	})
+
+	t.Run("defer-usage-after-execute-observes-newer-denial", func(t *testing.T) {
+		store, _, fxB, cred, scope, setBilling, makeModule, takeCalls := newSharedFixture(t, "acc-c33-stale-usage-display", nil)
+		worker := makeModule(nil)
+		fxUsage := newTestHarnessWithStore(t, worker, store)
+		fxExecute := newTestHarnessWithStore(t, worker, store)
+		if frame, _ := fxUsage.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); frame.Error != nil {
+			t.Fatalf("models failed: %v", frame.Error)
+		}
+		first := readUsage(t, fxUsage, scope, &cred, "1")
+		store.applyUsageCAS(t, first.StateCAS)
+
+		var denialObserved bool
+		fxUsage.onHostCall = func(method string) {
+			if method != sdk.MethodNetworkProxy || denialObserved {
+				return
+			}
+			// Usage has read v1 but has not received its billing response.
+			// A peer commits the denial and Execute on this worker reads v2.
+			setBilling(fullCreditsBody, 1000)
+			denial := readUsage(t, fxB, scope, &cred, "2")
+			store.applyUsageCAS(t, denial.StateCAS)
+			frame, body := execModel(fxExecute, scope, &cred, "deepseek-v4-flash-0731")
+			assertAdmissionHandoff(t, "execute-observes-newer-denial", frame, body, takeCalls())
+			setBilling(headroomBody, 1000)
+			denialObserved = true
+		}
+		stale := readUsage(t, fxUsage, scope, &cred, "3")
+		if !denialObserved {
+			t.Fatal("fixture did not interleave the denial with the Usage read")
+		}
+		if !stale.ReadDeferred || stale.StateCAS != nil || len(stale.Windows) != 0 || stale.Revision != "3" {
+			t.Fatalf("returned billing windows after observing newer denial: %+v", stale)
+		}
+
+		fresh := readUsage(t, fxUsage, scope, &cred, "4")
+		if fresh.ReadDeferred || fresh.StateCAS == nil || fresh.StateCAS.Version != "2" {
+			t.Fatalf("fresh Usage did not re-admit using the current version: %+v", fresh)
+		}
+		store.applyUsageCAS(t, fresh.StateCAS)
+	})
+
+	t.Run("deferred-exhaustion-preserves-newer-admission", func(t *testing.T) {
+		store, _, fxB, cred, scope, setBilling, makeModule, takeCalls := newSharedFixture(t, "acc-c33-stale-exhaustion", nil)
+		worker := makeModule(nil)
+		fxUsage := newTestHarnessWithStore(t, worker, store)
+		fxExecute := newTestHarnessWithStore(t, worker, store)
+		if frame, _ := fxUsage.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); frame.Error != nil {
+			t.Fatalf("models failed: %v", frame.Error)
+		}
+		first := readUsage(t, fxUsage, scope, &cred, "1")
+		store.applyUsageCAS(t, first.StateCAS)
+		setBilling(fullCreditsBody, 1000)
+		denial := readUsage(t, fxB, scope, &cred, "2")
+		store.applyUsageCAS(t, denial.StateCAS)
+
+		assertPaid := func(label string) {
+			t.Helper()
+			frame, _ := execModel(fxExecute, scope, &cred, "deepseek-v4-flash-0731")
+			var result sdk.ExecuteResult
+			if frame.Error != nil {
+				t.Fatalf("%s: execute failed: %v", label, frame.Error)
+			}
+			if err := json.Unmarshal(frame.Result, &result); err != nil {
+				t.Fatalf("%s: unmarshal execute: %v", label, err)
+			}
+			if calls := takeCalls(); result.Status != 200 || !slices.Equal(calls, []string{""}) {
+				t.Fatalf("%s: paid admission lost: status=%d calls=%q", label, result.Status, calls)
+			}
+		}
+		var admissionObserved bool
+		fxUsage.onHostCall = func(method string) {
+			if method != sdk.MethodNetworkProxy || admissionObserved {
+				return
+			}
+			// The stale read holds v2. A peer readmits paid at v3, and
+			// Execute on the same worker sees v3 before Usage completes.
+			setBilling(headroomBody, 1000)
+			admission := readUsage(t, fxB, scope, &cred, "3")
+			store.applyUsageCAS(t, admission.StateCAS)
+			assertPaid("execute observes newer admission")
+			setBilling(fullCreditsBody, 1000)
+			admissionObserved = true
+		}
+		stale := readUsage(t, fxUsage, scope, &cred, "4")
+		if !admissionObserved {
+			t.Fatal("fixture did not interleave newer admission with the Usage read")
+		}
+		assertPaid("stale exhaustion must preserve newer admission")
+		if !stale.ReadDeferred || stale.StateCAS != nil || len(stale.Windows) != 0 || stale.Revision != "4" {
+			t.Fatalf("stale exhausted Usage must defer: %+v", stale)
 		}
 	})
 

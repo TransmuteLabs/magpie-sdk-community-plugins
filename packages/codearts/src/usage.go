@@ -673,7 +673,6 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 	if result.Error != "" {
 		return result
 	}
-	st.recordLatestPaidDenial(reading, day, result.Windows, owner.options.Now().UnixMilli())
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	nowMs := owner.options.Now().UnixMilli()
@@ -686,8 +685,11 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 		}
 	}
 	persistedFresh := durable && persistedErr == nil && readDay == today
-	if persistedFresh {
-		st.applyPersistedPaidDownshiftLocked(scope.Generation, today, persisted)
+	if persistedFresh && !st.applyPersistedPaidDownshiftLocked(scope.Generation, today, persisted) {
+		return sdk.UsageResult{
+			Error:        "CodeArts paid admission changed during usage read",
+			ReadDeferred: true,
+		}
 	}
 	latest := st.dailyRead == reading && sameDay
 	paidAdmitted, paidResetsAt := false, int64(0)

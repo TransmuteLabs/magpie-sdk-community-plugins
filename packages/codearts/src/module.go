@@ -223,15 +223,16 @@ func (st *accountState) mergePaidDownshiftLocked(gen uint64, day string, models 
 	}
 }
 
-func (st *accountState) applyPersistedPaidDownshiftLocked(gen uint64, day string, snap paidDownshiftSnapshot) {
+func (st *accountState) applyPersistedPaidDownshiftLocked(gen uint64, day string, snap paidDownshiftSnapshot) bool {
 	reset := st.paidDownshiftGen != gen || st.paidDownshiftDay != day
 	if !reset && snap.hasVersion && st.paidDownshiftHasVersion && snap.versionNum < st.paidDownshiftVersion {
-		return
+		return false
 	}
 	st.mergePaidDownshiftLocked(gen, day, snap.models, true, true, snap.hasExpiry, snap.resetsAt)
 	st.paidDownshiftHasRecord = snap.hasRecord
 	st.paidDownshiftHasVersion = snap.hasVersion
 	st.paidDownshiftVersion = snap.versionNum
+	return true
 }
 
 type oaRatesEntry struct {
