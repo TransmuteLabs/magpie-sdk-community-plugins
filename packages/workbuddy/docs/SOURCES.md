@@ -3,7 +3,7 @@
 - **Package**: `packages/workbuddy`
 - **Module ID**: `workbuddy`
 - **Providers**: `workbuddy` (China, `copilot.tencent.com`), `workbuddy-ai` (International, `www.workbuddy.ai`)
-- **Public SDK Contract**: `1.12` (native ABI `1`), `github.com/yetone/magpie/pkg/extension` only
+- **Public SDK Contract**: `1.22` (native ABI `1`), `github.com/yetone/magpie/pkg/extension` only
 
 ## Donor
 

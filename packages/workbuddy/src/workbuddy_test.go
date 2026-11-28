@@ -65,14 +65,15 @@ func rawJSON(val any) json.RawMessage {
 }
 
 type wbHarness struct {
-	t        *testing.T
-	conn     net.Conn
-	enc      *json.Encoder
-	dec      *json.Decoder
-	seq      int
-	mu       sync.Mutex
-	replaced []json.RawMessage
-	events   []sdk.Frame
+	t          *testing.T
+	conn       net.Conn
+	enc        *json.Encoder
+	dec        *json.Decoder
+	seq        int
+	mu         sync.Mutex
+	replaced   []json.RawMessage
+	events     []sdk.Frame
+	onHostCall func(method string, params json.RawMessage) (any, *sdk.Error, bool)
 }
 
 func newWBHarness(t *testing.T, mod sdk.Module, configValues json.RawMessage) *wbHarness {
@@ -150,6 +151,16 @@ func (harness *wbHarness) invoke(method string, scope sdk.Scope, params any, cre
 			}
 		case sdk.KindHostCall:
 			resFrame := sdk.Frame{Kind: sdk.KindHostResult, ID: frame.ID, Parent: id}
+			if harness.onHostCall != nil {
+				if result, hostErr, handled := harness.onHostCall(frame.Method, frame.Params); handled {
+					resFrame.Result = rawJSON(result)
+					resFrame.Error = hostErr
+					if err := harness.enc.Encode(resFrame); err != nil {
+						harness.t.Fatal(err)
+					}
+					continue
+				}
+			}
 			switch frame.Method {
 			case sdk.MethodNetworkProxy:
 				resFrame.Result = rawJSON(sdk.NetworkProxyResult{})
@@ -215,6 +226,12 @@ func TestManifestAndOptions(t *testing.T) {
 	}
 	if manifest.ID != ModuleID {
 		t.Fatalf("manifest ID = %q, want %q", manifest.ID, ModuleID)
+	}
+	if manifest.Contract.Version != (sdk.APIVersion{Major: 1, Minor: sdk.UsageStateCheckAPIMinor}) {
+		t.Fatalf("contract version = %+v, want 1.%d", manifest.Contract.Version, sdk.UsageStateCheckAPIMinor)
+	}
+	if manifest.Compatibility == nil || manifest.Compatibility.HostAPI != "^1.22" {
+		t.Fatalf("compatibility = %+v, want HostAPI ^1.22", manifest.Compatibility)
 	}
 	if len(manifest.Providers) != 2 {
 		t.Fatalf("providers count = %d, want 2", len(manifest.Providers))

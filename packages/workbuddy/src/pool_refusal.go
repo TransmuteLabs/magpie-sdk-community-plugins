@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -72,12 +73,24 @@ func flashPoolRefusal(status int, model, encoding string, body []byte, now int64
 
 func flashPoolReset(ctx context.Context, stream *sdk.Stream) (sdk.StateValue, int64, error) {
 	var state sdk.StateValue
-	err := stream.HostCall(ctx, sdk.MethodStateGet, sdk.StateGetRequest{Key: flashPoolStateKey}, &state)
+	if err := stream.HostCall(ctx, sdk.MethodStateGet, sdk.StateGetRequest{Key: flashPoolStateKey}, &state); err != nil {
+		return sdk.StateValue{}, 0, err
+	}
+	if !state.Found && state.Version == "" {
+		state.Version = "0"
+	}
+	version, err := sdk.ParseUsageRevision(state.Version)
+	if err != nil {
+		return sdk.StateValue{}, 0, err
+	}
+	if (state.Found && version == 0) || (!state.Found && version != 0) {
+		return sdk.StateValue{}, 0, errors.New("invalid flash pool state version")
+	}
 	var reset int64
-	if err == nil && state.Found && json.Unmarshal(state.Value, &reset) != nil {
+	if state.Found && json.Unmarshal(state.Value, &reset) != nil {
 		reset = 0
 	}
-	return state, reset, err
+	return state, reset, nil
 }
 
 func rememberFlashPoolReset(ctx context.Context, stream *sdk.Stream, reset int64) {

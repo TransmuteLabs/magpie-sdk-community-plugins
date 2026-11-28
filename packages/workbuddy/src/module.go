@@ -31,7 +31,7 @@ const (
 	ModuleID          = "workbuddy"
 	ProviderWorkBuddy = "workbuddy"
 	ProviderAI        = "workbuddy-ai"
-	Version           = "0.1.0"
+	Version           = "0.1.1"
 
 	DefaultCNEndpoint = "https://copilot.tencent.com"
 	DefaultAIEndpoint = "https://www.workbuddy.ai"
@@ -475,7 +475,7 @@ func coreManifest(siteCN, siteAI Site) sdk.Manifest {
 		Runtime: "native",
 		Entry:   entry,
 		Contract: sdk.Contract{
-			Version: sdk.APIVersion{Major: 1, Minor: 12},
+			Version: sdk.APIVersion{Major: 1, Minor: sdk.UsageStateCheckAPIMinor},
 			Capabilities: []sdk.Capability{
 				sdk.AccountAuth,
 				sdk.OutboundExecutor,
@@ -488,7 +488,7 @@ func coreManifest(siteCN, siteAI Site) sdk.Manifest {
 				sdk.ModuleRPC,
 			},
 		},
-		Compatibility: &sdk.Compatibility{HostAPI: "^1.12", NativeABI: 1},
+		Compatibility: &sdk.Compatibility{HostAPI: "^1.22", NativeABI: 1},
 		Actions: []sdk.ActionDescriptor{
 			{
 				ID:          "account.checkin",

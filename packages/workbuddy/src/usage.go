@@ -728,6 +728,20 @@ func (owner *module) usage(ctx context.Context, call sdk.Call, stream *sdk.Strea
 	if err != nil {
 		return sdk.UsageResult{Revision: req.Revision, Error: err.Error()}, nil
 	}
+	var flashCheck *sdk.StateVersionCheck
+	var flashReset int64
+	if site.AI && stream != nil && call.Scope.Account != "" && call.Scope.Generation != 0 {
+		state, reset, stateErr := flashPoolReset(ctx, stream)
+		if stateErr != nil {
+			return sdk.UsageResult{
+				Revision:     req.Revision,
+				Error:        stateErr.Error(),
+				ReadDeferred: true,
+			}, nil
+		}
+		flashCheck = &sdk.StateVersionCheck{Key: flashPoolStateKey, Version: state.Version}
+		flashReset = reset
+	}
 	sum, err := owner.meter(ctx, stream, site, active, summaryURI, map[string]any{})
 	if err != nil {
 		var mErr *meterError
@@ -756,11 +770,9 @@ func (owner *module) usage(ctx context.Context, call sdk.Call, stream *sdk.Strea
 	}
 	nowMs := owner.nowMs()
 	var confirmedFlash *sdk.UsageWindow
-	if site.AI && call.Scope.Account != "" && call.Scope.Generation != 0 {
-		if _, reset, err := flashPoolReset(ctx, stream); err == nil && reset > nowMs && reset-nowMs <= freeWindowSpanMs {
-			window := freeWindowCard(freeWindowAI, 0, reset, true)
-			confirmedFlash = &window
-		}
+	if flashCheck != nil && flashReset > nowMs && flashReset-nowMs <= freeWindowSpanMs {
+		window := freeWindowCard(freeWindowAI, 0, flashReset, true)
+		confirmedFlash = &window
 	}
 
 	if len(parsed.Windows) == 0 {
@@ -772,7 +784,7 @@ func (owner *module) usage(ctx context.Context, call sdk.Call, stream *sdk.Strea
 				if confirmedFlash != nil {
 					windows = append(windows, *confirmedFlash)
 				}
-				return sdk.UsageResult{Revision: req.Revision, Windows: windows}, nil
+				return sdk.UsageResult{Revision: req.Revision, Windows: windows, StateCheck: flashCheck}, nil
 			}
 		}
 	}
@@ -818,5 +830,5 @@ func (owner *module) usage(ctx context.Context, call sdk.Call, stream *sdk.Strea
 	} else {
 		parsed.Windows = owner.appendFreeWindows(site, active, nowMs, parsed.Windows)
 	}
-	return sdk.UsageResult{Revision: req.Revision, Windows: parsed.Windows}, nil
+	return sdk.UsageResult{Revision: req.Revision, Windows: parsed.Windows, StateCheck: flashCheck}, nil
 }

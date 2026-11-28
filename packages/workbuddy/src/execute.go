@@ -711,7 +711,9 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		}
 		if bodyErr == nil && site.AI && completion && method == http.MethodPost && active.isOAuth() {
 			if refused, reset := flashPoolRefusal(resp.StatusCode, modelID, resp.Header.Get("Content-Encoding"), bufferedErr, owner.nowMs()); reset != 0 {
-				rememberFlashPoolReset(ctx, stream, reset)
+				if stream != nil && call.Scope.Account != "" && call.Scope.Generation != 0 {
+					rememberFlashPoolReset(ctx, stream, reset)
+				}
 				return refused, nil
 			}
 		}
