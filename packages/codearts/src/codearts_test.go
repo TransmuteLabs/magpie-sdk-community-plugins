@@ -1901,6 +1901,41 @@ func TestCodeArtsLegacyRetryMemoAndPaidOnlyDispatchC33(t *testing.T) {
 	if rMemoPaid.Status != 200 || !slices.Equal(takeCalls(), []string{""}) {
 		t.Fatalf("expected paid dispatch after confirmed headroom, res=%+v", rMemoPaid)
 	}
+
+	// Use a fresh scope so the first attempt gets the benefit reply, rather than
+	// taking the paid route from the previous request's refusal memo.
+	scope.Account = "acc-forced-paid-state-get"
+	if mFrame, _ := fx.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); mFrame.Error != nil {
+		t.Fatalf("retry models failed: %v", mFrame.Error)
+	}
+	if uFrame, _ := fx.invoke(sdk.MethodProviderUsage, scope, sdk.UsageRequest{Revision: "1"}, &cred); uFrame.Error != nil {
+		t.Fatalf("retry usage failed: %v", uFrame.Error)
+	}
+	mu.Lock()
+	refuseBenefitCode = "InferHub.APIG.0101.404"
+	mu.Unlock()
+	var reads atomic.Int32
+	fx.mu.Lock()
+	fx.failStateGet = func(key string) *sdk.Error {
+		if key == paidDownshiftStateKey && reads.Add(1) == 2 {
+			return &sdk.Error{Code: "temporary", Message: "StateGet unavailable on paid retry"}
+		}
+		return nil
+	}
+	fx.mu.Unlock()
+	eRetry, outRetry := execModel("deepseek-v4-flash-0731")
+	retryCalls := takeCalls()
+	var rRetry sdk.ExecuteResult
+	if err := json.Unmarshal(eRetry.Result, &rRetry); err != nil {
+		t.Fatalf("retry completion was not an Execute result: %v (%v)", err, eRetry.Error)
+	}
+	if reads.Load() != 2 || !slices.Equal(retryCalls, []string{"benefit"}) {
+		t.Fatalf("retry fixture did not reach StateGet before the paid POST: reads=%d calls=%v", reads.Load(), retryCalls)
+	}
+	if eRetry.Error != nil || rRetry.Outcome != "not-started" || rRetry.Refusal == nil ||
+		rRetry.Status != http.StatusTooManyRequests || rRetry.Refusal.Facts.Phase != "admission" || len(outRetry) != 0 {
+		t.Fatalf("StateGet on forced paid retry must hand off: outcome=%s status=%d emitted=%t", rRetry.Outcome, rRetry.Status, len(outRetry) != 0)
+	}
 }
 
 func TestCodeArtsColdFallbackAliasesAndPersistedLatchExpiryC33(t *testing.T) {

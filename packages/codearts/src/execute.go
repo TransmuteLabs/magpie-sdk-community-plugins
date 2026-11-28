@@ -262,7 +262,7 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 				readDay := day
 				_, persistedModels, persistedHasExpiry, persistedResetsAt, persistedErr := readPaidDownshift(ctx, stream, readDay)
 				if persistedErr != nil {
-					if attempt == 0 {
+					if attempt == 0 || forcedPaid {
 						return benefitHandoff(), nil
 					}
 					return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusNotFound, "", benefitUnavailableMessage, nil)
