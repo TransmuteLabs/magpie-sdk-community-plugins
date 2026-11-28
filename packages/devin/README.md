@@ -59,15 +59,29 @@ python3 packages/devin/scripts/build.py --desktop-development --sdk /path/to/mag
 ```
 
 The default build without `--desktop-development` keeps `devin-native` only.
-In the devkit, install `devin-desktop-magpie` onto `PATH` through
-user-controlled installation (for example in `$HOME/.local/bin` or by adding
-the devkit directory to `PATH`) before running `magpie devin-desktop connect`
-and `magpie devin-desktop run`.
+Add the devkit directory to `PATH` in the environment that starts the
+private Magpie UI and in the shell that runs `magpie devin-desktop run`. If you
+symlink the supervisor into `$HOME/.local/bin`, include that directory on both
+paths instead. Start the private Magpie UI on
+loopback (for example `magpie serve --web`, `magpie web --no-open`, or the
+Magpie desktop app with the same private `HOME`/`XDG_*`), open **Agents**,
+expand **Not set up** (**Show all N agents** or **Show N more** when collapsed), and turn on the
+**Connect Devin Desktop to magpie** switch. Optionally run
+`magpie devin-desktop env` with the same private `HOME`/`XDG_*` and any
+non-default `MAGPIE_ADDR` (it prints `active=1`,
+`MAGPIE_DEVIN_GATEWAY_URL=...`, and `model=` when connected, and produces no
+output when disconnected), then start the prepared profile with
+`magpie devin-desktop run --launch /path/to/new/profile/launch.json` while
+providing `MAGPIE_GATEWAY_KEY`, `MAGPIE_DEVIN_DESKTOP_KEY`, and first-run
+`MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` in the supervisor environment or
+`launcher.json` (plus the same private `HOME`/`XDG_*` and any non-default
+`MAGPIE_ADDR`, or `--gateway`).
 The supervisor opens Desktop after its portal process binds every configured
 listener. An occupied portal port prevents the launch.
 
-Use a private Magpie instance with the default Devin SDK distribution and
-a dedicated, model-scoped Magpie gateway key. Pass that key via
+Use a private Magpie instance with the `--desktop-development` kit installed
+(or the default Devin SDK distribution when running `desktop-portal` directly)
+and a dedicated, model-scoped Magpie gateway key. Pass that key via
 `MAGPIE_GATEWAY_KEY` and a separate random local key (at least 24 characters)
 via `MAGPIE_DEVIN_DESKTOP_KEY`. The prepared profile expects
 `--listen 127.0.0.1:50001 --gateway http://127.0.0.1:PORT`. An optional

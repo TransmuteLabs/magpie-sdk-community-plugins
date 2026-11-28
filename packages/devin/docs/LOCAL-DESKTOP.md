@@ -45,12 +45,16 @@ printf '%s\n' "$MAGPIE_GATEWAY_KEY" |
   magpie gateway-key add 'Desktop portal' --key - >/dev/null
 magpie gateway-key list
 magpie gateway-key models "$DESKTOP_KEY_ID" all
-MAGPIE_ADDR=127.0.0.1:3425 magpie serve
+MAGPIE_ADDR=127.0.0.1:3425 magpie serve --web
 ```
 
 Replace `all` with exact model or group IDs to restrict that catalog.
 The key's other account and group policies still apply. Keep the gateway
-on loopback. The portal sends the dedicated Magpie key for both catalog
+and web UI on loopback. Plain `magpie serve` runs only the gateway for
+standalone portal launches, while `--web` (or `--web=127.0.0.1:PORT`,
+`magpie web --no-open`, or the Magpie desktop app using the same private
+`HOME`/`XDG_*`) exposes the **Agents** UI required to connect `devin-desktop`.
+The portal sends the dedicated Magpie key for both catalog
 and chat. The Desktop credential stays at the portal.
 The same group can continue with another model or account using the
 visible conversation and local tool results. Signed reasoning stays in
@@ -168,8 +172,21 @@ Desktop devkit files.
    folder, seeds `devin.acp.devinCloudForceEnableMigrationComplete` in
    `profile/User/globalStorage/state.vscdb`, and disables `devin-cloud` and
    `devin.acp.remoteHosts.*` in `profile/User/settings.json`.
-2. Launch through the ordinary `devin-desktop` agent (`magpie devin-desktop connect`
-   and `magpie devin-desktop run --launch /tmp/mp-devin/launch.json`). The
+2. Put the directory containing `devin-desktop-magpie` on `PATH` for both the
+   private Magpie UI and the shell that runs `magpie devin-desktop run`.
+   Open the private Magpie UI (such as
+   `magpie serve --web`, `magpie web --no-open`, or the Magpie desktop app on
+   the same private `HOME`/`XDG_*`), open **Agents**, expand **Not set up**
+   (**Show all N agents** or **Show N more** when collapsed), and turn on the
+   **Connect Devin Desktop to magpie** switch. Optionally check the injected
+   environment with `magpie devin-desktop env` (prints `active=1`,
+   `MAGPIE_DEVIN_GATEWAY_URL=...`, and `model=` when connected, and produces no
+   output when disconnected), then launch with
+   `magpie devin-desktop run --launch /tmp/mp-devin/launch.json`. Pass the same
+   private `HOME`/`XDG_*` and any non-default `MAGPIE_ADDR` (or `--gateway` on
+   `run`), and provide `MAGPIE_GATEWAY_KEY`, `MAGPIE_DEVIN_DESKTOP_KEY`, and
+   first-run `MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` in the supervisor environment or
+   `launcher.json`. The
    supervisor launches the signed bundle executable directly with
    `--user-data-dir`, `--extensions-dir`, `--shared-data-dir`,
    `--crash-reporter-directory`, `--force-disable-user-env`, `--disable-updates`,
@@ -211,28 +228,40 @@ Desktop devkit files.
 ## Launch from Magpie
 
 After installing the optional Desktop devkit (`magpie plugin sdk add "$DEVIN_KIT"`),
-make `devin-desktop-magpie` available on `PATH` through user-controlled
-installation, for example by symlinking `"$DEVIN_KIT/devin-desktop-magpie"`
-into a user-owned `PATH` directory such as `$HOME/.local/bin/devin-desktop-magpie`
-or by adding `$DEVIN_KIT` to `PATH` in the private shell so the supervisor
-finds its sibling `desktop-portal` binary (or pass `--portal` /
-`MAGPIE_DEVIN_DESKTOP_PORTAL` if copied elsewhere).
+add `$DEVIN_KIT` to the `PATH` that starts the private Magpie UI and to the
+invoking shell's `PATH` for `magpie devin-desktop run`. The UI uses its
+`PATH` for **Agents** detection and the CLI uses the invoking shell's `PATH`
+to start the same supervisor. If you symlink the supervisor into
+`$HOME/.local/bin`, put that directory on both paths. The supervisor resolves
+its sibling `desktop-portal` binary. If you copy the supervisor elsewhere,
+supply `--portal` or `MAGPIE_DEVIN_DESKTOP_PORTAL`.
 
-Connect and start the prepared profile through Magpie:
+With the private Magpie UI running on loopback (`magpie serve --web`,
+`magpie serve --web=127.0.0.1:PORT`, `magpie web --no-open`, or the Magpie
+desktop app using the same private `HOME`/`XDG_*`), open **Agents**, expand
+**Not set up** (**Show all N agents** or **Show N more** when collapsed), and turn on the
+**Connect Devin Desktop to magpie** switch. Optionally run
+`magpie devin-desktop env` with the same private `HOME`/`XDG_*` and any
+non-default `MAGPIE_ADDR` to check the injected launch variables (it prints
+`active=1`, `MAGPIE_DEVIN_GATEWAY_URL=...`, and `model=` when connected, and
+produces no output when disconnected), then start the prepared profile with the
+same private `HOME`/`XDG_*` and any non-default `MAGPIE_ADDR` (or `--gateway`):
 
 ```sh
-magpie devin-desktop connect
-magpie devin-desktop run --launch /path/to/new/profile/launch.json
+PATH="$DEVIN_KIT:$PATH" magpie devin-desktop run --launch /path/to/new/profile/launch.json
 ```
 
 The `devin-desktop` agent declares no model field, keeps `devin-native`
 unchanged, and passes only the loopback Magpie gateway origin in
-`MAGPIE_DEVIN_GATEWAY_URL`. Provide `MAGPIE_GATEWAY_KEY`,
-`MAGPIE_DEVIN_DESKTOP_KEY`, and the optional first-launch
-`MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` only in the supervisor environment;
-neither credential nor the enrollment code is forwarded to Desktop's
-arguments, environment, or launcher logs. The first launch still requires
-the same local enrollment flow and never modifies an installed Desktop app.
+`MAGPIE_DEVIN_GATEWAY_URL` (derived from `MAGPIE_ADDR` or Magpie Settings'
+saved port). Provide `MAGPIE_GATEWAY_KEY`, `MAGPIE_DEVIN_DESKTOP_KEY`, and the
+optional first-launch `MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` only in the supervisor
+environment or in `launcher.json`
+(`$XDG_CONFIG_HOME/devin-desktop-magpie/launcher.json` or
+`$HOME/.config/devin-desktop-magpie/launcher.json`). Neither credential nor the
+enrollment code is forwarded to Desktop's arguments, environment, or launcher
+logs. The first launch still requires the same local enrollment flow and never
+modifies an installed Desktop app.
 
 ## Open a local session
 
