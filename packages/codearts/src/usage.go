@@ -856,6 +856,9 @@ func (owner *module) codeArtsUsage(ctx context.Context, stream *sdk.Stream, scop
 	if result.StateCAS != nil && !usageResultAuthoritative(result) {
 		result.StateCAS = nil
 	}
+	if persistedFresh && station.OpenGW != "" && result.StateCAS == nil {
+		result.StateCheck = &sdk.StateVersionCheck{Key: paidDownshiftStateKey, Version: persisted.version}
+	}
 	if confirmed != nil {
 		reading.Window = confirmed
 		reading.Fresh = true

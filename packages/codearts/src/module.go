@@ -360,7 +360,7 @@ func coreManifest() sdk.Manifest {
 		Runtime: "native",
 		Entry:   entry,
 		Contract: sdk.Contract{
-			Version: sdk.APIVersion{Major: 1, Minor: sdk.UsageStateCASAPIMinor},
+			Version: sdk.APIVersion{Major: 1, Minor: sdk.UsageStateCheckAPIMinor},
 			Capabilities: []sdk.Capability{
 				sdk.AccountAuth,
 				sdk.OutboundExecutor,
@@ -373,7 +373,7 @@ func coreManifest() sdk.Manifest {
 				sdk.ModuleRPC,
 			},
 		},
-		Compatibility: &sdk.Compatibility{HostAPI: "^1.21", NativeABI: 1},
+		Compatibility: &sdk.Compatibility{HostAPI: "^1.22", NativeABI: 1},
 		Actions: []sdk.ActionDescriptor{
 			{
 				ID:          "account.checkin",

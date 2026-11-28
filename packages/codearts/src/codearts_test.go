@@ -3146,6 +3146,49 @@ func TestCodeArtsSharedStoreRevocationC33(t *testing.T) {
 		}
 	})
 
+	t.Run("quiet-usage-carries-the-version-read-before-peer-denial", func(t *testing.T) {
+		for _, version := range []string{"0", "1"} {
+			t.Run("version-"+version, func(t *testing.T) {
+				store, fxA, fxB, cred, scope, setBilling, _, _ := newSharedFixture(t, "acc-c33-quiet-usage-"+version, nil)
+				if version == "1" {
+					if frame, _ := fxA.invoke(sdk.MethodProviderModels, scope, sdk.ModelsRequest{}, &cred); frame.Error != nil {
+						t.Fatalf("models failed: %v", frame.Error)
+					}
+					first := readUsage(t, fxA, scope, &cred, "1")
+					store.applyUsageCAS(t, first.StateCAS)
+				}
+
+				var denialCommitted bool
+				fxA.onHostCall = func(method string) {
+					if method != sdk.MethodNetworkProxy || denialCommitted {
+						return
+					}
+					// Only the peer sees the new version before A returns.
+					setBilling(fullCreditsBody, 1000)
+					denial := readUsage(t, fxB, scope, &cred, "2")
+					if denial.StateCAS == nil || denial.StateCAS.Version != version || denial.StateCheck != nil {
+						t.Fatalf("peer did not return an exclusive versioned denial: %+v", denial)
+					}
+					store.applyUsageCAS(t, denial.StateCAS)
+					setBilling(headroomBody, 1000)
+					denialCommitted = true
+				}
+				quiet := readUsage(t, fxA, scope, &cred, "3")
+				if !denialCommitted {
+					t.Fatal("fixture did not commit peer denial during Usage")
+				}
+				want := sdk.StateVersionCheck{Key: paidDownshiftStateKey, Version: version}
+				if quiet.ReadDeferred || quiet.StateCAS != nil || quiet.StateCheck == nil || *quiet.StateCheck != want {
+					t.Fatalf("quiet Usage did not carry the originally read state version: %+v", quiet)
+				}
+				paid, ok := findUsageWindow(quiet.Windows, creditMetricLabels[totalCreditMetric])
+				if !ok || paid.Used != 20 {
+					t.Fatalf("fixture did not return old billing headroom: %+v", quiet.Windows)
+				}
+			})
+		}
+	})
+
 	t.Run("B-commits-revocation-while-A-waits-for-signing", func(t *testing.T) {
 		var (
 			armSigning           atomic.Bool
