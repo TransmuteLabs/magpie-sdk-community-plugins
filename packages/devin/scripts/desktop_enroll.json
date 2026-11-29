@@ -1,0 +1,11 @@
+{
+  "publisher": "magpie",
+  "name": "devin-local-enrollment",
+  "version": "0.0.1",
+  "engines": { "vscode": "^1.0.0" },
+  "extensionKind": ["ui"],
+  "extensionDependencies": ["codeium.windsurf"],
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true } },
+  "main": "./desktop_enroll.js"
+}

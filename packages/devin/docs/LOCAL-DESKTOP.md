@@ -162,7 +162,7 @@ Desktop devkit files.
    Unix domain socket `sun_path` limit:
 
    ```sh
-   python3 prepare_desktop.py --app /Applications/Devin.app --output /tmp/mp-devin
+   python3 prepare_desktop.py --app /Applications/Devin.app --managed --output /tmp/mp-devin
    ```
 
    Preparation keeps the `.app` bundle, code signature and `out/bootstrap-fork.js`
@@ -184,9 +184,8 @@ Desktop devkit files.
    output when disconnected), then launch with
    `magpie devin-desktop run --launch /tmp/mp-devin/launch.json`. Pass the same
    private `HOME`/`XDG_*` and any non-default `MAGPIE_ADDR` (or `--gateway` on
-   `run`), and provide `MAGPIE_GATEWAY_KEY`, `MAGPIE_DEVIN_DESKTOP_KEY`, and
-   first-run `MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` in the supervisor environment or
-   `launcher.json`. The
+   `run`), and provide `MAGPIE_GATEWAY_KEY` and `MAGPIE_DEVIN_DESKTOP_KEY` in
+   the supervisor environment or mode-0600 `launcher.json`. The
    supervisor launches the signed bundle executable directly with
    `--user-data-dir`, `--extensions-dir`, `--shared-data-dir`,
    `--crash-reporter-directory`, `--force-disable-user-env`, `--disable-updates`,
@@ -199,11 +198,19 @@ Desktop devkit files.
    session entries stay in `<output>/profile/User/globalStorage/state.vscdb`,
    encrypted using the active macOS account's login Keychain. Use a dedicated
    macOS user when the Keychain and the account home must also be isolated.
-   Desktop uses the prepared application profile and storage directories. After first-run
-   enrollment with `MAGPIE_DEVIN_DESKTOP_LOGIN_CODE`, subsequent launches omit
-   the login code and reuse the stored session. Reserve
-   `--inmemory-secretstorage` for one-shot smoke tests. It uses the prepared
-   `HOME` and requires a fresh one-time login code on each run.
+   On pinned Darwin 3.15.14, `--managed` installs the local enrollment helper
+   before Desktop builds its extension registry. For a fresh profile without
+   an explicit code, the launcher gives the helper a one-time request to
+   register with the loopback portal. The helper invokes Devin's existing
+   token command, which saves the session in Devin's own secret storage.
+   The launcher clears the request and its result on exit and retains the
+   extension files for the registry. The signed 3.15.14 GUI opened Agents as
+   Magpie Local without a code prompt in the offline v14 macOS guest. It used
+   the scoped Magpie catalog, read a local fixture file, resumed the same chat
+   after restart and canceled an active stream at the synthetic provider.
+   An explicit `MAGPIE_DEVIN_DESKTOP_LOGIN_CODE` selects manual enrollment.
+   Other Darwin builds and one-shot `--inmemory-secretstorage` smoke runs
+   require an explicit local code.
 4. macOS network isolation and runtime boundaries:
    - macOS lacks unprivileged Linux network namespaces (`bwrap --unshare-net`).
      By default the launcher strips proxy environment variables and passes
@@ -215,15 +222,15 @@ Desktop devkit files.
      `getpwuid`/`NSHomeDirectory()`, so macOS may still write window metadata
      under `~/Library/Preferences/com.exafunction.windsurf.plist` or
      `Saved Application State`.
-   - LaunchServices routes system `devin://` and `windsurf://` URLs to the
-     registered bundle; complete first-run enrollment by pasting the local
-     `ott$` code into Desktop's manual auth token prompt.
+   - Automatic local enrollment invokes Devin inside the prepared profile.
+     LaunchServices continues to route system `devin://` and `windsurf://` URLs
+     to the registered bundle.
    - Upgrading or replacing `/Applications/Devin.app` changes the recorded bundle
      version, commit or bootstrap SHA-256 and causes the launcher to fail closed
      until the profile is re-prepared.
-   - Live macOS Apple Silicon GUI enrollment, Keychain relaunch persistence,
-     language-server/CLI loopback transport and filesystem postflight require a
-     disposable macOS GUI user session.
+   - The verified run used a disposable macOS GUI user and a synthetic
+     provider. The working account and the vendor enrollment flow were
+     outside that run.
 
 ## Launch from Magpie
 
@@ -260,8 +267,10 @@ environment or in `launcher.json`
 (`$XDG_CONFIG_HOME/devin-desktop-magpie/launcher.json` or
 `$HOME/.config/devin-desktop-magpie/launcher.json`). Neither credential nor the
 enrollment code is forwarded to Desktop's arguments, environment, or launcher
-logs. The first launch still requires the same local enrollment flow and never
-modifies an installed Desktop app.
+logs. The managed macOS development profile has a verified launcher path
+for local enrollment. Agents → Connect still requires a prepared private
+profile and launcher configuration. Profile preparation and launch leave
+the signed application bundle unchanged.
 
 ## Open a local session
 

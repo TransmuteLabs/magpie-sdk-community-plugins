@@ -468,7 +468,8 @@ class DistributionTests(unittest.TestCase):
                 assert_same_directory(self, Path(portal_call.args[0][-2]).parent, destination)
                 self.assertEqual(Path(portal_call.args[0][-2]).name, "desktop-portal")
                 self.assertEqual(portal_call.kwargs, native_call.kwargs)
-                for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py"):
+                for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py",
+                             "scripts/desktop_enroll.json", "scripts/desktop_enroll.js"):
                     self.assertEqual((destination / Path(name).name).read_bytes(),
                                      (repository / name).read_bytes())
                 supervisor = destination / "devin-desktop-magpie"
@@ -477,6 +478,8 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(supervisor.stat().st_mode), 0o755)
             else:
                 self.assertFalse((destination / "prepare_desktop.py").exists())
+                self.assertFalse((destination / "desktop_enroll.js").exists())
+                self.assertFalse((destination / "desktop_enroll.json").exists())
                 self.assertFalse((destination / "devin-desktop-magpie").exists())
             return manifest, lock, native_call.args[0][-1]
 

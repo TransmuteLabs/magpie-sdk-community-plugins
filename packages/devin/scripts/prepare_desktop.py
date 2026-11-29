@@ -26,6 +26,9 @@ DARWIN_LS_PIPE_RESERVE = 25
 DARWIN_INFO_PLIST = Path("Contents/Info.plist")
 DARWIN_PRODUCT_JSON = Path("Contents/Resources/app/product.json")
 DARWIN_BOOTSTRAP_FORK = Path("Contents/Resources/app/out/bootstrap-fork.js")
+MANAGED_WORKBENCH = Path("Contents/Resources/app/out/vs/workbench/workbench.desktop.main.js")
+MANAGED_WORKBENCH_SHA256 = "39fd1303e42d735c59f252c94210a173344c1db497974874631a6fc6007a9080"
+MANAGED_RELEASE = ("3.15.14", "cfa79668e1a5e000e036cea74fc23449b0aedec3")
 DARWIN_REQUIRED_EXTENSIONS = (
     Path("Contents/Resources/app/extensions/windsurf-auth/dist/extension.js"),
     Path("Contents/Resources/app/extensions/windsurf/dist/extension.js"),
@@ -59,9 +62,10 @@ def _write_inert_local_settings_extension(extensions_dir):
     }, sort_keys=True) + "\n")
 
 
-def _seed_cloud_migration_state(user_dir):
+def _seed_profile_preferences(user_dir, *, managed=False):
     # Desktop 3.15.14's first-run migration drops an explicit false
-    # for Devin Cloud. Seed only that marker in the new private profile.
+    # for Devin Cloud. Record that migration and, for managed profiles,
+    # the same optional tutorial preference as the native Skip action.
     storage = user_dir / "globalStorage"
     storage.mkdir(mode=0o700)
     state = storage / "state.vscdb"
@@ -71,6 +75,9 @@ def _seed_cloud_migration_state(user_dir):
         db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
         db.execute("INSERT INTO ItemTable (key, value) VALUES (?, ?)",
                    ("devin.acp.devinCloudForceEnableMigrationComplete", "true"))
+        if managed:
+            db.execute("INSERT INTO ItemTable (key, value) VALUES (?, ?)",
+                       ("windsurfOnboarding", "true"))
 
 
 def _require_regular_bundle_file(path, label):
@@ -153,7 +160,7 @@ def inspect_darwin_app(app_bundle):
     }
 
 
-def write_darwin_profile(destination, bundle_info):
+def write_darwin_profile(destination, bundle_info, *, managed=False):
     profile = destination / "profile"
     extensions = destination / "extensions"
     shared_data = destination / "shared-data"
@@ -185,9 +192,19 @@ def write_darwin_profile(destination, bundle_info):
         "devin.acp.enabledAgents": {"devin-cli": True, "devin-cloud": False},
         "devin.acp.remoteHosts.enabled": False,
         "devin.acp.remoteHosts.autoConnect": False,
+        **({"workbench.startupEditor": "none"} if managed else {}),
     }, indent=2) + "\n")
     _write_inert_local_settings_extension(extensions)
-    _seed_cloud_migration_state(user)
+    if managed:
+        local = extensions / "magpie.devin-local-enrollment-0.0.1"
+        local.mkdir(mode=0o700)
+        for template, name in (("desktop_enroll.json", "package.json"),
+                               ("desktop_enroll.js", "desktop_enroll.js")):
+            source = Path(__file__).resolve().with_name(template)
+            fd = os.open(local / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as output:
+                output.write(source.read_bytes())
+    _seed_profile_preferences(user, managed=managed)
     launch = {
         "platform": "darwin",
         "executable": bundle_info["executable"],
@@ -213,14 +230,23 @@ def write_darwin_profile(destination, bundle_info):
     (destination / "launch.json").write_text(json.dumps(launch, indent=2) + "\n")
 
 
-def prepare_darwin_app(app_bundle, destination):
+def prepare_darwin_app(app_bundle, destination, *, managed=False):
     bundle_info = inspect_darwin_app(app_bundle)
+    if managed:
+        if (bundle_info["version"], bundle_info["commit"]) != MANAGED_RELEASE:
+            raise ValueError("managed enrollment requires the pinned macOS Devin 3.15.14 release")
+        workbench = _require_regular_bundle_file(
+            Path(bundle_info["path"]) / MANAGED_WORKBENCH, "managed workbench",
+        )
+        with workbench.open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != MANAGED_WORKBENCH_SHA256:
+                raise ValueError("managed enrollment requires the pinned macOS workbench")
     raw_dest = destination.absolute()
     destination = raw_dest.parent.resolve() / raw_dest.name
     validate_darwin_socket_paths(destination / "profile", destination / "tmp")
     destination.mkdir(mode=0o700)
     try:
-        write_darwin_profile(destination, bundle_info)
+        write_darwin_profile(destination, bundle_info, managed=managed)
     except BaseException:
         shutil.rmtree(destination)
         raise
@@ -264,7 +290,7 @@ def write_profile(destination, overlay=None):
         launch["argv"].append('--extensionEnvironment={"VSCODE_DEV":"1"}')
     else:
         _write_inert_local_settings_extension(destination / "extensions")
-        _seed_cloud_migration_state(user)
+        _seed_profile_preferences(user)
         launch["executable"] = "/published/devin-desktop"
         launch["readOnlyBinds"] = [
             [str(destination / "app"), "/published"],
@@ -385,10 +411,14 @@ def main():
     inputs.add_argument("--bootstrap", type=Path, help="prepare only the profile and overlay from an extracted bootstrap")
     inputs.add_argument("--app", type=Path, help="an unmodified signed macOS Devin.app bundle")
     parser.add_argument("--output", type=Path, required=True, help="a new, private profile directory")
+    parser.add_argument("--managed", action="store_true",
+                        help="install the local enrollment helper in a private macOS profile")
     args = parser.parse_args()
+    if args.managed and args.app is None:
+        parser.error("--managed requires --app")
     try:
         if args.app is not None:
-            prepare_darwin_app(args.app, args.output)
+            prepare_darwin_app(args.app, args.output, managed=args.managed)
         else:
             lock = Path(__file__).with_name("source-lock.json")
             if not lock.is_file():

@@ -7,6 +7,7 @@ import argparse
 from contextlib import closing
 from dataclasses import dataclass
 import errno
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -15,6 +16,7 @@ import os
 from pathlib import Path, PurePosixPath
 import plistlib
 import re
+import secrets
 from selectors import DefaultSelector, EVENT_READ
 import shutil
 import signal
@@ -111,6 +113,15 @@ DARWIN_REQUIRED_EXTENSIONS = (
     Path("Contents/Resources/app/extensions/windsurf/dist/extension.js"),
 )
 DARWIN_CLOUD_MIGRATION_KEY = "devin.acp.devinCloudForceEnableMigrationComplete"
+DARWIN_AUTH_FILES = (
+    "1c17cebff7ebbcab3a7e584274ec62048652341047127531c1c6b83e0ae3d5a9",
+    "e0f315c188e8f3396eea09d18377e11ce80c7633d02f01ebf9fb408e0aa49ce2",
+)
+DARWIN_AUTH_SESSION_KEY = 'secret://{"extensionId":"codeium.windsurf-auth","key":"windsurf_auth.sessions"}'
+ENROLLMENT_EXTENSION = "magpie.devin-local-enrollment-0.0.1"
+ENROLLMENT_SCRIPT = "desktop_enroll.js"
+ENROLLMENT_TIMEOUT = 60.0
+ENROLLMENT_ATTEMPT_FILES = ("request.json", "enrolled", "refused")
 DARWIN_SAFE_ENV_PASSTHROUGH = (
     "USER",
     "LOGNAME",
@@ -200,6 +211,7 @@ class PreparedLaunch:
     read_write_binds: tuple[tuple[str, str], ...]
     platform: str = "linux"
     bundle_path: Path | None = None
+    enrollment_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -636,7 +648,7 @@ def _validate_darwin_bundle(bundle_raw: object, executable_raw: object) -> tuple
     return resolved_bundle, str(expected_executable)
 
 
-def _validate_darwin_state_vscdb(user_data_dir: Path) -> None:
+def _validate_darwin_state_vscdb(user_data_dir: Path) -> bool:
     state_path = user_data_dir / "User/globalStorage/state.vscdb"
     if state_path.is_symlink() or not state_path.is_file():
         raise ValueError("prepared macOS profile is missing User/globalStorage/state.vscdb")
@@ -649,12 +661,25 @@ def _validate_darwin_state_vscdb(user_data_dir: Path) -> None:
                 "SELECT value FROM ItemTable WHERE key = ?",
                 (DARWIN_CLOUD_MIGRATION_KEY,),
             ).fetchone()
+            session_exists = db.execute(
+                "SELECT 1 FROM ItemTable WHERE key = ? LIMIT 1",
+                (DARWIN_AUTH_SESSION_KEY,),
+            ).fetchone() is not None
     except sqlite3.Error as error:
         raise ValueError("prepared User/globalStorage/state.vscdb is unreadable") from error
     if row is None or row[0] not in ("true", b"true"):
         raise ValueError(
             "prepared macOS profile is missing the devin-cloud disable migration marker in state.vscdb"
         )
+    return session_exists
+
+
+def _darwin_auto_enrollment(bundle: Path) -> bool:
+    for path, expected in zip(DARWIN_REQUIRED_EXTENSIONS, DARWIN_AUTH_FILES, strict=True):
+        with (bundle / path).open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != expected:
+                return False
+    return True
 
 
 def validate_darwin_launch_manifest(
@@ -664,6 +689,7 @@ def validate_darwin_launch_manifest(
     *,
     caller_home: str = "",
     login_home: str = "",
+    auto_enroll: bool = False,
 ) -> PreparedLaunch:
     if launch_path.is_symlink() or not launch_path.is_file():
         raise ValueError("prepared launch.json must be an existing regular file")
@@ -753,7 +779,11 @@ def validate_darwin_launch_manifest(
     user_data_dir = dir_paths["user-data-dir"]
     _validate_darwin_socket_paths(user_data_dir, Path(clean_env["TMPDIR"]))
     _validate_settings(user_data_dir, listen, web_listen, require_remote_hosts_disabled=True)
-    _validate_darwin_state_vscdb(user_data_dir)
+    has_session = _validate_darwin_state_vscdb(user_data_dir)
+    enrollment_dir = None
+    if auto_enroll and not has_session and _darwin_auto_enrollment(resolved_bundle):
+        enrollment_dir = extensions_dir / ENROLLMENT_EXTENSION
+        _validate_enrollment_extension(enrollment_dir)
 
     return PreparedLaunch(
         base_dir=base_dir,
@@ -764,6 +794,7 @@ def validate_darwin_launch_manifest(
         read_write_binds=(),
         platform="darwin",
         bundle_path=resolved_bundle,
+        enrollment_dir=enrollment_dir,
     )
 
 
@@ -1437,11 +1468,6 @@ def build_launch_plan(
     resolved_portal = resolve_portal_path(portal_path, caller_dict)
     extra_args = validate_extra_desktop_args(extra_desktop_args or [])
     portal_argv = build_portal_command(resolved_portal, listen, gateway_url, web_listen, origin)
-    portal_env = build_portal_environment(
-        effective_gateway_key,
-        effective_client_key,
-        effective_login_code,
-    )
 
     if active_platform == "linux":
         resolved_bwrap: Path | None = resolve_bwrap_path(bwrap_path, caller_dict)
@@ -1476,7 +1502,10 @@ def build_launch_plan(
             web_listen,
             caller_home=caller_dict.get("HOME", ""),
             login_home=login_home,
+            auto_enroll=not effective_login_code,
         )
+        if prepared.enrollment_dir is not None:
+            effective_login_code = "ott$" + secrets.token_hex(32)
         desktop_env = build_darwin_desktop_environment(
             prepared,
             caller_dict,
@@ -1492,6 +1521,10 @@ def build_launch_plan(
             inmemory_secretstorage=inmemory_secretstorage,
             deny_proxy=deny_proxy,
         )
+
+    portal_env = build_portal_environment(
+        effective_gateway_key, effective_client_key, effective_login_code,
+    )
 
     assert_no_secrets_in_desktop(
         desktop_argv,
@@ -1531,6 +1564,44 @@ def _normalize_exit_code(returncode: int | None) -> int:
     if returncode < 0:
         return 128 + (-returncode)
     return returncode
+
+
+def _clear_enrollment_attempt(directory: Path) -> None:
+    for name in ENROLLMENT_ATTEMPT_FILES:
+        (directory / name).unlink(missing_ok=True)
+
+
+def _validate_enrollment_extension(directory: Path) -> None:
+    try:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("local enrollment extension must be a private directory")
+        for template, name in (("desktop_enroll.json", "package.json"),
+                               (ENROLLMENT_SCRIPT, ENROLLMENT_SCRIPT)):
+            expected = Path(__file__).resolve().with_name(template).read_bytes()
+            fd = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as source:
+                info = os.fstat(source.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or stat.S_IMODE(info.st_mode) != 0o600
+                        or source.read(len(expected) + 1) != expected):
+                    raise ValueError("local enrollment extension does not match the prepared profile")
+    except FileNotFoundError:
+        raise ValueError("prepare a macOS profile with --managed for automatic local enrollment") from None
+    except OSError as error:
+        raise ValueError("cannot read the prepared local enrollment extension") from error
+
+
+def _write_enrollment_request(plan: LaunchPlan, directory: Path) -> None:
+    _clear_enrollment_attempt(directory)
+    request = {
+        "port": plan.listen.port,
+        "numericOrigin": f"http://{plan.listen.canonical}",
+        "code": plan.portal_env["MAGPIE_DEVIN_DESKTOP_LOGIN_CODE"],
+    }
+    fd = os.open(directory / "request.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as output:
+        output.write(json.dumps(request).encode())
 
 
 def terminate_process(process: subprocess.Popen[bytes] | None, timeout: float) -> int | None:
@@ -1580,7 +1651,25 @@ def supervise(
 
     portal: subprocess.Popen[bytes] | None = None
     desktop: subprocess.Popen[bytes] | None = None
+    enrollment: Path | None = None
+    enrollment_lock: int | None = None
     try:
+        enrollment_dir = getattr(plan.prepared, "enrollment_dir", None)
+        if enrollment_dir is not None:
+            lock_path = plan.prepared.base_dir / ".enrollment.lock"
+            try:
+                enrollment_lock = os.open(
+                    lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600,
+                )
+                info = os.fstat(enrollment_lock)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or stat.S_IMODE(info.st_mode) != 0o600):
+                    raise ValueError("local enrollment lock must be a private file")
+                fcntl.flock(enrollment_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _validate_enrollment_extension(enrollment_dir)
+            except (OSError, ValueError) as error:
+                print(f"{PROG}: cannot start automatic local enrollment: {error}", file=sys.stderr)
+                return 1
         read_fd, write_fd = os.pipe()
         with os.fdopen(read_fd, "rb", buffering=0) as ready_pipe, DefaultSelector() as ready_selector:
             try:
@@ -1618,6 +1707,15 @@ def supervise(
             if getattr(plan, "bwrap_path", None) is not None
             else plan.desktop_env
         )
+        if enrollment_dir is not None:
+            enrollment = enrollment_dir
+            try:
+                _write_enrollment_request(plan, enrollment)
+            except OSError as error:
+                print(f"{PROG}: cannot prepare local enrollment request: {error}", file=sys.stderr)
+                return 1
+        enrollment_deadline = time.monotonic() + ENROLLMENT_TIMEOUT
+        waiting_for_enrollment = enrollment is not None
         desktop = subprocess.Popen(
             list(plan.desktop_argv),
             env=desktop_proc_env,
@@ -1631,6 +1729,14 @@ def supervise(
                 terminate_process(desktop, plan.shutdown_timeout)
                 terminate_process(portal, plan.shutdown_timeout)
                 return 128 + sig
+
+            if waiting_for_enrollment:
+                if (enrollment / "enrolled").is_file():
+                    waiting_for_enrollment = False
+                elif ((enrollment / "refused").is_file() or desktop.poll() is not None
+                        or time.monotonic() >= enrollment_deadline):
+                    print(f"{PROG}: Devin did not complete automatic local enrollment", file=sys.stderr)
+                    return 1
 
             desktop_rc = desktop.poll()
             if desktop_rc is not None:
@@ -1661,9 +1767,15 @@ def supervise(
     finally:
         terminate_process(desktop, plan.shutdown_timeout)
         terminate_process(portal, plan.shutdown_timeout)
-        if install_signals:
-            signal.signal(signal.SIGINT, previous_sigint)
-            signal.signal(signal.SIGTERM, previous_sigterm)
+        try:
+            if enrollment is not None:
+                _clear_enrollment_attempt(enrollment)
+        finally:
+            if enrollment_lock is not None:
+                os.close(enrollment_lock)
+            if install_signals:
+                signal.signal(signal.SIGINT, previous_sigint)
+                signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 def build_parser() -> argparse.ArgumentParser:

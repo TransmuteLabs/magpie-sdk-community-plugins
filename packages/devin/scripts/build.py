@@ -79,7 +79,8 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
         (destination / Path(name).name).write_bytes((PACKAGE / name).read_bytes())
     (destination / "source-lock.json").write_text(json.dumps(provenance, indent=2) + "\n")
     if desktop_development:
-        for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py"):
+        for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py",
+                     "scripts/desktop_enroll.json", "scripts/desktop_enroll.js"):
             (destination / Path(name).name).write_bytes((PACKAGE / name).read_bytes())
         supervisor = destination / DESKTOP_SUPERVISOR_NAME
         supervisor.write_bytes(supervisor_source.read_bytes())

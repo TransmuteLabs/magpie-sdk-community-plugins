@@ -1,6 +1,8 @@
 """Check Desktop portal readiness, Darwin profile/launcher invariants, and Linux parity."""
 
 from contextlib import closing, redirect_stderr
+from dataclasses import replace
+import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
@@ -19,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from desktop_launch import (
+    ENROLLMENT_EXTENSION,
     LOCAL_SETTINGS_EXTENSION_FOLDER,
     LOCAL_SETTINGS_SHA256,
     LoopbackEndpoint,
@@ -28,7 +31,7 @@ from desktop_launch import (
     validate_extra_desktop_args,
     validate_launch_manifest,
 )
-from prepare_desktop import GUARD, prepare_darwin_app
+from prepare_desktop import GUARD, MANAGED_WORKBENCH, prepare_darwin_app
 
 
 GATEWAY_URL = "http://127.0.0.1:3425"
@@ -204,6 +207,12 @@ class DarwinDesktopProfileAndLauncherTest(unittest.TestCase):
         self._tmp = TemporaryDirectory(dir="/tmp", prefix="mp-dv-")
         self.root = Path(self._tmp.name).resolve()
         self.bundle = make_darwin_bundle(self.root)
+        workbench = self.bundle / MANAGED_WORKBENCH
+        workbench.parent.mkdir(parents=True)
+        workbench.write_bytes(b"managed workbench fixture")
+        self.enterContext(mock.patch(
+            "prepare_desktop.MANAGED_WORKBENCH_SHA256", hashlib.sha256(workbench.read_bytes()).hexdigest(),
+        ))
         self.profile_dir = self.root / "p"
         self.portal = make_stub_executable(self.root / "desktop-portal")
         self.caller_home = self.root / "caller-home"
@@ -341,16 +350,18 @@ class DarwinDesktopProfileAndLauncherTest(unittest.TestCase):
                         "{\"type\":\"Buffer\",\"data\":[1,2,3]}"))
 
         # Normal relaunch without login_code (persisted session in Keychain + state.vscdb).
-        relaunch_plan = build_launch_plan(
-            launch_path=launch_path,
-            gateway_url_raw=GATEWAY_URL,
-            gateway_key=GATEWAY_KEY,
-            client_key=CLIENT_KEY,
-            login_code="",
-            portal_path=self.portal,
-            caller_env=self.caller_env,
-            platform="darwin",
-        )
+        with mock.patch("desktop_launch._darwin_auto_enrollment", return_value=True):
+            relaunch_plan = build_launch_plan(
+                launch_path=launch_path,
+                gateway_url_raw=GATEWAY_URL,
+                gateway_key=GATEWAY_KEY,
+                client_key=CLIENT_KEY,
+                login_code="",
+                portal_path=self.portal,
+                caller_env=self.caller_env,
+                platform="darwin",
+            )
+        self.assertIsNone(relaunch_plan.prepared.enrollment_dir)
         self.assertIsNone(relaunch_plan.web_listen)
         self.assertNotIn("--web-listen", relaunch_plan.portal_argv)
         self.assertNotIn("MAGPIE_DEVIN_DESKTOP_LOGIN_CODE", relaunch_plan.portal_env)
@@ -387,6 +398,121 @@ class DarwinDesktopProfileAndLauncherTest(unittest.TestCase):
         self.assertEqual(observed["cwd"], str(self.profile_dir / "home"))
         self.assertIsNone(observed["proxy"])
         self.assertNotIn("--use-inmemory-secretstorage", observed["argv"])
+
+    def test_darwin_prepared_profile_enrolls_without_operator_code(self):
+        before = hash_tree(self.bundle)
+        prepare_darwin_app(self.bundle, self.profile_dir, managed=True)
+        self.assertEqual(hash_tree(self.bundle), before)
+        user = self.profile_dir / "profile/User"
+        settings = json.loads((user / "settings.json").read_text())
+        self.assertEqual(settings["workbench.startupEditor"], "none")
+        with closing(sqlite3.connect(user / "globalStorage/state.vscdb")) as database:
+            self.assertEqual(dict(database.execute("SELECT key, value FROM ItemTable")), {
+                "devin.acp.devinCloudForceEnableMigrationComplete": "true",
+                "windsurfOnboarding": "true",
+            })
+        directory = self.profile_dir / "extensions" / ENROLLMENT_EXTENSION
+        manifest = json.loads((directory / "package.json").read_text(encoding="utf-8"))
+        self.assertTrue(manifest["capabilities"]["untrustedWorkspaces"]["supported"])
+        original_script = (directory / "desktop_enroll.js").read_bytes()
+        self.assertTrue(original_script)
+        with mock.patch("desktop_launch._darwin_auto_enrollment", return_value=True):
+            plan = build_launch_plan(
+                launch_path=self.profile_dir / "launch.json",
+                gateway_url_raw=GATEWAY_URL,
+                gateway_key=GATEWAY_KEY,
+                client_key=CLIENT_KEY,
+                portal_path=self.portal,
+                caller_env=self.caller_env,
+                platform="darwin",
+            )
+        self.assertEqual(plan.prepared.enrollment_dir, directory)
+        code = plan.portal_env["MAGPIE_DEVIN_DESKTOP_LOGIN_CODE"]
+        self.assertRegex(code, r"^ott\$[0-9a-f]{64}$")
+        self.assertNotIn(code, repr(plan.desktop_argv))
+        self.assertNotIn(code, repr(plan.desktop_env))
+        self.assertIsNone(plan.web_listen)
+        (directory / "request.json").write_text("interrupted request")
+        (directory / "refused").touch()
+        (directory / ".DS_Store").touch()
+        portal = "import os, sys, time; fd=int(sys.argv[-1]); os.write(fd,b'\\x01'); os.close(fd); time.sleep(10)"
+        desktop = """
+import json, os
+from pathlib import Path
+directory = Path(__import__('sys').argv[1])
+request = directory / 'request.json'
+assert request.stat().st_mode & 0o777 == 0o600
+assert directory.stat().st_mode & 0o777 == 0o700
+payload = json.loads(request.read_text())
+assert payload['port'] == 50001
+assert len(payload['code']) == 68
+assert 'MAGPIE_DEVIN_DESKTOP_LOGIN_CODE' not in os.environ
+request.unlink()
+(directory / 'enrolled').touch()
+"""
+        running = replace(
+            plan,
+            portal_argv=(sys.executable, "-IB", "-c", portal),
+            desktop_argv=(sys.executable, "-IB", "-c", desktop, str(directory)),
+            health_timeout=2.0,
+            shutdown_timeout=1.0,
+        )
+        lock_path = self.profile_dir / ".enrollment.lock"
+        lock_path.touch(mode=0o600)
+        with lock_path.open("rb") as locked, redirect_stderr(StringIO()) as error:
+            fcntl.flock(locked, fcntl.LOCK_EX)
+            self.assertEqual(supervise(running), 1)
+            self.assertIn("cannot start automatic local enrollment", error.getvalue())
+        self.assertEqual((directory / "request.json").read_text(), "interrupted request")
+        self.assertEqual(supervise(running), 0)
+        self.assertEqual(
+            {item.name for item in directory.iterdir()}, {"package.json", "desktop_enroll.js", ".DS_Store"},
+        )
+        self.assertEqual((directory / "desktop_enroll.js").read_bytes(), original_script)
+
+    def test_darwin_managed_profile_requires_pinned_workbench(self):
+        (self.bundle / MANAGED_WORKBENCH).write_bytes(b"unverified workbench")
+        with self.assertRaisesRegex(ValueError, "requires the pinned macOS workbench"):
+            prepare_darwin_app(self.bundle, self.profile_dir, managed=True)
+        self.assertFalse(self.profile_dir.exists())
+
+    def test_darwin_auto_enrollment_requires_unmodified_prepared_helper(self):
+        prepare_darwin_app(self.bundle, self.profile_dir, managed=True)
+        directory = self.profile_dir / "extensions" / ENROLLMENT_EXTENSION
+        path = directory / "desktop_enroll.js"
+        path.write_text("different profile extension")
+        with mock.patch("desktop_launch._darwin_auto_enrollment", return_value=True):
+            with self.assertRaisesRegex(ValueError, "does not match the prepared profile"):
+                build_launch_plan(
+                    launch_path=self.profile_dir / "launch.json",
+                    gateway_url_raw=GATEWAY_URL,
+                    gateway_key=GATEWAY_KEY,
+                    client_key=CLIENT_KEY,
+                    portal_path=self.portal,
+                    caller_env=self.caller_env,
+                    platform="darwin",
+                )
+
+    def test_darwin_explicit_code_stays_manual_on_pinned_bundle(self):
+        prepare_darwin_app(self.bundle, self.profile_dir)
+        for inmemory in (False, True):
+            with self.subTest(inmemory=inmemory), mock.patch(
+                "desktop_launch._darwin_auto_enrollment", return_value=True,
+            ):
+                plan = build_launch_plan(
+                    launch_path=self.profile_dir / "launch.json",
+                    gateway_url_raw=GATEWAY_URL,
+                    gateway_key=GATEWAY_KEY,
+                    client_key=CLIENT_KEY,
+                    login_code=LOGIN_CODE,
+                    portal_path=self.portal,
+                    caller_env=self.caller_env,
+                    platform="darwin",
+                    inmemory_secretstorage=inmemory,
+                )
+                self.assertIsNone(plan.prepared.enrollment_dir)
+                self.assertIn("--web-listen", plan.portal_argv)
+                self.assertEqual(plan.portal_env["MAGPIE_DEVIN_DESKTOP_LOGIN_CODE"], LOGIN_CODE)
 
     def test_darwin_persistent_profile_rejects_os_home_overlap(self):
         global_profile = self.login_home / ".devin"
