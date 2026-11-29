@@ -1,7 +1,7 @@
 # ZCode
 
 One native package with the ZCode provider, controller, agent profile, a Settings
-control panel and rooted CLI history. The default artifact is **0.16.4**,
+control panel and rooted CLI history. The default artifact is **0.16.5**,
 public SDK minimum **1.20**, native ABI **1**. SQLite and runtime behavior are
 preserved from the independently reviewed standalone source. The provider
 sends Messages directly to Z.AI; it does not launch ZCode Desktop or CLI.
@@ -32,7 +32,7 @@ For an optional release archive, the direct builder also accepts
 `--archive /tmp/zcode-archives`; this writes the platform ZIP and checksums
 outside the installable directory.
 
-The provider-only **0.7.7** composition remains explicit: add `--headless`
+The provider-only **0.7.8** composition remains explicit: add `--headless`
 and use a separate output directory. Both current compositions require
 SDK **1.20** for confirmed check-in pauses and `request-handoff` for local
 queue exhaustion. Update Magpie to a host supporting SDK 1.20 before

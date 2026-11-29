@@ -38,6 +38,24 @@ func tokenDeadline(token string, ttl any, started time.Time) int64 {
 	return expiry
 }
 
+func hasUndatedSessionClaims(token, userID string) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
+		return false
+	}
+	data, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	claims, err := protocol.ReadObject(data)
+	if err != nil {
+		return false
+	}
+	_, hasExpiry := claims["exp"]
+	issued, hasIssued := finiteNumber(claims["iat"])
+	return !hasExpiry && hasIssued && issued > 0 && claims["user_id"] == userID
+}
+
 func (owner *module) businessOrigin(account Credentials) string {
 	address, _ := url.Parse(owner.options.Endpoints.quotaForAccount(account))
 	return address.Scheme + "://" + address.Host
@@ -80,8 +98,8 @@ func (owner *module) completeFlow(ctx context.Context, call sdk.Call, stream *sd
 		return sdk.AuthResult{}, invalid("Authorization receipt is missing its original issuance time")
 	}
 	sessionExpiry := tokenDeadline(session, ready["expires_in"], issued)
-	if !safeText(userID) || !safeText(session) || sessionExpiry <= owner.options.Now().Add(30*time.Second).UnixMilli() {
-		return sdk.AuthResult{}, invalid("Authorization lacks an authoritative user and unexpired ZCode session")
+	if !safeText(userID) || !safeText(session) {
+		return sdk.AuthResult{}, invalid("Authorization lacks a ZCode user or session token")
 	}
 	if flow.TargetUser != "" && flow.TargetUser != userID {
 		return sdk.AuthResult{}, &sdk.Error{Code: "permission_denied", Message: "Reauthorization returned another vendor user", Outcome: "not-started"}
@@ -89,6 +107,18 @@ func (owner *module) completeFlow(ctx context.Context, call sdk.Call, stream *sd
 	account := Credentials{Site: flow.Selection.Site, Kind: flow.Selection.Kind, LoginProvider: flow.Selection.LoginProvider,
 		UserID: userID, Device: flow.Device, SessionToken: session,
 		SessionExpiresAt: sessionExpiry, Discovery: true}
+	if sessionExpiry <= owner.options.Now().Add(30*time.Second).UnixMilli() {
+		_, hasTTL := ready["expires_in"]
+		if sessionExpiry != 0 || hasTTL || !hasUndatedSessionClaims(session, userID) {
+			return sdk.AuthResult{}, invalid("Authorization lacks an unexpired ZCode session")
+		}
+		// A fresh vendor login can omit both lifetime fields. Confirm its
+		// binding with a read-only profile request before storing it.
+		if err := owner.verifySessionProfile(ctx, stream, account); err != nil {
+			return sdk.AuthResult{}, err
+		}
+		account.SessionExpiryUnknown = true
+	}
 	var material map[string]any
 	var access string
 	if flow.Selection.Kind != "start" {
@@ -152,7 +182,8 @@ func (owner *module) completeFlow(ctx context.Context, call sdk.Call, stream *sd
 				return sdk.AuthResult{}, err
 			}
 			start := Credentials{Site: account.Site, LoginProvider: account.LoginProvider, Kind: "start", UserID: userID,
-				Device: flow.Device, SessionToken: session, ExpiresAt: sessionExpiry, Discovery: true}
+				Device: flow.Device, SessionToken: session, ExpiresAt: sessionExpiry,
+				SessionExpiryUnknown: account.SessionExpiryUnknown, Discovery: true}
 			if _, err := owner.startEntitlement(ctx, stream, start, true); err != nil {
 				return sdk.AuthResult{}, unsupported("Neither a paid nor Start entitlement was confirmed")
 			}

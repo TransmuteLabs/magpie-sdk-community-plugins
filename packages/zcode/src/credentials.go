@@ -12,27 +12,28 @@ import (
 const ClientVersion = "3.18.2"
 
 type Credentials struct {
-	Site               string           `json:"site"`
-	LoginProvider      string           `json:"loginProvider,omitempty"`
-	Kind               string           `json:"kind"`
-	DisplayName        string           `json:"displayName,omitempty"`
-	UserID             string           `json:"userId,omitempty"`
-	Organization       string           `json:"organization,omitempty"`
-	Project            string           `json:"project,omitempty"`
-	Product            string           `json:"product,omitempty"`
-	Device             string           `json:"device,omitempty"`
-	Key                string           `json:"key,omitempty"`
-	ProjectToken       string           `json:"projectToken,omitempty"`
-	SessionToken       string           `json:"sessionToken,omitempty"`
-	SessionExpiresAt   int64            `json:"sessionExpiresAt,omitempty"`
-	ExpiresAt          int64            `json:"expiresAt,omitempty"`
-	BusinessToken      string           `json:"businessToken,omitempty"`
-	BusinessExpiresAt  int64            `json:"businessExpiresAt,omitempty"`
-	OAuthToken         string           `json:"oauthToken,omitempty"`
-	OAuthExpiresAt     int64            `json:"oauthExpiresAt,omitempty"`
-	Location           *ProjectLocation `json:"location,omitempty"`
-	Discovery          bool             `json:"discovery,omitempty"`
-	VendorRefreshToken string           `json:"vendorRefreshToken,omitempty"`
+	Site                 string           `json:"site"`
+	LoginProvider        string           `json:"loginProvider,omitempty"`
+	Kind                 string           `json:"kind"`
+	DisplayName          string           `json:"displayName,omitempty"`
+	UserID               string           `json:"userId,omitempty"`
+	Organization         string           `json:"organization,omitempty"`
+	Project              string           `json:"project,omitempty"`
+	Product              string           `json:"product,omitempty"`
+	Device               string           `json:"device,omitempty"`
+	Key                  string           `json:"key,omitempty"`
+	ProjectToken         string           `json:"projectToken,omitempty"`
+	SessionToken         string           `json:"sessionToken,omitempty"`
+	SessionExpiresAt     int64            `json:"sessionExpiresAt,omitempty"`
+	SessionExpiryUnknown bool             `json:"sessionExpiryUnknown,omitempty"`
+	ExpiresAt            int64            `json:"expiresAt,omitempty"`
+	BusinessToken        string           `json:"businessToken,omitempty"`
+	BusinessExpiresAt    int64            `json:"businessExpiresAt,omitempty"`
+	OAuthToken           string           `json:"oauthToken,omitempty"`
+	OAuthExpiresAt       int64            `json:"oauthExpiresAt,omitempty"`
+	Location             *ProjectLocation `json:"location,omitempty"`
+	Discovery            bool             `json:"discovery,omitempty"`
+	VendorRefreshToken   string           `json:"vendorRefreshToken,omitempty"`
 }
 
 type ProjectLocation struct {
@@ -94,6 +95,10 @@ func (value Credentials) validateStructure() error {
 		value.Site != "zai" && (value.OAuthToken != "" || value.OAuthExpiresAt != 0) {
 		return ErrCredentials
 	}
+	if value.SessionExpiryUnknown && (!value.Discovery || value.SessionToken == "" ||
+		value.SessionExpiresAt != 0 || value.Kind == "start" && value.ExpiresAt != 0) {
+		return ErrCredentials
+	}
 	if value.VendorRefreshToken != "" && value.Site != "bigmodel" {
 		return ErrCredentials
 	}
@@ -112,8 +117,8 @@ func (value Credentials) Validate(now time.Time) error {
 	if err := value.validateStructure(); err != nil {
 		return err
 	}
-	if value.Kind != "legacy-key" && value.ExpiresAt <= now.Add(30*time.Second).UnixMilli() ||
-		value.ExpiresAt > 0 && value.ExpiresAt <= now.Add(30*time.Second).UnixMilli() {
+	expiryRequired := value.Kind != "legacy-key" && !(value.Kind == "start" && value.SessionExpiryUnknown)
+	if (expiryRequired || value.ExpiresAt > 0) && value.ExpiresAt <= now.Add(30*time.Second).UnixMilli() {
 		return ErrExpired
 	}
 	return nil

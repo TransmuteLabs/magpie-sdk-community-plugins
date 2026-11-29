@@ -1,6 +1,7 @@
 package zcode
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,6 +29,67 @@ func readyStartFlow(user string) authFlow {
 		Deadline: fixtureNow.Add(5 * time.Minute).UnixMilli(), ReadyAt: fixtureNow.UnixMilli(),
 		Ready: raw(map[string]any{"status": "ready", "token": fixtureJWT(fixtureNow.Add(time.Hour)),
 			"user": map[string]string{"user_id": user}}),
+	}
+}
+
+func TestBrowserSessionWithoutReportedExpiry(t *testing.T) {
+	const user = "fixture-browser-user"
+	for _, tc := range []struct {
+		name, profileUser  string
+		claims             map[string]any
+		profiles, balances int32
+	}{
+		{"confirmed", user, map[string]any{"iat": fixtureNow.Unix(), "user_id": user}, 1, 1},
+		{"wrong profile", "another-user", map[string]any{"iat": fixtureNow.Unix(), "user_id": user}, 1, 0},
+		{"explicitly expired", user, map[string]any{"exp": fixtureNow.Add(-time.Second).Unix(), "user_id": user}, 0, 0},
+		{"malformed expiry", user, map[string]any{"exp": "invalid", "user_id": user}, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := "e30." + base64.RawURLEncoding.EncodeToString(raw(tc.claims)) + ".fixture"
+			var profiles, balances atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+token {
+					t.Error("read used a different method or session")
+				}
+				switch r.URL.Path {
+				case "/api/v1/oauth/profile":
+					profiles.Add(1)
+					fmt.Fprintf(w, `{"code":0,"data":{"user":{"user_id":%q}}}`, tc.profileUser)
+				case "/api/v1/zcode-plan/billing/balance":
+					balances.Add(1)
+					io.WriteString(w, `{"code":0,"data":{"plans":[{"plan_id":"start","status":"active"}],"balances":[]}}`)
+				default:
+					t.Error("unexpected vendor request")
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			h := newHarness(t, endpointOptions(server))
+			flow := readyStartFlow(user)
+			flow.Ready = raw(map[string]any{
+				"status": "ready", "token": token, "user": map[string]string{"user_id": user},
+				"zai": map[string]string{"access_token": "fixture-access"},
+			})
+			selected := sdk.Scope{Provider: ProviderID}
+			frame, _ := h.call(sdk.MethodAuthFinish, selected, seedFlow(h, selected, flow), nil)
+			if profiles.Load() != tc.profiles || balances.Load() != tc.balances {
+				t.Fatalf("profile reads=%d balance reads=%d; authorization error=%v", profiles.Load(), balances.Load(), frame.Error)
+			}
+			if tc.balances == 0 {
+				if frame.Error == nil {
+					t.Fatal("unconfirmed session published an account")
+				}
+				return
+			}
+			var result sdk.AuthResult
+			var account Credentials
+			if frame.Error != nil || json.Unmarshal(frame.Result, &result) != nil ||
+				json.Unmarshal(result.Credentials, &account) != nil ||
+				account.UserID != user || account.Kind != "start" || result.ExpiresAt != 0 ||
+				account.Validate(fixtureNow) != nil || !giftSession(account, fixtureNow) {
+				t.Fatalf("verified Start sign-in with no advertised expiry: %v", frame.Error)
+			}
+		})
 	}
 }
 

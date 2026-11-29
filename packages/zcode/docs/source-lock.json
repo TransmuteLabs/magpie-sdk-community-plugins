@@ -2,7 +2,7 @@
   "schema": 1,
   "plugin": {
     "id": "zcode",
-    "version": "0.16.4",
+    "version": "0.16.5",
     "sdkMinimum": "1.20",
     "nativeABI": 1
   },

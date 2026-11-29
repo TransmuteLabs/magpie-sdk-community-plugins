@@ -85,7 +85,7 @@ func giftSession(account Credentials, now time.Time) bool {
 	if account.Kind == "start" {
 		expiry = account.ExpiresAt
 	}
-	return account.SessionToken != "" && expiry > now.Add(30*time.Second).UnixMilli()
+	return safeText(account.SessionToken) && (account.SessionExpiryUnknown || expiry > now.Add(30*time.Second).UnixMilli())
 }
 
 func (owner *module) giftRested(ctx context.Context, account Credentials, model string, note bool) bool {

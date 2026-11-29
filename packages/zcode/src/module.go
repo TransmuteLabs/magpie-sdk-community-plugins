@@ -17,7 +17,7 @@ import (
 )
 
 const ProviderID = "zcode"
-const Version = "0.7.7"
+const Version = "0.7.8"
 
 type ModuleOptions struct {
 	Endpoints   Endpoints
@@ -221,7 +221,8 @@ func (owner *module) authFinish(ctx context.Context, call sdk.Call, stream *sdk.
 }
 
 func (owner *module) snapshotResult(call sdk.Call, credentials Credentials) (sdk.AuthResult, error) {
-	if credentials.Validate(owner.options.Now()) != nil || call.Scope.Account != "" && call.Scope.Account != credentials.AccountID() {
+	if credentials.SessionExpiryUnknown || credentials.Validate(owner.options.Now()) != nil ||
+		call.Scope.Account != "" && call.Scope.Account != credentials.AccountID() {
 		return sdk.AuthResult{}, invalid("Import requires a valid unexpired ZCode credential snapshot")
 	}
 	rawCredentials, err := json.Marshal(credentials)
@@ -270,8 +271,7 @@ func (owner *module) models(ctx context.Context, call sdk.Call, stream *sdk.Stre
 			}
 		}
 		if credentials.Kind == "individual" || credentials.Kind == "team" {
-			if state, err := currentInstance(ctx); err == nil && state.dataDir != "" &&
-				credentials.SessionToken != "" && credentials.SessionExpiresAt > owner.options.Now().Add(30*time.Second).UnixMilli() {
+			if state, err := currentInstance(ctx); err == nil && state.dataDir != "" && giftSession(credentials, owner.options.Now()) {
 				for _, alias := range aliasModels() {
 					if credentials.Discovery {
 						found := false

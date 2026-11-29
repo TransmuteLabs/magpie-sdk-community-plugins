@@ -105,20 +105,27 @@ func (owner *module) controlDetailed(ctx context.Context, stream *sdk.Stream, ac
 }
 
 func (owner *module) principal(ctx context.Context, stream *sdk.Stream, account Credentials, lane string) (string, string, error) {
-	expiry := account.SessionExpiresAt
 	kindAllowed := account.Kind == "individual" || account.Kind == "team"
 	if lane == "" && account.Kind == "start" {
-		kindAllowed, expiry = true, account.ExpiresAt
+		kindAllowed = true
 	}
-	if !kindAllowed || !safeText(account.SessionToken) || expiry <= owner.options.Now().Add(30*time.Second).UnixMilli() {
+	if !kindAllowed || !giftSession(account, owner.options.Now()) {
 		return "", "", &sdk.Error{Code: "credentials_required", Message: "Native controls require the selected account's unexpired ZCode session", Outcome: "not-started"}
 	}
 	if lane == "highspeed" && (!safeText(account.BusinessToken) || account.BusinessExpiresAt <= owner.options.Now().Add(30*time.Second).UnixMilli()) {
 		return "", "", &sdk.Error{Code: "credentials_required", Message: "Highspeed requires the selected account's unexpired business credential", Outcome: "not-started"}
 	}
+	if err := owner.verifySessionProfile(ctx, stream, account); err != nil {
+		return "", "", err
+	}
+	fingerprint := sha256.Sum256([]byte(account.SessionToken))
+	return controller.Principal(owner.zcodeOrigin(), account.UserID), hex.EncodeToString(fingerprint[:]), nil
+}
+
+func (owner *module) verifySessionProfile(ctx context.Context, stream *sdk.Stream, account Credentials) error {
 	status, body, err := owner.control(ctx, stream, account, "", http.MethodGet, "/api/v1/oauth/profile", nil)
 	if err != nil || status < 200 || status >= 300 {
-		return "", "", &sdk.Error{Code: "permission_denied", Message: "ZCode profile identity could not be verified", Outcome: "not-started"}
+		return &sdk.Error{Code: "permission_denied", Message: "ZCode profile identity could not be verified", Outcome: "not-started"}
 	}
 	root, err := protocol.ReadObject(body)
 	code, valid := finiteNumber(root["code"])
@@ -126,10 +133,9 @@ func (owner *module) principal(ctx context.Context, stream *sdk.Stream, account 
 	user, _ := data["user"].(map[string]any)
 	identity, _ := user["user_id"].(string)
 	if err != nil || root["success"] == false || !valid || code != 0 || identity == "" || identity != account.UserID {
-		return "", "", &sdk.Error{Code: "permission_denied", Message: "ZCode profile does not match the selected account", Outcome: "not-started"}
+		return &sdk.Error{Code: "permission_denied", Message: "ZCode profile does not match the selected account", Outcome: "not-started"}
 	}
-	fingerprint := sha256.Sum256([]byte(account.SessionToken))
-	return controller.Principal(owner.zcodeOrigin(), identity), hex.EncodeToString(fingerprint[:]), nil
+	return nil
 }
 
 func controlObject(status int, body []byte, envelope bool) (map[string]any, error) {

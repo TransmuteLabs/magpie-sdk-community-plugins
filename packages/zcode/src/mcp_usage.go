@@ -20,9 +20,10 @@ type mcpObservation struct {
 }
 
 func (owner *module) officialMCPHeaders(account Credentials) (http.Header, error) {
-	deadline := owner.options.Now().Add(30 * time.Second).UnixMilli()
+	now := owner.options.Now()
+	deadline := now.Add(30 * time.Second).UnixMilli()
 	if account.Kind != "individual" && account.Kind != "team" ||
-		account.SessionToken == "" || account.SessionExpiresAt <= deadline ||
+		!giftSession(account, now) ||
 		account.BusinessToken == "" || account.BusinessExpiresAt <= deadline {
 		return nil, &sdk.Error{Code: "credentials_required", Message: "Official MCP calls require the selected paid account's current session and business/MaaS JWT; no free fallback or token exchange was performed", Outcome: "not-started"}
 	}
