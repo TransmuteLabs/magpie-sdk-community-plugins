@@ -494,6 +494,7 @@ func TestDesktopAgentHostBindingLifecycleAndRejections(t *testing.T) {
 		t.Fatal("disconnected devin-desktop sync required a gateway", err)
 	}
 	for _, name := range []string{"set-model", "set-other", "remote-gateway", "user-url", "gateway-query",
+		"https-gateway", "missing-port", "zero-port", "gateway-path", "mapped-ipv4",
 		"unknown-option", "cli-target", "unexpected-model-value"} {
 		t.Run(name, func(t *testing.T) {
 			request := sdk.AgentPlanRequest{
@@ -515,6 +516,16 @@ func TestDesktopAgentHostBindingLifecycleAndRejections(t *testing.T) {
 				request.Options = json.RawMessage(`{"gateway":"http://secret@localhost"}`)
 			case "gateway-query":
 				request.Options = json.RawMessage(`{"gateway":"http://localhost/?key=secret"}`)
+			case "https-gateway":
+				request.Options = json.RawMessage(`{"gateway":"https://localhost:3425"}`)
+			case "missing-port":
+				request.Options = json.RawMessage(`{"gateway":"http://localhost"}`)
+			case "zero-port":
+				request.Options = json.RawMessage(`{"gateway":"http://localhost:0"}`)
+			case "gateway-path":
+				request.Options = json.RawMessage(`{"gateway":"http://localhost:3425/"}`)
+			case "mapped-ipv4":
+				request.Options = json.RawMessage(`{"gateway":"http://[::ffff:127.0.0.1]:3425"}`)
 			case "unknown-option":
 				request.Options = json.RawMessage(`{"gateway":"http://127.0.0.1:3425","overrideAccount":"other"}`)
 			case "cli-target":

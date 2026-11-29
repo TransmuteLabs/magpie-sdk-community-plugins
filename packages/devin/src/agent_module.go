@@ -5,8 +5,10 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net"
+	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -185,6 +187,32 @@ func agentLoopback(value string) bool {
 	return host == "localhost" || net.ParseIP(host).IsLoopback()
 }
 
+// Desktop's local launcher requires an explicit HTTP host and port.
+func desktopGatewayOrigin(value string) bool {
+	if strings.ContainsAny(value, "?#%") || strings.ContainsFunc(value, func(char rune) bool {
+		return unicode.IsSpace(char) || unicode.IsControl(char)
+	}) {
+		return false
+	}
+	address, err := url.Parse(value)
+	if err != nil || address.Scheme != "http" || address.User != nil || address.Path != "" {
+		return false
+	}
+	host, port, err := net.SplitHostPort(address.Host)
+	if err != nil || address.Host != net.JoinHostPort(host, port) || strings.Trim(port, "0123456789") != "" {
+		return false
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || number == 0 {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && !ip.Is4In6() && ip.IsLoopback()
+}
+
 func (owner *agentOwner) inspect(ctx context.Context, call sdk.Call, _ *sdk.Stream) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -251,7 +279,11 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 		return nil, agentFailure("Unsupported Devin agent action")
 	}
 	if change.Connected {
-		if !agentLoopback(options.Gateway) {
+		validGateway := agentLoopback
+		if request.ID == DesktopAgentID {
+			validGateway = desktopGatewayOrigin
+		}
+		if !validGateway(options.Gateway) {
 			return nil, agentFailure("Devin launch requires a loopback gateway origin")
 		}
 		if hasModel {
