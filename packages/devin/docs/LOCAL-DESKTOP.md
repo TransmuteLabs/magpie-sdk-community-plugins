@@ -156,6 +156,22 @@ Desktop devkit files.
 
 ### macOS Apple Silicon (`darwin/arm64`) private profile
 
+With the Desktop SDK distribution and a Magpie host supporting SDK 1.23,
+install the signed Devin 3.15.14 app in `/Applications/Devin.app`. The
+launcher requires Python 3.9 or later on the macOS app's PATH. In Magpie,
+open **Agents**, connect **Devin Desktop**, then choose **Open**.
+Connect prepares a separate profile and stores its gateway and local session
+keys in a private launcher file. On first Open, the loopback portal enrolls
+the local profile as **Magpie Local**. Subsequent launches use the session
+saved by Devin. The catalog follows the profile's key policy in Magpie.
+Open refreshes the gateway credential after key rotation. Disconnect
+disables that key and keeps the profile and history. Reconnect uses the
+same local session. Sync after an SDK update refreshes the launch metadata
+and enrollment extension while preserving the existing sign-in and history.
+
+For a manual private fixture or an older Desktop SDK distribution, prepare
+and open the profile as follows.
+
 1. Point `prepare_desktop.py` directly at an unmodified signed bundle such as
    `/Applications/Devin.app` and choose a short private output directory so
    Electron IPC sockets and language-server pipes stay within macOS's 104-byte

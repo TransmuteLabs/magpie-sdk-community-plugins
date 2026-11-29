@@ -488,15 +488,23 @@ class DistributionTests(unittest.TestCase):
         desktop_manifest, desktop_lock, desktop_entry = self.package("--desktop-development")
         self.assertEqual(base_entry, "./cmd/native-agent")
         self.assertEqual(desktop_entry, "./cmd/native-agent-desktop")
+        base_lock["plugin"]["sdkMinimum"] = "1.23"
         self.assertEqual(desktop_lock, base_lock)
         desktop_agent = json.loads((PACKAGE / "src/desktop-agent.json").read_text())
         self.assertEqual(desktop_agent, {
             "id": "devin-desktop",
             "name": "Devin Desktop",
             "bin": "devin-desktop-magpie",
-            "launch": {"env": {"MAGPIE_DEVIN_GATEWAY_URL": "{url}"}},
+            "launch": {
+                "executable": "devin-desktop-magpie",
+                "managedProfile": True,
+                "env": {"MAGPIE_DEVIN_GATEWAY_URL": "{url}"},
+            },
         })
+        del desktop_agent["launch"]["managedProfile"]
         self.assertEqual(desktop_manifest["agents"], [*base_manifest["agents"], desktop_agent])
+        base_manifest["contract"]["version"]["minor"] = 23
+        base_manifest["compatibility"]["hostAPI"] = "^1.23"
         self.assertEqual(
             {key: value for key, value in desktop_manifest.items() if key != "agents"},
             {key: value for key, value in base_manifest.items() if key != "agents"},
@@ -523,6 +531,8 @@ class DistributionTests(unittest.TestCase):
             manifest = json.loads((destination / "magpie-plugin.json").read_text())
             self.assertEqual(manifest["entry"], "plugin.dylib")
             self.assertEqual(manifest["compatibility"]["platforms"], ["darwin/arm64"])
+            self.assertEqual(manifest["contract"]["version"]["minor"], 23)
+            self.assertEqual(manifest["compatibility"]["hostAPI"], "^1.23")
             desktop_agent = json.loads((PACKAGE / "src/desktop-agent.json").read_text())
             self.assertIn(desktop_agent, manifest["agents"])
             supervisor = destination / "devin-desktop-magpie"

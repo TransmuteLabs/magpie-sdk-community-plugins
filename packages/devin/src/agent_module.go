@@ -4,9 +4,11 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,6 +73,11 @@ func newDesktopAgent(options ModuleOptions, declaration, desktopDeclaration []by
 	if desktop.ID != DesktopAgentID || desktop.Launch == nil || desktop.Launch.Model != "" || len(desktop.Fields) != 0 {
 		return sdk.Module{}, agentFailure("Invalid Devin Desktop agent declaration")
 	}
+	if runtime.GOOS != "darwin" {
+		desktop.Launch.ManagedProfile = false
+	}
+	manifest.Contract.Version.Minor = sdk.AgentLaunchExecutableAPIMinor
+	manifest.Compatibility.HostAPI = fmt.Sprintf("^1.%d", sdk.AgentLaunchExecutableAPIMinor)
 	manifest.Agents = append(manifest.Agents, desktop)
 	return newAgentManifest(options, manifest)
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"testing"
 
 	codec "github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/codec"
@@ -408,6 +409,7 @@ func TestDesktopAgentSliceAppendsLaunchOnlyDescriptorWithoutChangingDefaultOrCLI
 		desktop.Profile != nil || len(desktop.Fields) != 0 || len(desktop.ConfigFiles) != 0 ||
 		len(desktop.Aliases) != 0 || len(desktop.UA) != 0 || desktop.Library != nil ||
 		desktop.Launch == nil || desktop.Launch.Model != "" ||
+		desktop.Launch.Executable != desktop.Bin || desktop.Launch.ManagedProfile != (runtime.GOOS == "darwin") ||
 		len(desktop.Launch.Args) != 0 || len(desktop.Launch.Plain) != 0 ||
 		!reflect.DeepEqual(desktop.Launch.Env, map[string]string{"MAGPIE_DEVIN_GATEWAY_URL": "{url}"}) {
 		t.Fatalf("unexpected devin-desktop descriptor: %+v", desktop)
@@ -420,6 +422,11 @@ func TestDesktopAgentSliceAppendsLaunchOnlyDescriptorWithoutChangingDefaultOrCLI
 	if err := json.Unmarshal(desktopAgentDeclaration, &appended); err != nil {
 		t.Fatal(err)
 	}
+	if runtime.GOOS != "darwin" {
+		appended.Launch.ManagedProfile = false
+	}
+	external.Contract.Version.Minor = sdk.AgentLaunchExecutableAPIMinor
+	external.Compatibility.HostAPI = "^1.23"
 	external.Agents = append(external.Agents, appended)
 	handshakeBytes, err := json.Marshal(desktopModule.Manifest.Public())
 	if err != nil {

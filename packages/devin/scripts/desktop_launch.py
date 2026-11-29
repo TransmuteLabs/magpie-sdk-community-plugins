@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import errno
 import fcntl
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import math
@@ -40,6 +41,9 @@ DEFAULT_SHUTDOWN_TIMEOUT = 10.0
 LAUNCHER_CONFIG_SUBDIR = "devin-desktop-magpie"
 LAUNCHER_CONFIG_FILENAME = "launcher.json"
 MAX_LAUNCHER_CONFIG_BYTES = 16 * 1024
+MANAGED_PROFILE_ENV = "MAGPIE_AGENT_PROFILE"
+MANAGED_DESKTOP_SUBDIR = "desktop"
+DEFAULT_DARWIN_APP = Path("/Applications/Devin.app")
 LAUNCHER_CONFIG_FIELDS = frozenset({
     "launch",
     "gatewayKey",
@@ -122,6 +126,8 @@ ENROLLMENT_EXTENSION = "magpie.devin-local-enrollment-0.0.1"
 ENROLLMENT_SCRIPT = "desktop_enroll.js"
 ENROLLMENT_TIMEOUT = 60.0
 ENROLLMENT_ATTEMPT_FILES = ("request.json", "enrolled", "refused")
+MAX_ENROLLMENT_FILE_BYTES = 1 << 20
+MAX_LAUNCH_MANIFEST_BYTES = 64 * 1024
 DARWIN_SAFE_ENV_PASSTHROUGH = (
     "USER",
     "LOGNAME",
@@ -339,6 +345,8 @@ def load_launcher_config(
     config_path: Path | None,
     *,
     expected_uid: int | None = None,
+    require_exists: bool = False,
+    allow_login_code: bool = True,
 ) -> LauncherConfig:
     if config_path is None:
         return LauncherConfig(path=None)
@@ -352,6 +360,8 @@ def load_launcher_config(
         fd = os.open(os.fspath(config_path), flags)
     except OSError as error:
         if error.errno == errno.ENOENT:
+            if require_exists:
+                raise ValueError("managed launcher config is missing") from None
             return LauncherConfig(path=config_path)
         if error.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
             raise ValueError("launcher config must not be a symlink") from None
@@ -363,6 +373,8 @@ def load_launcher_config(
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("launcher config must be a regular file")
+        if require_exists and info.st_nlink != 1:
+            raise ValueError("managed launcher config must not have additional links")
         uid = os.geteuid() if expected_uid is None else expected_uid
         if info.st_uid != uid:
             raise ValueError("launcher config must be owned by the current user")
@@ -407,6 +419,8 @@ def load_launcher_config(
         raise ValueError(
             f"launcher config contains unsupported field(s): {', '.join(unknown)}"
         )
+    if not allow_login_code and "loginCode" in raw:
+        raise ValueError("managed launcher config must not contain loginCode")
 
     launch_path: Path | None = None
     if "launch" in raw:
@@ -414,7 +428,9 @@ def load_launcher_config(
         if (not isinstance(launch_val, str)
                 or not launch_val
                 or not _is_clean_text(launch_val)
-                or not launch_val.startswith("/")):
+                or not launch_val.startswith("/")
+                or launch_val.endswith("/")
+                or ".." in PurePosixPath(launch_val).parts):
             raise ValueError("launcher config field 'launch' must be an absolute path string")
         launch_path = Path(launch_val)
 
@@ -479,7 +495,11 @@ def _parse_positive_timeout(value: float, label: str, maximum: float) -> float:
 
 
 def _require_path_within(raw_path: str, base_dir: Path, label: str, *, expect_dir: bool) -> Path:
-    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path or not raw_path.startswith("/"):
+    if (not isinstance(raw_path, str)
+            or not raw_path
+            or not _is_clean_text(raw_path)
+            or not raw_path.startswith("/")
+            or ".." in PurePosixPath(raw_path).parts):
         raise ValueError(f"{label} must be an absolute path")
     candidate = Path(raw_path)
     if candidate.is_symlink():
@@ -582,10 +602,13 @@ def _validate_darwin_bundle(bundle_raw: object, executable_raw: object) -> tuple
         value = bundle_raw[key]
         if not isinstance(value, str) or not value.strip() or not _is_clean_text(value):
             raise ValueError(f"prepared Darwin launch.json bundle.{key} is invalid")
-    if not isinstance(executable_raw, str) or not executable_raw.startswith("/") or not _is_clean_text(executable_raw):
+    if (not isinstance(executable_raw, str)
+            or not executable_raw.startswith("/")
+            or not _is_clean_text(executable_raw)
+            or ".." in PurePosixPath(executable_raw).parts):
         raise ValueError("prepared Darwin launch.json executable must be an absolute path")
     bundle_str = bundle_raw["path"]
-    if not bundle_str.startswith("/"):
+    if not bundle_str.startswith("/") or ".." in PurePosixPath(bundle_str).parts:
         raise ValueError("prepared Darwin launch.json bundle.path must be an absolute path")
     bundle_path = Path(bundle_str)
     if bundle_path.is_symlink() or not bundle_path.is_dir():
@@ -674,26 +697,60 @@ def _validate_darwin_state_vscdb(user_data_dir: Path) -> bool:
     return session_exists
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(64 << 10):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _darwin_auto_enrollment(bundle: Path) -> bool:
-    for path, expected in zip(DARWIN_REQUIRED_EXTENSIONS, DARWIN_AUTH_FILES, strict=True):
-        with (bundle / path).open("rb") as source:
-            if hashlib.file_digest(source, "sha256").hexdigest() != expected:
-                return False
+    if len(DARWIN_REQUIRED_EXTENSIONS) != len(DARWIN_AUTH_FILES):
+        raise ValueError("DARWIN_REQUIRED_EXTENSIONS and DARWIN_AUTH_FILES length mismatch")
+    for path, expected in zip(DARWIN_REQUIRED_EXTENSIONS, DARWIN_AUTH_FILES):
+        if _sha256_file(bundle / path) != expected:
+            return False
     return True
 
 
-def validate_darwin_launch_manifest(
-    launch_path: Path,
-    listen: LoopbackEndpoint,
-    web_listen: LoopbackEndpoint | None,
+def _sibling_regular_file(name: str, label: str) -> Path:
+    sibling = Path(__file__).resolve().with_name(name)
+    if sibling.is_symlink() or not sibling.is_file():
+        raise ValueError(f"packaged {label} is missing or replaced by a symlink")
+    return sibling
+
+
+def _load_prepare_desktop():
+    sibling = _sibling_regular_file("prepare_desktop.py", "prepare_desktop.py")
+    for module_name in ("prepare_desktop", "_devin_prepare_desktop"):
+        existing = sys.modules.get(module_name)
+        existing_file = getattr(existing, "__file__", None)
+        if existing is not None and existing_file:
+            try:
+                if Path(existing_file).resolve() == sibling:
+                    return existing
+            except OSError:
+                pass
+    spec = importlib.util.spec_from_file_location("_devin_prepare_desktop", sibling)
+    if spec is None or spec.loader is None:
+        raise ValueError("cannot load packaged prepare_desktop.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_devin_prepare_desktop"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop("_devin_prepare_desktop", None)
+        raise
+    return module
+
+
+def _validate_darwin_profile_separation(
+    base_dir: Path,
     *,
     caller_home: str = "",
     login_home: str = "",
-    auto_enroll: bool = False,
-) -> PreparedLaunch:
-    if launch_path.is_symlink() or not launch_path.is_file():
-        raise ValueError("prepared launch.json must be an existing regular file")
-    base_dir = launch_path.parent.resolve()
+) -> None:
     for home in dict.fromkeys((caller_home, login_home)):
         if not home:
             continue
@@ -709,23 +766,138 @@ def validate_darwin_launch_manifest(
                 resolved_home / ".codeium",
             )
             for root in forbidden_global_roots:
-                if base_dir == root or base_dir.is_relative_to(root):
+                if base_dir == root or base_dir.is_relative_to(root) or root.is_relative_to(base_dir):
                     raise ValueError(
                         "prepared macOS profile directory must not overlap a global Devin or Codeium profile"
                     )
         except OSError:
             pass
+
+
+def _open_private_directory(path: Path, label: str, *, expected_uid: int | None = None) -> os.stat_result:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
-        raw = json.loads(launch_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError("cannot parse prepared launch.json") from error
-    if not isinstance(raw, dict):
-        raise ValueError("prepared launch.json must be a JSON object")
-    if raw.get("platform") != "darwin" or set(raw.keys()) != DARWIN_LAUNCH_KEYS:
-        raise ValueError("prepared launch.json must come from prepare_desktop.py --app for macOS")
+        fd = os.open(os.fspath(path), flags)
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            raise ValueError(f"{label} must already exist as a private mode-0700 directory") from None
+        if error.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+            raise ValueError(f"{label} must not be a symlink") from None
+        if error.errno == errno.ENOTDIR:
+            if path.is_symlink():
+                raise ValueError(f"{label} must not be a symlink") from None
+            raise ValueError(f"{label} must be a directory") from None
+        raise ValueError(f"{label} is unreadable") from None
+    try:
+        info = os.fstat(fd)
+    finally:
+        os.close(fd)
+    uid = os.geteuid() if expected_uid is None else expected_uid
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"{label} must be a directory")
+    if info.st_uid != uid:
+        raise ValueError(f"{label} must be owned by the current user")
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError(f"{label} must have mode 0700")
+    return info
 
-    resolved_bundle, executable = _validate_darwin_bundle(raw["bundle"], raw["executable"])
 
+def _validate_clean_absolute_path(raw_path: str, label: str) -> Path:
+    if (not isinstance(raw_path, str)
+            or not raw_path
+            or not _is_clean_text(raw_path)
+            or not raw_path.startswith("/")
+            or raw_path == "/"
+            or raw_path.endswith("/")):
+        raise ValueError(f"{label} must be a clean absolute path")
+    segments = raw_path.split("/")[1:]
+    if any(part in ("", ".", "..") for part in segments):
+        raise ValueError(f"{label} must be a clean absolute path")
+    return Path(raw_path)
+
+
+def _validate_managed_root(
+    root_raw: str,
+    *,
+    label: str,
+    caller_home: str = "",
+    login_home: str = "",
+    expected_uid: int | None = None,
+) -> tuple[Path, Path]:
+    raw_root = _validate_clean_absolute_path(root_raw, label)
+    info = _open_private_directory(raw_root, label, expected_uid=expected_uid)
+    try:
+        resolved_root = raw_root.resolve(strict=True)
+        resolved_info = resolved_root.stat()
+    except OSError:
+        raise ValueError(f"{label} could not be resolved") from None
+    if not os.path.samestat(info, resolved_info):
+        raise ValueError(f"{label} changed during validation")
+    _validate_darwin_profile_separation(resolved_root, caller_home=caller_home, login_home=login_home)
+    _validate_darwin_profile_separation(
+        resolved_root / MANAGED_DESKTOP_SUBDIR,
+        caller_home=caller_home,
+        login_home=login_home,
+    )
+    return raw_root, resolved_root
+
+
+def _validate_existing_managed_desktop_dir(
+    desktop_dir: Path,
+    *,
+    expected_uid: int | None = None,
+) -> Path:
+    info = _open_private_directory(desktop_dir, "managed Desktop profile directory", expected_uid=expected_uid)
+    try:
+        resolved = desktop_dir.resolve(strict=True)
+        resolved_info = resolved.stat()
+    except OSError:
+        raise ValueError("managed Desktop profile directory could not be resolved") from None
+    if not os.path.samestat(info, resolved_info):
+        raise ValueError("managed Desktop profile directory changed during validation")
+    return resolved
+
+
+def _validate_managed_launch_path(
+    launch_path: Path,
+    raw_root: Path,
+    resolved_root: Path,
+    *,
+    expected_uid: int | None = None,
+) -> Path:
+    clean_launch = _validate_clean_absolute_path(str(launch_path), "managed launch path")
+    allowed_paths = {
+        raw_root / MANAGED_DESKTOP_SUBDIR / "launch.json",
+        resolved_root / MANAGED_DESKTOP_SUBDIR / "launch.json",
+    }
+    if clean_launch not in allowed_paths:
+        raise ValueError("managed launcher config 'launch' must point to <root>/desktop/launch.json")
+    expected_desktop = _validate_existing_managed_desktop_dir(
+        resolved_root / MANAGED_DESKTOP_SUBDIR,
+        expected_uid=expected_uid,
+    )
+    if clean_launch.parent.is_symlink() or clean_launch.is_symlink():
+        raise ValueError("managed Desktop launch.json path must not use symlinks")
+    try:
+        resolved_parent = clean_launch.parent.resolve(strict=True)
+    except OSError:
+        raise ValueError("managed Desktop profile directory is missing") from None
+    if resolved_parent != expected_desktop:
+        raise ValueError("managed launcher config 'launch' must stay inside <root>/desktop")
+    return expected_desktop / "launch.json"
+
+
+def _validate_darwin_manifest_layout(
+    raw: dict[str, object],
+    base_dir: Path,
+    listen: LoopbackEndpoint,
+    web_listen: LoopbackEndpoint | None,
+) -> tuple[Path, Path, tuple[str, ...], dict[str, str], bool]:
     argv = raw["argv"]
     expected_prefixes = (
         ("--user-data-dir=", "user-data-dir"),
@@ -780,15 +952,269 @@ def validate_darwin_launch_manifest(
     _validate_darwin_socket_paths(user_data_dir, Path(clean_env["TMPDIR"]))
     _validate_settings(user_data_dir, listen, web_listen, require_remote_hosts_disabled=True)
     has_session = _validate_darwin_state_vscdb(user_data_dir)
+    return user_data_dir, extensions_dir, tuple(argv), clean_env, has_session
+
+
+def _atomic_write_private_file(target: Path, data: bytes, *, mode: int = 0o600) -> None:
+    tmp_path = target.parent / f".{target.name}.{secrets.token_hex(8)}.tmp"
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(os.fspath(tmp_path), flags, mode)
+    try:
+        output = os.fdopen(fd, "wb")
+    except BaseException:
+        os.close(fd)
+        tmp_path.unlink(missing_ok=True)
+        raise
+    try:
+        with output:
+            output.write(data)
+            output.flush()
+            os.fchmod(output.fileno(), mode)
+            os.fsync(output.fileno())
+        os.replace(os.fspath(tmp_path), os.fspath(target))
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _lock_enrollment(base_dir: Path, expected_uid: int) -> int:
+    lock_path = base_dir / ".enrollment.lock"
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(os.fspath(lock_path), flags, 0o600)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+            raise ValueError("local enrollment lock must be a private file") from None
+        raise ValueError("cannot open local enrollment lock") from error
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError("local enrollment lock must be a private file")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        os.close(fd)
+        if error.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+            raise ValueError(
+                "managed Desktop profile is currently enrolling; retry after enrollment completes"
+            ) from None
+        raise ValueError("cannot lock local enrollment directory") from error
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _refresh_existing_managed_profile(
+    launch_path: Path,
+    bundle_info: dict[str, str],
+    expected_bundle: Path,
+    *,
+    caller_home: str = "",
+    login_home: str = "",
+    expected_uid: int | None = None,
+) -> None:
+    uid = os.geteuid() if expected_uid is None else expected_uid
+    read_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(os.fspath(launch_path), read_flags)
+    except FileNotFoundError:
+        raise ValueError("prepared launch.json must be an existing regular file") from None
+    except OSError as error:
+        if error.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+            raise ValueError("prepared launch.json must be an existing regular file") from None
+        raise ValueError("cannot parse prepared launch.json") from error
+    with os.fdopen(fd, "rb") as source:
+        launch_info = os.fstat(source.fileno())
+        if not stat.S_ISREG(launch_info.st_mode) or launch_info.st_uid != uid or launch_info.st_nlink != 1:
+            raise ValueError("prepared launch.json must be an existing regular file")
+        raw_bytes = source.read(MAX_LAUNCH_MANIFEST_BYTES + 1)
+    if len(raw_bytes) > MAX_LAUNCH_MANIFEST_BYTES:
+        raise ValueError("cannot parse prepared launch.json")
+
+    base_dir = launch_path.parent.resolve()
+    _validate_darwin_profile_separation(base_dir, caller_home=caller_home, login_home=login_home)
+    try:
+        raw = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("cannot parse prepared launch.json") from error
+    if not isinstance(raw, dict):
+        raise ValueError("prepared launch.json must be a JSON object")
+    if raw.get("platform") != "darwin" or set(raw.keys()) != DARWIN_LAUNCH_KEYS:
+        raise ValueError("prepared launch.json must come from prepare_desktop.py --app for macOS")
+
+    bundle_raw = raw["bundle"]
+    if not isinstance(bundle_raw, dict) or set(bundle_raw.keys()) != DARWIN_BUNDLE_KEYS:
+        raise ValueError("prepared Darwin launch.json bundle metadata is invalid")
+    for key in DARWIN_BUNDLE_KEYS:
+        value = bundle_raw[key]
+        if not isinstance(value, str) or not value.strip() or not _is_clean_text(value):
+            raise ValueError(f"prepared Darwin launch.json bundle.{key} is invalid")
+    bundle_str = bundle_raw["path"]
+    if not bundle_str.startswith("/") or ".." in PurePosixPath(bundle_str).parts:
+        raise ValueError("prepared Darwin launch.json bundle.path must be an absolute path")
+    old_bundle_path = Path(bundle_str)
+    if old_bundle_path.is_symlink() or not old_bundle_path.is_dir():
+        raise ValueError("prepared macOS Desktop app bundle is missing or replaced by a symlink")
+    resolved_old_bundle = old_bundle_path.resolve(strict=True)
+    if expected_bundle.is_symlink() or not expected_bundle.is_dir():
+        raise ValueError("macOS Desktop app bundle must be an existing directory (not a symlink)")
+    if resolved_old_bundle != expected_bundle.resolve(strict=True):
+        raise ValueError(f"managed macOS Desktop profile must use {expected_bundle}")
+
+    executable_raw = raw["executable"]
+    if (not isinstance(executable_raw, str)
+            or not executable_raw.startswith("/")
+            or not _is_clean_text(executable_raw)
+            or ".." in PurePosixPath(executable_raw).parts):
+        raise ValueError("prepared Darwin launch.json executable must be an absolute path")
+    old_executable = Path(executable_raw)
+    if old_executable.parent != resolved_old_bundle / "Contents/MacOS" or old_executable.name in ("", ".", ".."):
+        raise ValueError("prepared Darwin launch.json executable does not match bundle CFBundleExecutable")
+
+    _, extensions_dir, _, _, _ = _validate_darwin_manifest_layout(
+        raw,
+        base_dir,
+        parse_loopback_address(DEFAULT_LISTEN, "--listen"),
+        None,
+    )
+
+    enrollment_dir = extensions_dir / ENROLLMENT_EXTENSION
+    try:
+        dir_info = enrollment_dir.lstat()
+    except FileNotFoundError:
+        raise ValueError("prepare a macOS profile with --managed for automatic local enrollment") from None
+    except OSError as error:
+        raise ValueError("cannot read the prepared local enrollment extension") from error
+    if not stat.S_ISDIR(dir_info.st_mode) or dir_info.st_uid != uid or stat.S_IMODE(dir_info.st_mode) != 0o700:
+        raise ValueError("local enrollment extension must be a private directory")
+    _require_path_within(str(enrollment_dir), base_dir, "local enrollment extension", expect_dir=True)
+
+    enrollment_updates: list[tuple[str, bytes]] = []
+    for template, name in (("desktop_enroll.json", "package.json"),
+                           (ENROLLMENT_SCRIPT, ENROLLMENT_SCRIPT)):
+        expected_bytes = _sibling_regular_file(template, template).read_bytes()
+        try:
+            item_fd = os.open(os.fspath(enrollment_dir / name), read_flags)
+        except FileNotFoundError:
+            raise ValueError("prepare a macOS profile with --managed for automatic local enrollment") from None
+        except OSError as error:
+            if error.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+                raise ValueError("local enrollment extension does not match the prepared profile") from None
+            raise ValueError("cannot read the prepared local enrollment extension") from error
+        with os.fdopen(item_fd, "rb") as source:
+            item_info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(item_info.st_mode)
+                    or item_info.st_uid != uid
+                    or stat.S_IMODE(item_info.st_mode) != 0o600
+                    or item_info.st_nlink != 1):
+                raise ValueError("local enrollment extension does not match the prepared profile")
+            current_bytes = source.read(MAX_ENROLLMENT_FILE_BYTES + 1)
+        if len(current_bytes) > MAX_ENROLLMENT_FILE_BYTES:
+            raise ValueError("local enrollment extension does not match the prepared profile")
+        if current_bytes != expected_bytes:
+            enrollment_updates.append((name, expected_bytes))
+
+    refreshed_launch = dict(raw)
+    refreshed_launch["executable"] = bundle_info["executable"]
+    refreshed_launch["bundle"] = {
+        "path": bundle_info["path"],
+        "identifier": bundle_info["identifier"],
+        "version": bundle_info["version"],
+        "commit": bundle_info["commit"],
+        "bootstrapForkSHA256": bundle_info["bootstrapForkSHA256"],
+    }
+    launch_needs_update = refreshed_launch != raw
+
+    if not enrollment_updates and not launch_needs_update:
+        return
+
+    try:
+        for name, expected_bytes in enrollment_updates:
+            _atomic_write_private_file(enrollment_dir / name, expected_bytes, mode=0o600)
+        if launch_needs_update:
+            payload = (json.dumps(refreshed_launch, indent=2) + "\n").encode("utf-8")
+            _atomic_write_private_file(launch_path, payload, mode=0o600)
+    except OSError as error:
+        raise ValueError(f"cannot refresh managed Desktop profile: {error}") from error
+
+
+def validate_darwin_launch_manifest(
+    launch_path: Path,
+    listen: LoopbackEndpoint,
+    web_listen: LoopbackEndpoint | None,
+    *,
+    caller_home: str = "",
+    login_home: str = "",
+    auto_enroll: bool = False,
+    require_managed: bool = False,
+    expected_uid: int | None = None,
+    expected_bundle: Path | None = None,
+) -> PreparedLaunch:
+    if launch_path.is_symlink() or not launch_path.is_file():
+        raise ValueError("prepared launch.json must be an existing regular file")
+    base_dir = launch_path.parent.resolve()
+    _validate_darwin_profile_separation(base_dir, caller_home=caller_home, login_home=login_home)
+    try:
+        raw = json.loads(launch_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("cannot parse prepared launch.json") from error
+    if not isinstance(raw, dict):
+        raise ValueError("prepared launch.json must be a JSON object")
+    if raw.get("platform") != "darwin" or set(raw.keys()) != DARWIN_LAUNCH_KEYS:
+        raise ValueError("prepared launch.json must come from prepare_desktop.py --app for macOS")
+
+    resolved_bundle, executable = _validate_darwin_bundle(raw["bundle"], raw["executable"])
+    if expected_bundle is not None:
+        if expected_bundle.is_symlink() or not expected_bundle.is_dir():
+            raise ValueError("macOS Desktop app bundle must be an existing directory (not a symlink)")
+        if resolved_bundle != expected_bundle.resolve(strict=True):
+            raise ValueError(f"managed macOS Desktop profile must use {expected_bundle}")
+    if require_managed:
+        prepare_mod = _load_prepare_desktop()
+        prepare_mod.validate_managed_darwin_bundle({
+            "path": str(resolved_bundle),
+            "version": raw["bundle"]["version"],
+            "commit": raw["bundle"]["commit"],
+        })
+        if not _darwin_auto_enrollment(resolved_bundle):
+            raise ValueError("managed enrollment requires the pinned macOS Devin auth extensions")
+
+    _, extensions_dir, argv_tuple, clean_env, has_session = _validate_darwin_manifest_layout(
+        raw, base_dir, listen, web_listen,
+    )
     enrollment_dir = None
-    if auto_enroll and not has_session and _darwin_auto_enrollment(resolved_bundle):
+    if require_managed:
+        candidate_enrollment = extensions_dir / ENROLLMENT_EXTENSION
+        _validate_enrollment_extension(candidate_enrollment, expected_uid=expected_uid)
+        _require_path_within(str(candidate_enrollment), base_dir, "local enrollment extension", expect_dir=True)
+        if auto_enroll and not has_session:
+            enrollment_dir = candidate_enrollment
+    elif auto_enroll and not has_session and _darwin_auto_enrollment(resolved_bundle):
         enrollment_dir = extensions_dir / ENROLLMENT_EXTENSION
-        _validate_enrollment_extension(enrollment_dir)
+        _validate_enrollment_extension(enrollment_dir, expected_uid=expected_uid)
 
     return PreparedLaunch(
         base_dir=base_dir,
         executable=executable,
-        argv=tuple(argv),
+        argv=argv_tuple,
         environment=clean_env,
         read_only_binds=(),
         read_write_binds=(),
@@ -796,6 +1222,83 @@ def validate_darwin_launch_manifest(
         bundle_path=resolved_bundle,
         enrollment_dir=enrollment_dir,
     )
+
+
+def prepare_managed_profile(
+    root_raw: str,
+    *,
+    app_bundle: Path = DEFAULT_DARWIN_APP,
+    caller_env: dict[str, str] | None = None,
+    platform: str | None = None,
+    expected_uid: int | None = None,
+) -> PreparedLaunch:
+    active_platform = sys.platform if platform is None else platform
+    if active_platform != "darwin":
+        raise ValueError("--prepare-managed-profile is supported only on macOS")
+    caller_dict = dict(os.environ if caller_env is None else caller_env)
+    login_home = darwin_login_home()
+    raw_root, resolved_root = _validate_managed_root(
+        root_raw,
+        label="managed profile root",
+        caller_home=caller_dict.get("HOME", ""),
+        login_home=login_home,
+        expected_uid=expected_uid,
+    )
+    prepare_mod = _load_prepare_desktop()
+    bundle_info = prepare_mod.inspect_darwin_app(app_bundle)
+    prepare_mod.validate_managed_darwin_bundle(bundle_info)
+    if not _darwin_auto_enrollment(Path(bundle_info["path"])):
+        raise ValueError("managed enrollment requires the pinned macOS Devin auth extensions")
+
+    desktop_dir = resolved_root / MANAGED_DESKTOP_SUBDIR
+    try:
+        os.lstat(desktop_dir)
+        desktop_exists = True
+    except FileNotFoundError:
+        desktop_exists = False
+    except OSError as error:
+        raise ValueError("managed Desktop profile directory is unreadable") from error
+
+    if not desktop_exists:
+        try:
+            prepare_mod.prepare_darwin_app(app_bundle, desktop_dir, managed=True)
+        except (FileExistsError, OSError) as error:
+            raise ValueError(f"cannot create managed Desktop profile: {error}") from error
+    launch_path = _validate_managed_launch_path(
+        desktop_dir / "launch.json",
+        raw_root,
+        resolved_root,
+        expected_uid=expected_uid,
+    )
+    # Check membership before creating the lock in an existing directory.
+    if not launch_path.is_file():
+        raise ValueError("prepared launch.json must be an existing regular file")
+    if not (desktop_dir / "extensions" / ENROLLMENT_EXTENSION).exists():
+        raise ValueError("prepare a macOS profile with --managed for automatic local enrollment")
+    lock_fd = _lock_enrollment(desktop_dir, os.geteuid() if expected_uid is None else expected_uid)
+    try:
+        if desktop_exists:
+            _refresh_existing_managed_profile(
+                launch_path,
+                bundle_info,
+                app_bundle,
+                caller_home=caller_dict.get("HOME", ""),
+                login_home=login_home,
+                expected_uid=expected_uid,
+            )
+        return validate_darwin_launch_manifest(
+            launch_path,
+            parse_loopback_address(DEFAULT_LISTEN, "--listen"),
+            None,
+            caller_home=caller_dict.get("HOME", ""),
+            login_home=login_home,
+            auto_enroll=True,
+            require_managed=True,
+            expected_uid=expected_uid,
+            expected_bundle=app_bundle,
+        )
+    finally:
+        os.close(lock_fd)
 
 
 def validate_launch_manifest(
@@ -1324,22 +1827,37 @@ def _require_executable(path: Path, label: str) -> Path:
     return path
 
 
-def resolve_portal_path(explicit: Path | None, caller_env: dict[str, str]) -> Path:
+def resolve_portal_path(
+    explicit: Path | None,
+    caller_env: dict[str, str],
+    *,
+    allow_env: bool = True,
+    require_regular_sibling: bool = False,
+) -> Path:
     if explicit is not None:
         return _require_executable(explicit.resolve(), "desktop-portal")
-    from_env = caller_env.get("MAGPIE_DEVIN_DESKTOP_PORTAL", "")
-    if from_env:
-        return _require_executable(Path(from_env).resolve(), "desktop-portal")
+    if allow_env:
+        from_env = caller_env.get("MAGPIE_DEVIN_DESKTOP_PORTAL", "")
+        if from_env:
+            return _require_executable(Path(from_env).resolve(), "desktop-portal")
     sibling = Path(__file__).resolve().with_name("desktop-portal")
+    if require_regular_sibling and sibling.is_symlink():
+        raise ValueError(f"desktop-portal must not be a symlink: {sibling}")
     return _require_executable(sibling, "desktop-portal")
 
 
-def resolve_bwrap_path(explicit: Path | None, caller_env: dict[str, str]) -> Path:
+def resolve_bwrap_path(
+    explicit: Path | None,
+    caller_env: dict[str, str],
+    *,
+    allow_env: bool = True,
+) -> Path:
     if explicit is not None:
         return _require_executable(explicit.resolve(), "bwrap")
-    from_env = caller_env.get("MAGPIE_DEVIN_DESKTOP_BWRAP", "")
-    if from_env:
-        return _require_executable(Path(from_env).resolve(), "bwrap")
+    if allow_env:
+        from_env = caller_env.get("MAGPIE_DEVIN_DESKTOP_BWRAP", "")
+        if from_env:
+            return _require_executable(Path(from_env).resolve(), "bwrap")
     found = shutil.which("bwrap", path=caller_env.get("PATH"))
     if found:
         return _require_executable(Path(found).resolve(), "bwrap")
@@ -1395,6 +1913,7 @@ def build_launch_plan(
     x11_socket_dir: Path = Path("/tmp/.X11-unix"),
     root_fs: Path = Path("/"),
     expected_uid: int | None = None,
+    darwin_app: Path | None = None,
 ) -> LaunchPlan:
     active_platform = sys.platform if platform is None else platform
     if active_platform not in ("linux", "darwin"):
@@ -1409,14 +1928,56 @@ def build_launch_plan(
 
     env_source = os.environ if caller_env is None else caller_env
     caller_dict = dict(env_source)
+    managed_profile = MANAGED_PROFILE_ENV in caller_dict
+    managed_login_home = ""
+    expected_app: Path | None = None
 
-    config_path = resolve_launcher_config_path(caller_dict)
-    config = load_launcher_config(config_path, expected_uid=expected_uid)
-
-    effective_launch = launch_path if launch_path is not None else config.launch
-    effective_gateway_key = gateway_key or config.gateway_key
-    effective_client_key = client_key or config.client_key
-    effective_login_code = login_code or config.login_code
+    if managed_profile:
+        if active_platform != "darwin":
+            raise ValueError(f"{MANAGED_PROFILE_ENV} is supported only on macOS")
+        if launch_path is not None:
+            raise ValueError(f"--launch cannot be used with {MANAGED_PROFILE_ENV}")
+        if portal_path is not None:
+            raise ValueError(f"--portal cannot be used with {MANAGED_PROFILE_ENV}")
+        if gateway_key or client_key or login_code:
+            raise ValueError(f"manual secret overrides cannot be used with {MANAGED_PROFILE_ENV}")
+        if web_listen_raw is not None:
+            raise ValueError(f"--web-listen cannot be used with {MANAGED_PROFILE_ENV}")
+        if inmemory_secretstorage:
+            raise ValueError(f"--inmemory-secretstorage cannot be used with {MANAGED_PROFILE_ENV}")
+        managed_login_home = darwin_login_home()
+        raw_root, resolved_root = _validate_managed_root(
+            caller_dict[MANAGED_PROFILE_ENV],
+            label=MANAGED_PROFILE_ENV,
+            caller_home=caller_dict.get("HOME", ""),
+            login_home=managed_login_home,
+            expected_uid=expected_uid,
+        )
+        config_path: Path | None = resolved_root / LAUNCHER_CONFIG_FILENAME
+        config = load_launcher_config(
+            config_path,
+            expected_uid=expected_uid,
+            require_exists=True,
+            allow_login_code=False,
+        )
+        if config.launch is None or not config.gateway_key or not config.client_key:
+            raise ValueError(
+                "managed launcher config must define launch, gatewayKey, and clientKey"
+            )
+        effective_launch: Path | None = _validate_managed_launch_path(
+            config.launch, raw_root, resolved_root, expected_uid=expected_uid,
+        )
+        effective_gateway_key = config.gateway_key
+        effective_client_key = config.client_key
+        effective_login_code = ""
+        expected_app = DEFAULT_DARWIN_APP if darwin_app is None else darwin_app
+    else:
+        config_path = resolve_launcher_config_path(caller_dict)
+        config = load_launcher_config(config_path, expected_uid=expected_uid)
+        effective_launch = launch_path if launch_path is not None else config.launch
+        effective_gateway_key = gateway_key or config.gateway_key
+        effective_client_key = client_key or config.client_key
+        effective_login_code = login_code or config.login_code
 
     if effective_launch is None or not effective_gateway_key or not effective_client_key:
         raise ValueError(
@@ -1465,7 +2026,12 @@ def build_launch_plan(
             if deny_proxy.canonical in used:
                 raise ValueError("--deny-proxy must be distinct from portal and gateway addresses")
 
-    resolved_portal = resolve_portal_path(portal_path, caller_dict)
+    resolved_portal = resolve_portal_path(
+        portal_path,
+        caller_dict,
+        allow_env=not managed_profile,
+        require_regular_sibling=managed_profile,
+    )
     extra_args = validate_extra_desktop_args(extra_desktop_args or [])
     portal_argv = build_portal_command(resolved_portal, listen, gateway_url, web_listen, origin)
 
@@ -1495,7 +2061,7 @@ def build_launch_plan(
         )
     else:
         resolved_bwrap = None
-        login_home = "" if inmemory_secretstorage else darwin_login_home()
+        login_home = managed_login_home if managed_profile else ("" if inmemory_secretstorage else darwin_login_home())
         prepared = validate_darwin_launch_manifest(
             effective_launch,
             listen,
@@ -1503,6 +2069,9 @@ def build_launch_plan(
             caller_home=caller_dict.get("HOME", ""),
             login_home=login_home,
             auto_enroll=not effective_login_code,
+            require_managed=managed_profile,
+            expected_uid=expected_uid,
+            expected_bundle=expected_app,
         )
         if prepared.enrollment_dir is not None:
             effective_login_code = "ott$" + secrets.token_hex(32)
@@ -1571,18 +2140,23 @@ def _clear_enrollment_attempt(directory: Path) -> None:
         (directory / name).unlink(missing_ok=True)
 
 
-def _validate_enrollment_extension(directory: Path) -> None:
+def _validate_enrollment_extension(
+    directory: Path,
+    *,
+    expected_uid: int | None = None,
+) -> None:
+    uid = os.geteuid() if expected_uid is None else expected_uid
     try:
         info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
             raise ValueError("local enrollment extension must be a private directory")
         for template, name in (("desktop_enroll.json", "package.json"),
                                (ENROLLMENT_SCRIPT, ENROLLMENT_SCRIPT)):
-            expected = Path(__file__).resolve().with_name(template).read_bytes()
+            expected = _sibling_regular_file(template, template).read_bytes()
             fd = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as source:
                 info = os.fstat(source.fileno())
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
                         or stat.S_IMODE(info.st_mode) != 0o600
                         or source.read(len(expected) + 1) != expected):
                     raise ValueError("local enrollment extension does not match the prepared profile")
@@ -1656,16 +2230,8 @@ def supervise(
     try:
         enrollment_dir = getattr(plan.prepared, "enrollment_dir", None)
         if enrollment_dir is not None:
-            lock_path = plan.prepared.base_dir / ".enrollment.lock"
             try:
-                enrollment_lock = os.open(
-                    lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600,
-                )
-                info = os.fstat(enrollment_lock)
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                        or stat.S_IMODE(info.st_mode) != 0o600):
-                    raise ValueError("local enrollment lock must be a private file")
-                fcntl.flock(enrollment_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                enrollment_lock = _lock_enrollment(plan.prepared.base_dir, os.geteuid())
                 _validate_enrollment_extension(enrollment_dir)
             except (OSError, ValueError) as error:
                 print(f"{PROG}: cannot start automatic local enrollment: {error}", file=sys.stderr)
@@ -1788,6 +2354,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"{PROG} {VERSION} (linux, darwin)")
     parser.add_argument(
+        "--prepare-managed-profile",
+        default=None,
+        metavar="ROOT",
+        help=(
+            "macOS: create, refresh, or validate <ROOT>/desktop/launch.json inside a host-owned "
+            "mode-0700 profile root"
+        ),
+    )
+    parser.add_argument(
         "--launch",
         type=Path,
         default=None,
@@ -1869,6 +2444,7 @@ def main(
     x11_socket_dir: Path = Path("/tmp/.X11-unix"),
     root_fs: Path = Path("/"),
     expected_uid: int | None = None,
+    darwin_app: Path | None = None,
 ) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if "--" in raw_argv:
@@ -1883,17 +2459,49 @@ def main(
     args = parser.parse_args(launcher_argv)
     env = os.environ if caller_env is None else caller_env
 
-    launch_path = args.launch
-    if launch_path is None:
-        env_launch = env.get("MAGPIE_DEVIN_DESKTOP_LAUNCH", "")
-        if env_launch:
-            launch_path = Path(env_launch)
-
-    gateway_url = args.gateway if args.gateway is not None else env.get("MAGPIE_DEVIN_GATEWAY_URL", "")
-    gateway_key = env.get("MAGPIE_GATEWAY_KEY", "")
-    client_key = env.get("MAGPIE_DEVIN_DESKTOP_KEY", "")
-    login_code = env.get("MAGPIE_DEVIN_DESKTOP_LOGIN_CODE", "")
     extra_desktop_args = list(args.desktop_args) + forwarded_desktop_args
+    if args.prepare_managed_profile is not None:
+        only_prepare = (
+            "--" not in raw_argv
+            and (
+                (len(launcher_argv) == 2 and launcher_argv[0] == "--prepare-managed-profile")
+                or (len(launcher_argv) == 1 and launcher_argv[0].startswith("--prepare-managed-profile="))
+            )
+        )
+        if not only_prepare or extra_desktop_args:
+            print(f"{PROG}: --prepare-managed-profile cannot be combined with launch options", file=sys.stderr)
+            return 2
+        try:
+            prepare_managed_profile(
+                args.prepare_managed_profile,
+                app_bundle=DEFAULT_DARWIN_APP if darwin_app is None else darwin_app,
+                caller_env=dict(env),
+                platform=platform,
+                expected_uid=expected_uid,
+            )
+        except ValueError as error:
+            print(f"{PROG}: {error}", file=sys.stderr)
+            return 2
+        return 0
+
+    managed_profile = MANAGED_PROFILE_ENV in env
+    launch_path = args.launch
+    if managed_profile:
+        if args.gateway is not None:
+            print(f"{PROG}: --gateway cannot be used with {MANAGED_PROFILE_ENV}", file=sys.stderr)
+            return 2
+        gateway_key = ""
+        client_key = ""
+        login_code = ""
+    else:
+        if launch_path is None:
+            env_launch = env.get("MAGPIE_DEVIN_DESKTOP_LAUNCH", "")
+            if env_launch:
+                launch_path = Path(env_launch)
+        gateway_key = env.get("MAGPIE_GATEWAY_KEY", "")
+        client_key = env.get("MAGPIE_DEVIN_DESKTOP_KEY", "")
+        login_code = env.get("MAGPIE_DEVIN_DESKTOP_LOGIN_CODE", "")
+    gateway_url = args.gateway if args.gateway is not None else env.get("MAGPIE_DEVIN_GATEWAY_URL", "")
 
     try:
         plan = build_launch_plan(
@@ -1917,6 +2525,7 @@ def main(
             x11_socket_dir=x11_socket_dir,
             root_fs=root_fs,
             expected_uid=expected_uid,
+            darwin_app=darwin_app,
         )
     except ValueError as error:
         print(f"{PROG}: {error}", file=sys.stderr)

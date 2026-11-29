@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+import errno
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import stat
 import struct
 import subprocess
 import tarfile
+from tempfile import TemporaryDirectory
 
 
 GUARD = b"if(!(process.env.VSCODE_DEV||!e)){try{globalThis._VSCODE_NLS_MESSAGES="
@@ -33,6 +35,14 @@ DARWIN_REQUIRED_EXTENSIONS = (
     Path("Contents/Resources/app/extensions/windsurf-auth/dist/extension.js"),
     Path("Contents/Resources/app/extensions/windsurf/dist/extension.js"),
 )
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(64 << 10):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def bootstrap_overlay(source, controls):
@@ -160,11 +170,19 @@ def inspect_darwin_app(app_bundle):
     }
 
 
-def write_darwin_profile(destination, bundle_info, *, managed=False):
-    profile = destination / "profile"
-    extensions = destination / "extensions"
-    shared_data = destination / "shared-data"
-    crash_dumps = destination / "crash-dumps"
+def validate_managed_darwin_bundle(bundle_info):
+    if (bundle_info["version"], bundle_info["commit"]) != MANAGED_RELEASE:
+        raise ValueError("managed enrollment requires the pinned macOS Devin 3.15.14 release")
+    workbench = _require_regular_bundle_file(
+        Path(bundle_info["path"]) / MANAGED_WORKBENCH, "managed workbench",
+    )
+    if _sha256_file(workbench) != MANAGED_WORKBENCH_SHA256:
+        raise ValueError("managed enrollment requires the pinned macOS workbench")
+
+
+def write_darwin_profile(staging, destination, bundle_info, *, managed=False):
+    profile = staging / "profile"
+    extensions = staging / "extensions"
     user = profile / "User"
     directories = {
         "HOME": "home",
@@ -174,13 +192,8 @@ def write_darwin_profile(destination, bundle_info, *, managed=False):
         "XDG_STATE_HOME": "state",
         "TMPDIR": "tmp",
     }
-    validate_darwin_socket_paths(profile, destination / directories["TMPDIR"])
-    writable = [
-        profile, extensions, shared_data, crash_dumps,
-        *(destination / name for name in directories.values()),
-    ]
-    for path in writable:
-        path.mkdir(mode=0o700)
+    for name in ("profile", "extensions", "shared-data", "crash-dumps", *directories.values()):
+        (staging / name).mkdir(mode=0o700)
     user.mkdir(mode=0o700)
     (user / "settings.json").write_text(json.dumps({
         "codeium.apiServerUrl": "http://localhost:50001",
@@ -201,6 +214,8 @@ def write_darwin_profile(destination, bundle_info, *, managed=False):
         for template, name in (("desktop_enroll.json", "package.json"),
                                ("desktop_enroll.js", "desktop_enroll.js")):
             source = Path(__file__).resolve().with_name(template)
+            if source.is_symlink() or not source.is_file():
+                raise ValueError(f"packaged {template} is missing or replaced by a symlink")
             fd = os.open(local / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, "wb") as output:
                 output.write(source.read_bytes())
@@ -216,10 +231,10 @@ def write_darwin_profile(destination, bundle_info, *, managed=False):
             "bootstrapForkSHA256": bundle_info["bootstrapForkSHA256"],
         },
         "argv": [
-            f"--user-data-dir={profile}",
-            f"--extensions-dir={extensions}",
-            f"--shared-data-dir={shared_data}",
-            f"--crash-reporter-directory={crash_dumps}",
+            f"--user-data-dir={destination / 'profile'}",
+            f"--extensions-dir={destination / 'extensions'}",
+            f"--shared-data-dir={destination / 'shared-data'}",
+            f"--crash-reporter-directory={destination / 'crash-dumps'}",
             "--force-disable-user-env",
             "--disable-updates",
             "--disable-telemetry",
@@ -227,29 +242,24 @@ def write_darwin_profile(destination, bundle_info, *, managed=False):
         ],
         "environment": {name: str(destination / path) for name, path in directories.items()},
     }
-    (destination / "launch.json").write_text(json.dumps(launch, indent=2) + "\n")
+    (staging / "launch.json").write_text(json.dumps(launch, indent=2) + "\n")
 
 
 def prepare_darwin_app(app_bundle, destination, *, managed=False):
     bundle_info = inspect_darwin_app(app_bundle)
     if managed:
-        if (bundle_info["version"], bundle_info["commit"]) != MANAGED_RELEASE:
-            raise ValueError("managed enrollment requires the pinned macOS Devin 3.15.14 release")
-        workbench = _require_regular_bundle_file(
-            Path(bundle_info["path"]) / MANAGED_WORKBENCH, "managed workbench",
-        )
-        with workbench.open("rb") as source:
-            if hashlib.file_digest(source, "sha256").hexdigest() != MANAGED_WORKBENCH_SHA256:
-                raise ValueError("managed enrollment requires the pinned macOS workbench")
+        validate_managed_darwin_bundle(bundle_info)
     raw_dest = destination.absolute()
     destination = raw_dest.parent.resolve() / raw_dest.name
     validate_darwin_socket_paths(destination / "profile", destination / "tmp")
-    destination.mkdir(mode=0o700)
-    try:
-        write_darwin_profile(destination, bundle_info, managed=managed)
-    except BaseException:
-        shutil.rmtree(destination)
-        raise
+    if os.path.lexists(destination):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), destination)
+    # Keep the final directory absent until its launch file and profile are ready.
+    with TemporaryDirectory(prefix=".devin-profile-", dir=destination.parent) as temporary:
+        staging = Path(temporary) / destination.name
+        staging.mkdir(mode=0o700)
+        write_darwin_profile(staging, destination, bundle_info, managed=managed)
+        os.rename(staging, destination)
 
 
 def write_profile(destination, overlay=None):
@@ -381,9 +391,8 @@ def prepare_package(package, destination, controls):
     package = package.resolve()
     if not package.is_file() or package.stat().st_size != controls["debSizeBytes"]:
         raise ValueError("Debian package does not match the pinned Desktop release")
-    with package.open("rb") as archive:
-        if hashlib.file_digest(archive, "sha256").hexdigest() != controls["debSHA256"]:
-            raise ValueError("Debian package does not match the pinned Desktop release")
+    if _sha256_file(package) != controls["debSHA256"]:
+        raise ValueError("Debian package does not match the pinned Desktop release")
     destination = destination.absolute()
     destination.mkdir(mode=0o700)
     try:
@@ -394,9 +403,8 @@ def prepare_package(package, destination, controls):
         if not executable.is_file() or executable.stat().st_mode & 0o111 == 0:
             raise ValueError("pinned Desktop executable is missing")
         resources = app / "resources/app"
-        with (resources / "out/bootstrap-fork.js").open("rb") as bootstrap:
-            if hashlib.file_digest(bootstrap, "sha256").hexdigest() != controls["bootstrapForkSHA256"]:
-                raise ValueError("bootstrap does not match the pinned Desktop release")
+        if _sha256_file(resources / "out/bootstrap-fork.js") != controls["bootstrapForkSHA256"]:
+            raise ValueError("bootstrap does not match the pinned Desktop release")
         expand_dependencies(resources, destination / "node-modules")
         write_profile(destination)
     except BaseException:
