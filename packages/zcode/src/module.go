@@ -374,10 +374,11 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	if native {
 		return owner.executeLane(ctx, call, stream, credentials, request, lane)
 	}
-	target, dispatch, gift, err := owner.giftRoute(ctx, call, stream, credentials, request.Model, trial, giftOnly)
+	route, err := owner.giftRoute(ctx, call, stream, credentials, request.Model, trial, giftOnly)
 	if err != nil {
 		return nil, err
 	}
+	target, dispatch, gift := route.model, route.account, route.gift
 	input, err := protocol.ReadObject(request.Body)
 	if err != nil || input["model"] != request.Model {
 		return nil, invalid("Messages body does not match its selected model")
@@ -425,12 +426,6 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		outbound.Header.Set("X-Query-Id", query)
 	}
 	var response *http.Response
-	workflowAccepted := gift && !trial && !giftOnly && credentials.Kind != "start"
-	if workflowAccepted {
-		if err := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: call.Scope.Operation}); err != nil {
-			return nil, err
-		}
-	}
 	if dispatch.Kind == "start" {
 		var release func()
 		response, release, err = owner.startDispatch(ctx, stream, dispatch, outbound, proxy.URL)
@@ -438,6 +433,13 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 			defer release()
 		}
 	} else {
+		if route.requiresPaidQuota {
+			if handoff, err := owner.verifyPaidFallbackAdmission(ctx, call, stream, credentials); err != nil {
+				return nil, err
+			} else if handoff != nil {
+				return *handoff, nil
+			}
+		}
 		response, err = owner.paidDispatch(ctx, stream, proxy.URL, outbound)
 	}
 	if err != nil {
@@ -446,7 +448,7 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		}
 		var timeout startQueueTimeout
 		if errors.As(err, &timeout) {
-			return timeout.result(workflowAccepted), nil
+			return timeout.result(), nil
 		}
 		var failure *sdk.Error
 		if errors.As(err, &failure) {
@@ -463,17 +465,15 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		gift = !paid
 	}
 	defer response.Body.Close()
-	if !workflowAccepted {
-		refusal, err := owner.finalRefusal(response, request.Model, gift)
-		if err != nil {
-			return nil, err
-		}
-		if refusal != nil {
-			return *refusal, nil
-		}
-		if err := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: call.Scope.Operation}); err != nil {
-			return nil, err
-		}
+	refusal, err := owner.finalRefusal(response, request.Model, gift)
+	if err != nil {
+		return nil, err
+	}
+	if refusal != nil {
+		return *refusal, nil
+	}
+	if err := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: call.Scope.Operation}); err != nil {
+		return nil, err
 	}
 	replyModel := ""
 	if gift && credentials.Kind != "start" {

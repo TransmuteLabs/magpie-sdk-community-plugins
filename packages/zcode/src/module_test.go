@@ -105,6 +105,12 @@ func (value *harness) call(method string, scope sdk.Scope, params any, auth json
 	if err := value.send(sdk.Frame{Kind: sdk.KindCall, ID: id, Method: method, Scope: scope, Params: raw(params), Auth: auth}); err != nil {
 		value.t.Fatal(err)
 	}
+	return value.readCall(scope)
+}
+
+func (value *harness) readCall(scope sdk.Scope) (sdk.Frame, []byte) {
+	value.t.Helper()
+	id := scope.Operation
 	var body []byte
 	callAccepted := false
 	for {

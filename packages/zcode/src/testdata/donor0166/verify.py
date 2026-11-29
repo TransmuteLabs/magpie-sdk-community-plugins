@@ -93,9 +93,9 @@ def main():
     elif args.stage == "causal":
         mutations = [
             ("start-bypass", "gift.go",
-             'if !trial && !giftOnly && account.Kind != "start" && !state.freeFirst {',
-             'if account.Kind == "start" { return model, account, true, nil }; '
-             'if !trial && !giftOnly && account.Kind != "start" && !state.freeFirst {',
+             'if !strict && !state.freeFirst {',
+             'if account.Kind == "start" { return giftRouteSelection{model: model, account: account, gift: true}, nil }; '
+             'if !strict && !state.freeFirst {',
              "^TestDonor0166ManualStart", "manual gift-only Start sent"),
             ("no-requeue", "start_guard.go", "if !requeue || turn >= 4 {",
              "if true || !requeue || turn >= 4 {", "^TestDonor0166StartBeside",

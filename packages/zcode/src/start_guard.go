@@ -107,13 +107,7 @@ func (timeout startQueueTimeout) Error() string {
 	return "ZCode Start " + string(timeout) + " queue timed out before dispatch"
 }
 
-func (timeout startQueueTimeout) result(workflowAccepted bool) sdk.ExecuteResult {
-	const retryAfter = "5"
-	if workflowAccepted {
-		// The accepted receipt still fences replay of the enclosing gift workflow.
-		return sdk.ExecuteResult{Status: http.StatusTooManyRequests, Outcome: "completed",
-			Headers: http.Header{"Retry-After": {retryAfter}}}
-	}
+func (timeout startQueueTimeout) result() sdk.ExecuteResult {
 	return sdk.HandoffExecution("start-messages", "zcode-start-queue-timeout", timeout.Error(), new(int64(5000)))
 }
 

@@ -209,11 +209,8 @@ func (owner *module) readUsage(ctx context.Context, call sdk.Call, stream *sdk.S
 				if window.Aside {
 					continue
 				}
-				for name, model := range gift.Declared {
+				for _, model := range gift.Declared {
 					window.NotModels = append(window.NotModels, model+"-Trial")
-					if freeFirst && gift.Models[name] && !giftRest[name] {
-						window.NotModels = append(window.NotModels, model)
-					}
 				}
 			}
 			for _, window := range gift.Windows {
@@ -309,6 +306,41 @@ func (owner *module) readPaidUsage(ctx context.Context, stream *sdk.Stream, acco
 		}
 	}
 	return report, nil
+}
+
+func paidUsageConfirmed(report sdk.UsageResult) bool {
+	if report.Error != "" {
+		return false
+	}
+	confirmed := false
+	for _, window := range report.Windows {
+		if window.Aside {
+			continue
+		}
+		// Used is the authoritative percentage; Limit retains raw capacity in
+		// the full module and can be absent for percentage-only observations.
+		if window.Unknown || window.Error != "" || window.Used >= 100 {
+			return false
+		}
+		confirmed = true
+	}
+	return confirmed
+}
+
+func (owner *module) verifyPaidFallbackAdmission(ctx context.Context, call sdk.Call, stream *sdk.Stream, account Credentials) (*sdk.ExecuteResult, error) {
+	report, readErr := owner.paidFallbackUsage(ctx, call, stream, account)
+	if readErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		handoff := sdk.HandoffExecution("paid-messages", "zcode-paid-unavailable", "ZCode paid fallback has no confirmed available quota", nil)
+		return &handoff, nil
+	}
+	if !paidUsageConfirmed(report) {
+		handoff := sdk.HandoffExecution("paid-messages", "zcode-paid-unavailable", "ZCode paid fallback has no confirmed available quota", nil)
+		return &handoff, nil
+	}
+	return nil, nil
 }
 
 func invalidateUsage(ctx context.Context, stream *sdk.Stream) error {

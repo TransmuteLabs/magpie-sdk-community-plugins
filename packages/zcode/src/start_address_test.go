@@ -237,7 +237,7 @@ func TestDonor0168ForcedTrialAndManualStartNeverBypassToPaid(t *testing.T) {
 	}
 }
 
-func TestDonor0168AcceptedGiftQueueTimeoutKeepsReplayFence(t *testing.T) {
+func TestDonor0168GiftQueueTimeoutHandsOffBeforeAcceptance(t *testing.T) {
 	fixture, server := newGiftFixture(t, `{"type":"message","content":[]}`, http.StatusOK)
 	account := giftAccount()
 	options := endpointOptions(server)
@@ -270,15 +270,17 @@ func TestDonor0168AcceptedGiftQueueTimeoutKeepsReplayFence(t *testing.T) {
 		}
 	}
 	frame, _ := harness.call(sdk.MethodProviderExecute, scope(account), giftRequest("GLM-5.3"), raw(account))
-	if startProxies != 2 || !harness.accepted.Load() || fixture.start.Load() != 0 || fixture.paid.Load() != 0 || len(harness.recoveries) != 0 {
-		t.Fatalf("accepted gift did not time out before dispatch: proxies=%d accepted=%t start=%d paid=%d recoveries=%d error=%+v",
+	if startProxies != 2 || harness.accepted.Load() || fixture.start.Load() != 0 || fixture.paid.Load() != 0 || len(harness.recoveries) != 0 {
+		t.Fatalf("pre-dispatch gift queue timeout emitted acceptance or sent upstream: proxies=%d accepted=%t start=%d paid=%d recoveries=%d error=%+v",
 			startProxies, harness.accepted.Load(), fixture.start.Load(), fixture.paid.Load(), len(harness.recoveries), frame.Error)
 	}
 	var result sdk.ExecuteResult
 	if err := json.Unmarshal(frame.Result, &result); frame.Error != nil || err != nil ||
-		result.Outcome != "completed" || result.Refusal != nil ||
-		result.Status != http.StatusTooManyRequests || result.Headers.Get("Retry-After") != "5" {
-		t.Fatalf("accepted gift lost its queue result or admitted replay: result=%+v frame error=%+v decode error=%v", result, frame.Error, err)
+		result.Outcome != "not-started" || result.Refusal == nil ||
+		result.Status != http.StatusTooManyRequests || result.Refusal.Step != "start-messages" ||
+		result.Refusal.Evidence != "rejected-before-effect" || result.Refusal.Facts.Phase != "admission" ||
+		result.Refusal.Facts.RetryAfterMS == nil || *result.Refusal.Facts.RetryAfterMS != 5000 {
+		t.Fatalf("pre-dispatch gift queue timeout did not hand off cleanly: result=%+v frame error=%+v decode error=%v", result, frame.Error, err)
 	}
 }
 

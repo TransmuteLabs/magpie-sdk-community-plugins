@@ -139,57 +139,73 @@ func appendGiftModels(result, catalog []sdk.Model, gift startAvailability, alias
 	return result
 }
 
-func (owner *module) giftRoute(ctx context.Context, call sdk.Call, stream *sdk.Stream, account Credentials, model string, trial, giftOnly bool) (string, Credentials, bool, error) {
+type giftRouteSelection struct {
+	model             string
+	account           Credentials
+	gift              bool
+	requiresPaidQuota bool
+}
+
+func (owner *module) giftRoute(ctx context.Context, call sdk.Call, stream *sdk.Stream, account Credentials, model string, trial, giftOnly bool) (giftRouteSelection, error) {
 	state, err := currentInstance(ctx)
 	if err != nil {
-		return "", account, false, err
+		return giftRouteSelection{}, err
 	}
-	if !trial && !giftOnly && account.Kind != "start" && !state.freeFirst {
-		return model, account, false, nil
+	paid := giftRouteSelection{model: model, account: account}
+	strict := trial || giftOnly || account.Kind == "start"
+	if !strict && !state.freeFirst {
+		return paid, nil
 	}
 	if !giftSession(account, owner.options.Now()) {
-		if trial || giftOnly || account.Kind == "start" {
-			return "", account, false, unsupported("Trial models require the selected account's unexpired ZCode session")
+		if strict {
+			return giftRouteSelection{}, unsupported("Trial models require the selected account's unexpired ZCode session")
 		}
-		return model, account, false, nil
+		paid.requiresPaidQuota = owner.giftRested(ctx, account, model, false)
+		return paid, nil
 	}
 	gift, err := owner.startEntitlement(ctx, stream, account, false)
 	if err != nil {
 		if trial {
-			return "", account, false, owner.missingTrial(ctx, call, stream, account)
+			return giftRouteSelection{}, owner.missingTrial(ctx, call, stream, account)
 		}
-		if giftOnly || account.Kind == "start" {
-			return "", account, false, err
+		if strict {
+			return giftRouteSelection{}, err
 		}
-		return model, account, false, nil
+		paid.requiresPaidQuota = owner.giftRested(ctx, account, model, false)
+		return paid, nil
 	}
 	name := strings.ToLower(model)
 	if trial {
 		name = strings.TrimSuffix(name, "-trial")
 	}
 	raw, declared := gift.Declared[name]
-	if !declared || !gift.Models[name] || owner.giftRested(ctx, account, raw, false) {
+	ready := declared && gift.Models[name]
+	rested := (ready || !strict) && owner.giftRested(ctx, account, name, false)
+	if !ready || rested {
 		if trial && !declared {
-			return "", account, false, owner.missingTrial(ctx, call, stream, account)
+			return giftRouteSelection{}, owner.missingTrial(ctx, call, stream, account)
 		}
-		if trial || giftOnly || account.Kind == "start" {
-			return "", account, false, &sdk.Error{Code: "rate_limit_error",
+		if strict {
+			return giftRouteSelection{}, &sdk.Error{Code: "rate_limit_error",
 				Message: "The selected Trial model has no confirmed spendable gift quota", Outcome: "not-started"}
 		}
-		return model, account, false, nil
+		// The rest may expire while this already selected paid route is prepared.
+		paid.requiresPaidQuota = rested
+		return paid, nil
 	}
-	if !trial && !giftOnly && account.Kind != "start" {
+	if !strict {
 		held, err := owner.giftStartBlocked(ctx, stream, &account)
 		if err != nil {
-			return "", account, false, err
+			return giftRouteSelection{}, err
 		}
 		if held {
-			return model, account, false, nil
+			paid.requiresPaidQuota = owner.giftRested(ctx, account, model, false)
+			return paid, nil
 		}
 	}
 	dispatch := Credentials{Site: account.Site, Kind: "start", UserID: account.UserID,
 		Device: account.Device, SessionToken: account.SessionToken}
-	return raw, dispatch, true, nil
+	return giftRouteSelection{model: raw, account: dispatch, gift: true}, nil
 }
 
 func (owner *module) giftRouteHeld(ctx context.Context, stream *sdk.Stream) (bool, error) {
@@ -285,22 +301,7 @@ func (owner *module) giftFallback(ctx context.Context, call sdk.Call, stream *sd
 		return response, false, nil
 	}
 	report, err := owner.paidFallbackUsage(ctx, call, stream, account)
-	if err != nil || report.Error != "" {
-		return response, false, nil
-	}
-	confirmed := false
-	for _, window := range report.Windows {
-		if window.Aside {
-			continue
-		}
-		// Used is the authoritative percentage; Limit retains raw capacity in
-		// the full module and can be absent for percentage-only observations.
-		if window.Unknown || window.Error != "" || window.Used >= 100 {
-			return response, false, nil
-		}
-		confirmed = true
-	}
-	if !confirmed {
+	if err != nil || !paidUsageConfirmed(report) {
 		return response, false, nil
 	}
 	endpoint := owner.options.Endpoints.forAccount(account)
