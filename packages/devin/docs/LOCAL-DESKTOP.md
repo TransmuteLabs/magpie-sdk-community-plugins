@@ -161,7 +161,8 @@ install the signed Devin 3.15.14 app in `/Applications/Devin.app`. The
 launcher requires Python 3.9 or later on the macOS app's PATH. In Magpie,
 open **Agents**, connect **Devin Desktop**, then choose **Open**.
 Connect prepares a separate profile and stores its gateway and local session
-keys in a private launcher file. On first Open, the loopback portal enrolls
+keys in a private launcher file. The preparer keeps Python bytecode caches
+out of the installed SDK package. On first Open, the loopback portal enrolls
 the local profile as **Magpie Local**. Subsequent launches use the session
 saved by Devin. The catalog follows the profile's key policy in Magpie.
 Open refreshes the gateway credential after key rotation. Disconnect

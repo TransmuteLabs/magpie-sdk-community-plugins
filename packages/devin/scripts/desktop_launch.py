@@ -738,7 +738,9 @@ def _load_prepare_desktop():
     module = importlib.util.module_from_spec(spec)
     sys.modules["_devin_prepare_desktop"] = module
     try:
-        spec.loader.exec_module(module)
+        # Connect and Open must leave the installed SDK package unchanged.
+        # The ordinary source loader writes __pycache__ beside this file.
+        exec(compile(sibling.read_bytes(), str(sibling), "exec", dont_inherit=True), module.__dict__)
     except BaseException:
         sys.modules.pop("_devin_prepare_desktop", None)
         raise

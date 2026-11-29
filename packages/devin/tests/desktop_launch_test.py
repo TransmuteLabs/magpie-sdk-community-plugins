@@ -906,6 +906,26 @@ class DarwinManagedProfilePreparerAndOpenTest(unittest.TestCase):
         cfg.chmod(mode)
         return cfg
 
+    def test_managed_preparer_load_leaves_installed_package_unchanged(self):
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            package, _, _, launcher = self._make_packaged_launcher("pkg-no-bytecode")
+        sys.modules.pop("_devin_prepare_desktop")
+
+        def inventory():
+            return {
+                path.relative_to(package): path.read_bytes() if path.is_file() else None
+                for path in package.rglob("*")
+            }
+
+        before = inventory()
+        with mock.patch.object(sys, "dont_write_bytecode", False):
+            prepare = launcher._load_prepare_desktop()
+
+        self.assertEqual(Path(prepare.__file__), package / "prepare_desktop.py")
+        after = inventory()
+        self.assertEqual(sorted(str(path) for path in after.keys() - before.keys()), [])
+        self.assertEqual(after, before)
+
     def test_prepare_managed_profile_creates_and_revalidates_preserving_enrolled_history(self):
         _, _, _, packaged = self._make_packaged_launcher("pkg-prep")
         self.assertEqual(DEFAULT_DARWIN_APP, Path("/Applications/Devin.app"))
