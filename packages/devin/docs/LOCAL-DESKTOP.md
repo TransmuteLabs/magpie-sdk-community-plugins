@@ -1,7 +1,8 @@
-# Devin Desktop: isolated Linux development profile
+# Devin Desktop through Magpie
 
-Use this setup for a private development profile, not for an installed
-Desktop app or an existing profile. The current verified combination is
+Connect on macOS creates a separate profile and launches the installed signed
+client. The Linux development setup below also uses a separate profile. The
+verified Linux combination is
 Linux AMD64 Desktop `3.15.14`, SDK Devin `0.8.4` and Magpie `1b9af1e67`
 (receipt `00985250`). The provider and credentials were synthetic.
 There is no vendor proxy, ACP endpoint, cloud agent, token migration or
@@ -69,15 +70,14 @@ The separate GUI receipt is the evidence for Desktop itself.
 
 ## Prepare the private profile
 
-Build the optional Linux AMD64 or macOS Apple Silicon (`darwin/arm64`) kit from the SDK workspace
+Build the optional Linux AMD64 kit from the SDK workspace
 with `python3 packages/devin/scripts/build.py --desktop-development --sdk
 /path/to/magpie --output /path/to/new/devin`. It adds `desktop-portal`,
 `prepare_desktop.py`, `devin-desktop-magpie` (installed from
 `scripts/desktop_launch.py`), this guide and the optional `devin-desktop`
 agent descriptor (in both the native handshake and `magpie-plugin.json`) to
-the usual complete distribution. The default build without
-`--desktop-development` keeps `devin-native` only and does not ship these
-Desktop devkit files.
+the usual complete distribution. On macOS arm64 these files ship in the
+standard package and the agent uses a managed profile.
 
 1. Take the official Linux AMD64 Desktop `3.15.14` Debian package with
    SHA-256 `74a70c939d1d4f43ade7b73ceafb0bf94ac18ded3b3865367a492e4bfa041141`.
@@ -156,8 +156,8 @@ Desktop devkit files.
 
 ### macOS Apple Silicon (`darwin/arm64`) private profile
 
-With the Desktop SDK distribution and a Magpie host supporting SDK 1.23,
-install the signed Devin 3.15.14 app in `/Applications/Devin.app`. The
+With the standard macOS arm64 SDK distribution and a Magpie host supporting
+SDK 1.23, install the signed Devin 3.15.14 app in `/Applications/Devin.app`. The
 launcher requires Python 3.9 or later on the macOS app's PATH. In Magpie,
 open **Agents**, connect **Devin Desktop**, then choose **Open**.
 Connect prepares a separate profile and stores its gateway and local session

@@ -510,7 +510,7 @@ class DistributionTests(unittest.TestCase):
             {key: value for key, value in base_manifest.items() if key != "agents"},
         )
 
-    def test_desktop_development_supports_darwin_arm64_and_rejects_unsupported_targets(self):
+    def test_standard_darwin_build_includes_managed_desktop(self):
         with tempfile.TemporaryDirectory(prefix="devin-darwin-build-") as temporary:
             root = Path(temporary)
             sdk = root / "sdk"
@@ -519,8 +519,9 @@ class DistributionTests(unittest.TestCase):
             destination = root / "dist-darwin"
             with mock.patch("subprocess.check_output", return_value=json.dumps({
                 "GOOS": "darwin", "GOARCH": "arm64", "CGO_ENABLED": "1",
-            })), mock.patch("subprocess.run") as compile_native:
-                build(destination, sdk=sdk, desktop_development=True)
+            })), mock.patch("subprocess.run") as compile_native, \
+                    mock.patch.object(sys, "argv", ["build.py", "--output", str(destination), "--sdk", str(sdk)]):
+                runpy.run_path(str(PACKAGE / "scripts/build.py"), run_name="__main__")
             self.assertEqual(compile_native.call_count, 2)
             native_cmd = compile_native.call_args_list[0].args[0]
             portal_cmd = compile_native.call_args_list[1].args[0]
@@ -543,6 +544,12 @@ class DistributionTests(unittest.TestCase):
                 (PACKAGE / "scripts/prepare_desktop.py").read_bytes(),
             )
 
+    def test_desktop_development_rejects_unsupported_targets(self):
+        with tempfile.TemporaryDirectory(prefix="devin-unsupported-build-") as temporary:
+            root = Path(temporary)
+            sdk = root / "sdk"
+            (sdk / "pkg/extension").mkdir(parents=True)
+            (sdk / "pkg/extension/contract.go").write_text("package extension\n")
             for goos, goarch in (("darwin", "amd64"), ("linux", "arm64"), ("windows", "amd64")):
                 with self.subTest(target=f"{goos}/{goarch}"):
                     rejected = root / f"dist-{goos}-{goarch}"

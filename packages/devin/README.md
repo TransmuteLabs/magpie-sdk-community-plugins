@@ -2,7 +2,9 @@
 
 One native `devin-inbound` **0.8.4** package provides Devin ingress, Chat and
 Messages execution, account sign-in, models, usage, agent bootstrap and
-account-managed bundle lookup. Requires SDK API **1.16**, `final-retry-settings`,
+account-managed bundle lookup. The standard macOS arm64 build also includes
+Devin Desktop and requires SDK API **1.23**. Other standard builds require
+SDK API **1.16**. The package requires `final-retry-settings`,
 `provider-signin`, `provider-saved-signin` and native ABI **1**. Paid cache keepalive remains off
 by default. The package has no community runtime dependencies.
 
@@ -45,11 +47,16 @@ checkout. `--paired-only` (0.5.1/API 1.12) builds the provider without agent
 wiring and requires the same sign-in capabilities. `--inbound-only`
 (0.2.0/API 1.1) builds the codec-only variant. `--agent` aliases the default.
 
-### Local Desktop portal (development)
+### Devin Desktop through Magpie
 
-`src/cmd/desktop-portal` and the optional `devin-desktop` launcher are part
-of the separate Linux AMD64 Desktop devkit, not the default native
-distribution. For the complete Linux AMD64 package with the portal, profile
+With the standard macOS arm64 package and signed Devin Desktop 3.15.14
+installed at `/Applications/Devin.app`, open **Agents → Devin Desktop** in
+Magpie, choose **Connect**, then **Open**. Magpie prepares a separate profile,
+signs it in as Magpie Local and supplies the chat catalog allowed by the
+profile's Magpie key. The same profile and history are used on later opens.
+See [macOS setup and verified versions](docs/LOCAL-DESKTOP.md#macos-apple-silicon-darwinarm64-private-profile).
+
+For the Linux AMD64 development package with the portal, profile
 prep tool, `devin-desktop-magpie` supervisor script (installed from
 `scripts/desktop_launch.py`) and `devin-desktop` agent descriptor, build on
 isolated usbox:
@@ -58,7 +65,7 @@ isolated usbox:
 python3 packages/devin/scripts/build.py --desktop-development --sdk /path/to/magpie --output /path/to/new/devin
 ```
 
-The default build without `--desktop-development` keeps `devin-native` only.
+The default Linux build includes `devin-native` only.
 Add the devkit directory to `PATH` in the environment that starts the
 private Magpie UI and in the shell that runs `magpie devin-desktop run`. If you
 symlink the supervisor into `$HOME/.local/bin`, include that directory on both

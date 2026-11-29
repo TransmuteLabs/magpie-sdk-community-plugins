@@ -38,9 +38,10 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
             raise SystemExit(
                 "Desktop development requires the complete linux/amd64 or darwin/arm64 distribution"
             )
-        if desktop_development:
+        include_desktop = desktop_development or (platform == "darwin/arm64" and agent and not inbound_only)
+        if include_desktop:
             if supervisor_source.is_symlink() or not supervisor_source.is_file():
-                raise SystemExit("Desktop development requires " + DESKTOP_SUPERVISOR)
+                raise SystemExit("Desktop distribution requires " + DESKTOP_SUPERVISOR)
             desktop_agent = json.loads((source / DESKTOP_AGENT).read_text())
             if target["GOOS"] != "darwin":
                 del desktop_agent["launch"]["managedProfile"]
@@ -53,11 +54,11 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
             manifest["agents"] = [*agents, desktop_agent]
         suffix = {"darwin": ".dylib", "windows": ".dll"}.get(target["GOOS"], ".so")
         destination = Path(destination).resolve()
-        destination.mkdir(parents=True, exist_ok=not desktop_development)
+        destination.mkdir(parents=True, exist_ok=not include_desktop)
         entry = "plugin" + suffix
         native_entry = (
             "./cmd/native-inbound" if inbound_only
-            else "./cmd/native-agent-desktop" if desktop_development
+            else "./cmd/native-agent-desktop" if include_desktop
             else "./cmd/native-agent" if agent
             else "./cmd/native"
         )
@@ -66,7 +67,7 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
             "-o", str(destination / entry),
             native_entry,
         ], cwd=source, env=env, check=True)
-        if desktop_development:
+        if include_desktop:
             subprocess.run([
                 "go", "build", "-mod=readonly", "-trimpath",
                 "-o", str(destination / "desktop-portal"), "./cmd/desktop-portal",
@@ -84,7 +85,7 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
                  "docs/history/DOMAIN-COMPLETION-EVIDENCE.md"):
         (destination / Path(name).name).write_bytes((PACKAGE / name).read_bytes())
     (destination / "source-lock.json").write_text(json.dumps(provenance, indent=2) + "\n")
-    if desktop_development:
+    if include_desktop:
         for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py",
                      "scripts/desktop_enroll.json", "scripts/desktop_enroll.js"):
             (destination / Path(name).name).write_bytes((PACKAGE / name).read_bytes())
@@ -100,7 +101,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--desktop-development", action="store_true",
-                        help="also package the private Desktop profile tools")
+                        help="include Desktop on Linux amd64 (included by default on macOS arm64)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inbound-only", action="store_true")
     mode.add_argument("--paired-only", action="store_true")

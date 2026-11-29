@@ -981,6 +981,7 @@
       "command": "python3 scripts/build.py --output DISTRIBUTION",
       "alias": "--agent",
       "surface": "one native module includes inbound, outbound, request-policy, agent, auth, model, usage/Facts/diagnostics, finite bootstrap and default-off paid fresh-account cache tasks",
+      "darwinArm64": {"entrypoint": "./cmd/native-agent-desktop", "sdkMinimum": "1.23", "desktopManifest": "src/desktop-agent.json"},
       "compatibility": {"--paired-only": "src/magpie-plugin.json", "--inbound-only": "src/magpie-inbound.json"},
       "sourceConstructors": "New/NewModule retain paired compatibility; standard packaged runtime registers NewAgent",
       "testedPlatform": "linux/amd64",
@@ -994,7 +995,7 @@
         "evidence": "usbox:/tmp/magpie-devin-default.S2EoN3BM/green-r2",
         "state": "earlier full0.7 package passed nine installed fixtures including paired24, agent/bootstrap/cold CLI, Messages/history/Facts, no-op/held read and real transitions; these are not new API9 paid-task proofs"
       },
-      "state": "0.8.4/API1.16 with final-retry-settings is the default artifact. 0.8.4 and paired 0.5.1 require provider-signin and provider-saved-signin. Inbound 0.2 retains API1.1. The library hashes and policy receipts above document earlier builds."
+      "state": "0.8.4 with final-retry-settings uses API1.23 with managed Desktop on macOS arm64 and API1.16 on the other standard builds. 0.8.4 and paired 0.5.1 require provider-signin and provider-saved-signin. Inbound 0.2 retains API1.1. The library hashes and policy receipts above document earlier builds."
     },
     "variants": [
       {"manifest": "src/magpie-plugin.json", "version": "0.5.1", "sdkMinimum": "1.12", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "request-policy", "provider-signin", "provider-saved-signin"], "surface": "explicit --paired-only artifact: paired native ingress, Chat and scoped Messages, Providers sign-in, models/usage/Facts/diagnostics and request policy"},
