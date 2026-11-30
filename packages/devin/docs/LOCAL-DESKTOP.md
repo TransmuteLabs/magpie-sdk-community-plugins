@@ -156,18 +156,21 @@ standard package and the agent uses a managed profile.
 
 ### macOS Apple Silicon (`darwin/arm64`) existing profile
 
-The standard macOS arm64 distribution requires Magpie SDK 1.25 and the
-signed Stable app at `/Applications/Devin.app`. If Magpie still owns an
-earlier separate Desktop profile, disconnect that binding first so the
-new declaration can take ownership. The old profile stays on disk.
+The macOS arm64 integration was checked with Magpie SDK 1.25 and signed
+Devin Desktop Stable 3.15.14 at `/Applications/Devin.app`. It preserves the
+existing Devin Local chat identifier, workspace and history in the registry
+fixture. Choosing a Magpie group in the existing chat's standard model
+picker and completing a turn through it remain unverified.
 
-In Magpie **Agents**, connect **Devin Desktop**, then quit and reopen the
-ordinary Devin Desktop application. Open the existing Devin Local chat.
 The [documented local ACP registry](https://docs.devin.ai/desktop/acp.md#local-registry-config)
 selects the packaged launcher for the existing `devin-cli` identity. The
 launcher starts the signed bundled executable with the inherited session
 directories and an independent loopback key. Magpie's gateway key stays
-in the launcher environment. The catalog follows that gateway key's policy.
+in the launcher environment and scopes the catalog returned by the portal.
+Desktop classifies `devin-cli` as Devin Local and filters its model picker
+against the signed-in Desktop account catalog. In the signed-in fixture this
+removed the Magpie group before a turn could be sent. That Desktop catalog
+comes from the app's own account status, independently of the CLI credential file.
 
 An existing standalone Devin `credentials.toml` is moved to a private
 backup directory beside it while the local agent uses the loopback portal.
@@ -175,7 +178,9 @@ A separate lease process restores the file after the final agent exits, even
 if its launcher was terminated. Disconnect restores the prior local registry
 entry, revokes the Magpie key and recovers a parked file once no agent holds
 it. A newer sign-in and the original backup both remain available if they
-conflict. Reopen Desktop for the restored registry to take effect.
+conflict. If the binding is active, use **Agents → Devin Desktop →
+Disconnect** in Magpie and reopen Desktop for the restored registry to
+take effect.
 If Magpie reports that local sign-in still needs recovery, the backup is
 `.magpie-desktop-signin/credentials.toml` under Devin's data directory.
 The packaged `desktop-portal --magpie-mode desktop-signin-recover` retries the
