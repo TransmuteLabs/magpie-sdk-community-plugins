@@ -391,8 +391,27 @@ type NativeFrame struct {
 	Failed    bool
 }
 
+type nativeStreamError struct {
+	phase string
+	cause error
+}
+
+func (err *nativeStreamError) Error() string { return err.cause.Error() }
+func (err *nativeStreamError) Unwrap() error { return err.cause }
+
+// NativeStreamFailurePhase returns the local processing phase of a raw stream failure.
+func NativeStreamFailurePhase(err error) string {
+	var failure *nativeStreamError
+	if errors.As(err, &failure) {
+		return failure.phase
+	}
+	return ""
+}
+
 func ReadNativeRawStream(ctx context.Context, reader interface{ Read([]byte) (int, error) }, gzipAllowed bool, emit func(NativeFrame) error) (NativeSummary, error) {
 	var result NativeSummary
+	var textEnd chatTextEnd
+	textEndValid := true
 	said, tools := false, false
 	seen := false
 	for {
@@ -404,34 +423,41 @@ func ReadNativeRawStream(ctx context.Context, reader interface{ Read([]byte) (in
 			if ctx.Err() != nil {
 				return result, ctx.Err()
 			}
-			return result, err
+			phase := "native.frame"
+			if err == io.EOF {
+				phase = "native.missing_terminal"
+			}
+			return result, &nativeStreamError{phase, err}
 		}
 		if flags&2 == 0 {
 			seen = true
 			fields, err := nativeResponseFields(payload)
 			if err != nil {
-				return result, err
+				return result, &nativeStreamError{"native.message", err}
 			}
 			content := fields.text(3) != "" || fields.text(9) != "" || len(fields[6]) != 0 ||
 				fields.number(8) != 0 || fields.number(11) != 0
 			if result.Stop != 0 && content {
-				return result, &NativeError{Code: "data_loss"}
+				return result, &nativeStreamError{"native.sequence", &NativeError{Code: "data_loss"}}
 			}
 			if fields.number(5) != 0 {
 				if result.Stop != 0 && fields.number(5) != result.Stop {
-					return result, &NativeError{Code: "data_loss"}
+					return result, &nativeStreamError{"native.sequence", &NativeError{Code: "data_loss"}}
 				}
 				result.Stop = fields.number(5)
 			}
 			metrics, err := nativeMetrics(fields)
 			if err != nil {
-				return result, err
+				return result, &nativeStreamError{"native.metrics", err}
 			}
 			result.Merge(metrics)
 			said = said || content
 			tools = tools || len(fields[6]) != 0
-			if err := emit(NativeFrame{Payload: payload, Finishing: result.Stop != 0}); err != nil {
-				return result, err
+			if result.Stop == 0 && textEndValid {
+				textEndValid = textEnd.observe(fields, metrics.nativeTokenPair) == nil
+			}
+			if err := emit(NativeFrame{Payload: payload, Finishing: result.Stop != 0 || textEnd.marked}); err != nil {
+				return result, &nativeStreamError{"native.delivery", err}
 			}
 			continue
 		}
@@ -445,11 +471,11 @@ func ReadNativeRawStream(ctx context.Context, reader interface{ Read([]byte) (in
 			Metadata map[string][]string `json:"metadata"`
 		}
 		if strictJSON(payload, &end) != nil {
-			return result, &NativeError{Code: "data_loss"}
+			return result, &nativeStreamError{"native.terminal", &NativeError{Code: "data_loss"}}
 		}
 		if end.Error != nil && (end.Error.Code == "" || len(end.Error.Code) > 128 || strings.TrimSpace(end.Error.Code) != end.Error.Code ||
 			strings.ContainsAny(end.Error.Code, "\r\n\x00")) {
-			return result, &NativeError{Code: "data_loss"}
+			return result, &nativeStreamError{"native.terminal", &NativeError{Code: "data_loss"}}
 		}
 		var trailing [1]byte
 		count, tailErr := io.ReadFull(reader, trailing[:])
@@ -457,19 +483,23 @@ func ReadNativeRawStream(ctx context.Context, reader interface{ Read([]byte) (in
 			return result, ctx.Err()
 		}
 		if count != 0 || tailErr != io.EOF {
-			return result, &NativeError{Code: "data_loss"}
+			return result, &nativeStreamError{"native.terminal_tail", &NativeError{Code: "data_loss"}}
 		}
 		if end.Error == nil {
-			if err := nativeCompletion(result.Stop, said, tools); err != nil {
-				return result, err
+			if result.Stop == 0 && textEndValid && textEnd.complete(payload) {
+				result.ChatTextEnd = true
+			} else if err := nativeCompletion(result.Stop, said, tools); err != nil {
+				return result, &nativeStreamError{"native.completion", err}
 			}
 		}
 		if err := emit(NativeFrame{Flags: 2, Payload: payload, Finishing: true, Failed: end.Error != nil}); err != nil {
-			return result, err
+			return result, &nativeStreamError{"native.delivery", err}
 		}
 		if end.Error != nil {
 			failure := ParseResponseFailure(payload, true)
-			return result, &NativeError{Code: end.Error.Code, Failure: failure, BeforeEffect: !seen && failure.RejectsBeforeEffect()}
+			return result, &nativeStreamError{"native.remote_error", &NativeError{
+				Code: end.Error.Code, Failure: failure, BeforeEffect: !seen && failure.RejectsBeforeEffect(),
+			}}
 		}
 		return result, nil
 	}

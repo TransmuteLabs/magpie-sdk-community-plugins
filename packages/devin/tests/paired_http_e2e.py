@@ -26,6 +26,13 @@ SELECTED_KEY = "synthetic-selected-devin-key"
 MODEL = "fixture-model"
 
 
+def captured_zero_token_dimension():
+    dimension = (text_field(1, "Cached Input Tokens") + text_field(3, "tokens")
+                 + text_field(4, "display"))
+    metric = text_field(4, dimension) + text_field(5, "cached_input_tokens")
+    return text_field(28, text_field(1, "Token Usage") + text_field(2, metric))
+
+
 def invalid_native_streams():
     content = text_field(3, "rejected completion")
     complete = content + number_field(5, 2)
@@ -77,9 +84,11 @@ class VendorHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def reply(self, content_type, body, status=200):
+    def reply(self, content_type, body, status=200, encoding=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if encoding:
+            self.send_header("Connect-Content-Encoding", encoding)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -135,6 +144,34 @@ class VendorHandler(BaseHTTPRequestHandler):
                     self.reply("application/connect+proto",
                                b"".join(data_frame(part) for part in parts) + b"\2\0\0\0\2{}")
                     return
+            if b"native-final-answer-marker" in text:
+                answer = data_frame(text_field(3, "marker answer"))
+                marker = data_frame(text_field(25, "final_answer"))
+                signature = data_frame(text_field(10, "marker-fixture-signature")
+                                       + text_field(21, "synthetic-native-format") + text_field(23, MODEL))
+                usage = data_frame(text_field(7, number_field(2, 17) + number_field(3, 0)))
+                end = gzip.compress(b"{}", mtime=0)
+                envelope = b"\3" + struct.pack(">I", len(end)) + end
+                self.reply("application/connect+proto", answer + marker + signature + usage + envelope,
+                           encoding="gzip")
+                return
+            if b"native-truncated-tool-terminal" in text:
+                tool = text_field(6, text_field(1, "native id") + text_field(2, "read_file")
+                                  + text_field(3, '{"path":"a"}'))
+                stop = number_field(5, 10) + text_field(7, number_field(2, 17) + number_field(3, 0))
+                self.reply("application/connect+proto", data_frame(tool) + data_frame(stop) + b"\2\0\0\0\2{")
+                return
+            if b"native-tool-zero-dimension" in text:
+                tool = text_field(6, text_field(1, "native id") + text_field(2, "read_file")
+                                  + text_field(3, '{"path":"a"}'))
+                usage = text_field(7, number_field(2, 17) + number_field(3, 1))
+                parts = (tool, number_field(5, 10) + usage, usage, captured_zero_token_dimension())
+                wire = bytearray()
+                for flag, part in [(1, value) for value in parts] + [(3, b"{}")]:
+                    compressed = gzip.compress(part, mtime=0)
+                    wire += struct.pack(">BI", flag, len(compressed)) + compressed
+                self.reply("application/connect+proto", bytes(wire), encoding="gzip")
+                return
             if b"native-tools-reply" in text:
                 first = text_field(6, text_field(1, "native id") + text_field(2, "read_file")
                                    + text_field(3, '{"path":'))
@@ -163,9 +200,14 @@ class VendorHandler(BaseHTTPRequestHandler):
                     try:
                         self.wfile.write(data_frame(text_field(3, "started")))
                         self.wfile.flush()
-                        while not self.server.stop.wait(0.05):
-                            self.wfile.write(data_frame(text_field(3, ".")))
-                            self.wfile.flush()
+                        self.connection.settimeout(0.2)
+                        while not self.server.stop.is_set():
+                            try:
+                                require(self.connection.recv(1) == b"", "unexpected pipelined fixture request")
+                            except socket.timeout:
+                                continue
+                            self.server.cancelled[kind].set()
+                            break
                     except (OSError, ConnectionError):
                         self.server.cancelled[kind].set()
                     finally:
@@ -438,6 +480,50 @@ def run(magpie, distribution, artifacts, generation_mode="live"):
         require(status == 200 and emitted_text(terminal(body)) == b"native outbound answer",
                 "native tool history did not execute")
         checks.append("raw native tool fragments and historical call/result IDs survive host translation")
+        before = vendor.count()
+        status, _, body = gateway.request(SERVICE + "GetChatMessage", chat(
+            "native-truncated-tool-terminal", model, extra=text_field(10, TOOL)))
+        messages = terminal(body, "data_loss")
+        require(status == 200 and any(message.get(6) for message in messages) and
+                not any(message.get(5) for message in messages) and vendor.count() == before + 1,
+                "truncated tool terminal was mistaken for success or retried")
+        log = (artifacts / "gateway.log").read_text()
+        require("code=devin.execute.failed phase=native.frame status=200" in log and
+                SELECTED_KEY not in log and CALLER_KEY not in log,
+                "host lost the truncated-frame phase or logged a fixture key")
+        checks.append("truncated native tool terminal records the local phase once and does not replay")
+        before = vendor.count()
+        status, _, body = gateway.request(SERVICE + "GetChatMessage", chat(
+            "native-tool-zero-dimension", model, extra=text_field(10, TOOL)))
+        frames = connect_frames(body)
+        require(status == 200 and frames[-1] == (2, b"{}"),
+                "captured zero token dimension aborted tool completion")
+        messages = terminal(body)
+        require(any(message.get(6) for message in messages)
+                and any(message.get(5) == [10] for message in messages)
+                and frames[-2] == (0, captured_zero_token_dimension())
+                and any(fields(message[7][0]) == {2: [17], 3: [1]} for message in messages if 7 in message)
+                and vendor.count() == before + 1, "tool reply or measured usage changed")
+        checks.append("tool completion retains the captured protobuf zero dimension and terminal")
+        before = vendor.count()
+        status, _, body = gateway.request(SERVICE + "GetChatMessage", chat("native-final-answer-marker", model))
+        frames = connect_frames(body)
+        require(status == 200 and frames[-1] == (2, b"{}"),
+                "captured final_answer sequence lost its success terminal")
+        messages = terminal(body)
+        require(emitted_text(messages) == b"marker answer" and
+                any(message.get(25) == [b"final_answer"] for message in messages) and
+                any(fields(message[7][0]) == {2: [17], 3: [0]} for message in messages if 7 in message) and
+                not any(message.get(5) for message in messages) and vendor.count() == before + 1,
+                "final_answer changed measured usage or invented a native stop")
+        signed_marker = prompt(2, "marker answer", text_field(11, "marker thinking"),
+                               text_field(12, "marker-fixture-signature"),
+                               text_field(18, "synthetic-native-format"), text_field(22, MODEL))
+        _, _, body = gateway.request(SERVICE + "GetChatMessage", chat(
+            "", model, prompts=[signed_marker, prompt(1, "continue-from-marker")]))
+        terminal(body, "permission_denied")
+        require(vendor.count() == before + 1, "final_answer granted authority to replay a signature")
+        checks.append("raw final_answer and zero usage reach the client without granting signature replay")
         for marker, (_, code) in invalid_native_streams().items():
             before = vendor.count()
             status, _, body = gateway.request(SERVICE + "GetChatMessage", chat(marker, model))
@@ -455,7 +541,7 @@ def run(magpie, distribution, artifacts, generation_mode="live"):
         require(vendor.count() == before, "failed native completion minted a signed-history receipt")
         checks.append("failed native completion cannot authorize signed-history replay")
         for streaming in (False, True):
-            request = {"model": model, "stream": streaming,
+            request = {"model": model, "stream": streaming, "store": False,
                        "messages": [{"role": "user", "content": "ordinary-canonical"}]}
             if streaming:
                 request["stream_options"] = {"include_usage": True}
@@ -525,7 +611,7 @@ def run(magpie, distribution, artifacts, generation_mode="live"):
         require(vendor.count() == before, "malformed native input dispatched")
         checks.append("malformed native input rejected before acceptance")
         status, _, body = gateway.request(SERVICE + "GetChatMessage", chat("native-deadline", model),
-                                         headers={"Connect-Timeout-Ms": "500"})
+                                         headers={"Connect-Timeout-Ms": "1500"})
         require(status == 200 and emitted_text(terminal(body, "deadline_exceeded")).startswith(b"started"),
                 "native deadline lost partial raw response or terminal")
         require(vendor.cancelled["deadline"].wait(5), "native deadline did not cancel vendor HTTP")

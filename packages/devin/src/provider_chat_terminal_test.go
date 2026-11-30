@@ -100,7 +100,7 @@ func TestProviderChatFinalAnswerMarker(t *testing.T) {
 			t.Cleanup(server.Close)
 			peer, store := providerPeer(t, server.URL)
 			selectAccount(peer, server.URL)
-			body := []byte(`{"model":"fixture-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
+			body := []byte(`{"model":"fixture-model","store":false,"stream":true,"messages":[{"role":"user","content":"hello"}]}`)
 			terminal, events := peer.call(t, sdk.MethodProviderExecute, fixtureExecute(body, sdk.ExecuteOptions{CallerID: "fixture-caller"}))
 			var rendered bytes.Buffer
 			var accepted int

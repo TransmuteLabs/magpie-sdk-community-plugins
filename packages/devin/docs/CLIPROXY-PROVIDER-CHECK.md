@@ -34,9 +34,11 @@ field2, metric key field5 and nested dimension field4/value field2 fixed32.
 Only exact case-insensitive `Token Usage`, `input_tokens`, `output_tokens`,
 `cached_input_tokens`/`cache_read_input_tokens` and
 `cache_creation_input_tokens` apply. Unknown keys such as
-`uncached_input_tokens` are ignored. A known measurement must contain one
-readable finite nonnegative integer within the existing int32 token bound.
-Missing, duplicate or wrong-wire values fail instead of becoming zero.
+`uncached_input_tokens` are ignored. A known measurement requires its
+nested value message. Devin can omit the fixed32 scalar for zero inside
+that message. An encoded value must be a finite nonnegative integer within
+the int32 token limit. Missing value messages and duplicate or wrong-wire
+scalars still fail.
 
 Field7 retains the existing complete protobuf-snapshot contract, including
 scalar defaults. It wins over dimension fallback regardless of frame order.

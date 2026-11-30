@@ -260,8 +260,11 @@ func decodeNativeDelta(payload []byte, chatEnd *chatTextEnd) (NativeDelta, error
 	}
 	delta.Usage, delta.Facts = metrics.Usage, metrics.Facts
 	if chatEnd != nil {
-		if err := chatEnd.observe(fields, &delta, metrics.nativeTokenPair); err != nil {
+		if err := chatEnd.observe(fields, metrics.nativeTokenPair); err != nil {
 			return NativeDelta{}, err
+		}
+		if delta.Phase == "final_answer" {
+			delta.Phase = ""
 		}
 	}
 	return delta, nil
@@ -271,10 +274,12 @@ type chatTextEnd struct {
 	text, blocked, marked, tokenPair bool
 }
 
-func (end *chatTextEnd) observe(fields message, delta *NativeDelta, tokenPair bool) error {
+func (end *chatTextEnd) observe(fields message, tokenPair bool) error {
+	phase := fields.text(25)
 	if end.marked {
-		if delta.Phase != "" || len(fields[3]) != 0 || len(fields[5]) != 0 ||
-			len(fields[6]) != 0 || len(fields[9]) != 0 {
+		if phase != "" || len(fields[3]) != 0 || len(fields[5]) != 0 ||
+			len(fields[6]) != 0 || len(fields[9]) != 0 ||
+			fields.number(8) != 0 || fields.number(11) != 0 {
 			return &NativeError{Code: "data_loss"}
 		}
 		if len(fields[7]) != 0 {
@@ -282,9 +287,9 @@ func (end *chatTextEnd) observe(fields message, delta *NativeDelta, tokenPair bo
 		}
 		return nil
 	}
-	if delta.Phase != "final_answer" {
-		end.blocked = end.blocked || delta.Phase != "" || len(fields[5]) != 0 || len(fields[6]) != 0
-		end.text = end.text || strings.TrimSpace(delta.Text) != ""
+	if phase != "final_answer" {
+		end.blocked = end.blocked || phase != "" || len(fields[5]) != 0 || len(fields[6]) != 0
+		end.text = end.text || strings.TrimSpace(fields.text(3)) != ""
 		return nil
 	}
 	if end.blocked || !end.text {
@@ -298,8 +303,11 @@ func (end *chatTextEnd) observe(fields message, delta *NativeDelta, tokenPair bo
 		}
 	}
 	end.marked = true
-	delta.Phase = ""
 	return nil
+}
+
+func (end *chatTextEnd) complete(terminal []byte) bool {
+	return end.marked && end.tokenPair && bytes.Equal(bytes.TrimSpace(terminal), []byte("{}"))
 }
 
 func ReadNativeStream(ctx context.Context, reader io.Reader, gzipAllowed bool, emit func(NativeDelta) error) (NativeSummary, error) {
@@ -376,7 +384,7 @@ func readNativeStream(ctx context.Context, reader io.Reader, gzipAllowed bool, c
 				return summary, &NativeError{Code: "data_loss"}
 			}
 			if chatEnd != nil && chatEnd.marked {
-				if !chatEnd.tokenPair || !bytes.Equal(bytes.TrimSpace(payload), []byte("{}")) {
+				if !chatEnd.complete(payload) {
 					return summary, &NativeError{Code: "data_loss"}
 				}
 				summary.ChatTextEnd = true

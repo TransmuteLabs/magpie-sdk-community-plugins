@@ -89,6 +89,30 @@ func TestOutboundRefusesLossyCanonicalInputs(t *testing.T) {
 	}
 }
 
+func TestOutboundChatAcceptsDisabledStorage(t *testing.T) {
+	request := `{"model":"swe-2","stream":true,"stream_options":{"include_usage":true},
+		"messages":[{"role":"system","content":"Return one word."},{"role":"user","content":"ready"}],
+		"temperature":0,"max_completion_tokens":1024,"reasoning_effort":"medium","store":%s}`
+	for _, store := range []string{"false", "null", "true", `"false"`} {
+		t.Run(store, func(t *testing.T) {
+			body := strings.Replace(request, "%s", store, 1)
+			encoded, err := EncodeChatRequest([]byte(body), "synthetic-outbound-key")
+			if store == "true" || store == `"false"` {
+				if err == nil || len(encoded.Payload) != 0 {
+					t.Fatal("unsupported storage option produced a native request")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !encoded.Stream || encoded.Model != "swe-2" || encoded.Effort != "medium" || len(encoded.Payload) == 0 {
+				t.Fatal("disabled storage changed the request plan")
+			}
+		})
+	}
+}
+
 func TestOutboundToolIDReversibleWithoutCollision(t *testing.T) {
 	for _, value := range []string{"plain-id", "Bash:0#abc", "dv_YmFzZQ", "utf8-имя"} {
 		encoded := CanonicalToolID(value)

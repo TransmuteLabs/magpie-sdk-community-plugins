@@ -312,6 +312,9 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 				bridge.releaseClaim()
 				return result, nil
 			}
+			if nativePhase := codec.NativeStreamFailurePhase(err); nativePhase != "" {
+				phase = nativePhase
+			}
 			return nil, moduleFailure(err, "uncertain")
 		}
 	} else if messages {
@@ -500,6 +503,7 @@ func (owner *providerOwner) executeNative(ctx context.Context, call sdk.Call, st
 	payload []byte, nativeModel string, writer *eventWriter, accept func(context.Context) error, note func(codec.NativeSummary) error) (codec.NativeSummary, error) {
 	collector := originCollector{}
 	terminal := false
+	explicitStop := false
 	marker := func() error {
 		_, err := writer.Write([]byte(nativeWakeup))
 		writer.Flush()
@@ -517,6 +521,7 @@ func (owner *providerOwner) executeNative(ctx context.Context, call sdk.Call, st
 			if err != nil {
 				return err
 			}
+			explicitStop = explicitStop || metrics.Stop != 0
 			if err := note(metrics); err != nil {
 				return err
 			}
@@ -533,7 +538,7 @@ func (owner *providerOwner) executeNative(ctx context.Context, call sdk.Call, st
 			if json.Unmarshal(frame.Payload, &end) != nil {
 				return errors.New("malformed native terminal")
 			}
-			if len(end.Error) == 0 || string(end.Error) == "null" {
+			if explicitStop && (len(end.Error) == 0 || string(end.Error) == "null") {
 				if err := collector.persist(ctx, stream, call, options, request.Model); err != nil {
 					return err
 				}

@@ -55,6 +55,7 @@ type outboundChat struct {
 	Effort        string            `json:"reasoning_effort"`
 	Messages      []outboundMessage `json:"messages"`
 	Stream        bool              `json:"stream"`
+	Store         bool              `json:"store"`
 	StreamOptions *struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options"`
@@ -139,6 +140,9 @@ func EncodeChatRequest(body []byte, key string, resolvers ...SignatureResolver) 
 	var request outboundChat
 	if err := strictJSON(body, &request); err != nil {
 		return EncodedChat{}, err
+	}
+	if request.Store {
+		return EncodedChat{}, errors.New("Devin does not support storing Chat completions")
 	}
 	if request.Model == "" || len(request.Messages) == 0 {
 		return EncodedChat{}, errors.New("explicit native model UID and conversation are required")

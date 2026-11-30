@@ -55,21 +55,21 @@ func TestNativeRawStreamKeepsTerminalErrorsAndRejectsTruncationOrTrailingFrames(
 	for _, test := range []struct {
 		name  string
 		wire  []byte
-		valid bool
+		phase string
 	}{
-		{"complete", join(wire, terminal), true},
-		{"truncated", wire[:len(wire)-1], false},
-		{"missing terminal", wire, false},
-		{"trailing data", join(wire, terminal, []byte{0}), false},
-		{"missing error code", fixtureFrame(2, []byte(`{"error":{}}`)), false},
+		{"complete", join(wire, terminal), ""},
+		{"truncated", wire[:len(wire)-1], "native.frame"},
+		{"missing terminal", wire, "native.missing_terminal"},
+		{"trailing data", join(wire, terminal, []byte{0}), "native.terminal_tail"},
+		{"missing error code", fixtureFrame(2, []byte(`{"error":{}}`)), "native.terminal"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var frames []NativeFrame
 			summary, err := ReadNativeRawStream(t.Context(), bytes.NewReader(test.wire), false, func(frame NativeFrame) error { frames = append(frames, frame); return nil })
-			if (err == nil) != test.valid {
+			if (err == nil) != (test.phase == "") || NativeStreamFailurePhase(err) != test.phase {
 				t.Fatal("invalid raw-stream result", err)
 			}
-			if test.valid && (summary.Stop != 2 || len(frames) != 2 || !bytes.Equal(frames[0].Payload, data) || frames[1].Flags != 2) {
+			if err == nil && (summary.Stop != 2 || len(frames) != 2 || !bytes.Equal(frames[0].Payload, data) || frames[1].Flags != 2) {
 				t.Fatal("native payload changed")
 			}
 		})
@@ -81,7 +81,8 @@ func TestNativeRawStreamKeepsTerminalErrorsAndRejectsTruncationOrTrailingFrames(
 	captured := []byte(nil)
 	_, err = ReadNativeRawStream(t.Context(), bytes.NewReader(end), false, func(frame NativeFrame) error { captured = frame.Payload; return nil })
 	var native *NativeError
-	if !errors.As(err, &native) || native.Code != "resource_exhausted" || !bytes.Equal(captured, failure) {
+	if !errors.As(err, &native) || native.Code != "resource_exhausted" ||
+		NativeStreamFailurePhase(err) != "native.remote_error" || !bytes.Equal(captured, failure) {
 		t.Fatal("native refusal was hidden or relabeled", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

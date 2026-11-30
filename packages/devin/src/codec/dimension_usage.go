@@ -51,11 +51,19 @@ func dimensionUsage(groups []field) (*NativeUsage, error) {
 			default:
 				continue
 			}
-			dimension, err := projectedMessage(metric.data(4), map[int]int{2: 5})
-			if err != nil || len(dimension[2]) != 1 {
+			if len(metric[4]) == 0 {
 				return nil, failure
 			}
-			value := float64(math.Float32frombits(binary.LittleEndian.Uint32(dimension.data(2))))
+			dimension, err := projectedMessage(metric.data(4), map[int]int{2: 5})
+			if err != nil {
+				return nil, failure
+			}
+			// The present dimension carries a proto3 scalar. Devin omits its
+			// bytes for zero, including after a successful tool call.
+			var value float64
+			if scalar := dimension.data(2); scalar != nil {
+				value = float64(math.Float32frombits(binary.LittleEndian.Uint32(scalar)))
+			}
 			// Retain the package's native token range and exact integral counts.
 			if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > math.MaxInt32 || math.Trunc(value) != value {
 				return nil, failure

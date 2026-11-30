@@ -32,9 +32,10 @@ Usage messages use protobuf scalar defaults for zero counts. A completely
 absent usage message never becomes four measured zeros. Per-frame updates
 merge into snapshots; snapshots replace rather than add to earlier usage.
 Field28 dimension fallback merges only named counters. A field7 snapshot
-takes precedence over it, including its protobuf-default zeros. Known
-dimensions use finite nonnegative integral fixed32 values within the same
-int32 count limit; malformed measurements fail. See
+takes precedence over it, including its protobuf-default zeros. A known
+dimension requires its value message. Its fixed32 scalar defaults to zero
+when omitted, as observed after a completed tool call. Encoded counts
+must be finite nonnegative integers within the int32 limit. See
 [the maintained donor comparison](CLIPROXY-PROVIDER-CHECK.md) for exact
 keys, source provenance and intentionally different field7 presence semantics.
 Native raw bytes remain unchanged. Metadata is bounded and rejects control
@@ -56,13 +57,23 @@ does not acquire a detached context or retain credentials to report later.
 A canceled/revoked lease may prevent a final callback; already admitted
 snapshots remain the host's evidence.
 
+The native and canonical Chat readers recognize the captured text completion
+sequence with a single `final_answer` marker, explicit input and output
+token counts after it, and an empty Connect terminal. The native reply holds
+the marker and subsequent frames until completion and then forwards the
+original protobuf bytes. It preserves absent stop and zero usage. Active
+text or thinking redaction after the marker invalidates this completion.
+This completion does not authorize signed-history replay or complete a tool call.
+
 Diagnostics use only `diagnostics.emit`: fixed `devin.execute.accepted`,
 `devin.execute.completed`, `devin.execute.failed`,
 `devin.execute.cancelled` and corresponding account completion codes.
-Phases are module-owned preflight/dispatch/stream/completed states. HTTP
-status is the actual emitted response status or an observed account HTTP
-status, not an enum or a guessed vendor status. A streamed failure can
-therefore retain HTTP 200 with a failed diagnostic code.
+Phases are module-owned preflight, dispatch, stream and completion states.
+A failed raw stream also identifies where it stopped: reading the frame or
+waiting for a missing terminal, decoding the message or metrics, validating
+the sequence or terminal, handling a vendor error, or delivering the frame.
+HTTP status records the actual emitted response status or an observed
+account HTTP status. A streamed failure can retain HTTP 200.
 
 No raw error message, vendor phase text, credential, header, request body,
 path or session identifier is sent in diagnostic parameters. The host adds

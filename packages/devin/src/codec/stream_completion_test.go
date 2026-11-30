@@ -56,6 +56,66 @@ func TestNativeRawStreamRequiresSuccessfulCompletion(t *testing.T) {
 	}
 }
 
+func TestNativeRawStreamFinalAnswerWithoutStop(t *testing.T) {
+	text := fixtureText(3, "answer")
+	marker := fixtureText(25, "final_answer")
+	usage := fixtureText(7, string(join(fixtureNumber(2, 17), fixtureNumber(3, 0))))
+	tool := fixtureText(6, string(join(fixtureText(1, "call"), fixtureText(2, "read"), fixtureText(3, "{}"))))
+	for _, test := range []struct {
+		name  string
+		parts [][]byte
+		end   string
+		valid bool
+	}{
+		{"captured order", [][]byte{text, marker, usage}, "{}", true},
+		{"missing usage", [][]byte{text, marker}, "{}", false},
+		{"usage before marker", [][]byte{text, usage, marker}, "{}", false},
+		{"duplicate marker", [][]byte{text, marker, marker, usage}, "{}", false},
+		{"explicit zero stop", [][]byte{text, fixtureNumber(5, 0), marker, usage}, "{}", false},
+		{"tool before marker", [][]byte{text, tool, marker, usage}, "{}", false},
+		{"tool after marker", [][]byte{text, marker, tool, usage}, "{}", false},
+		{"redact after marker", [][]byte{text, marker, fixtureNumber(8, 1), usage}, "{}", false},
+		{"thinking redacted after marker", [][]byte{text, marker, usage, fixtureNumber(11, 1)}, "{}", false},
+		{"missing terminal", [][]byte{text, marker, usage}, "", false},
+		{"terminal with metadata", [][]byte{text, marker, usage}, `{"metadata":{}}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var wire []byte
+			for _, part := range test.parts {
+				wire = append(wire, fixtureFrame(0, part)...)
+			}
+			if test.end != "" {
+				wire = append(wire, fixtureFrame(2, []byte(test.end))...)
+			}
+			var frames []NativeFrame
+			summary, err := ReadNativeRawStream(t.Context(), bytes.NewReader(wire), false,
+				func(frame NativeFrame) error {
+					frames = append(frames, frame)
+					return nil
+				})
+			if !test.valid {
+				if err == nil || summary.ChatTextEnd {
+					t.Fatal("invalid final answer became successful", err)
+				}
+				for _, frame := range frames {
+					if frame.Flags&2 != 0 {
+						t.Fatal("invalid final answer emitted a success terminal")
+					}
+				}
+				return
+			}
+			if err != nil || summary.Stop != 0 || !summary.ChatTextEnd || summary.Usage == nil ||
+				summary.Usage.Input != 17 || summary.Usage.Output != 0 || len(frames) != 4 {
+				t.Fatal("final answer did not preserve measured completion", err)
+			}
+			if frames[0].Finishing || !frames[1].Finishing || !frames[2].Finishing ||
+				!bytes.Equal(frames[1].Payload, marker) || !bytes.Equal(frames[2].Payload, usage) || frames[3].Flags != 2 {
+				t.Fatal("raw final answer changed bytes or released its marker before completion")
+			}
+		})
+	}
+}
+
 func TestNativeRawStreamPreservesKnownStopsAndNativeOnlyBytes(t *testing.T) {
 	for _, reason := range []uint64{2, 3, 4, 5, 6, 8, 10} {
 		t.Run(strconv.FormatUint(reason, 10), func(t *testing.T) {

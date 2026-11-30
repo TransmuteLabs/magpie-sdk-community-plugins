@@ -97,15 +97,28 @@ func TestProviderDonorDimensionScopeAndSnapshotPriority(t *testing.T) {
 	}
 }
 
+func TestCapturedTokenDimensionUsesProtobufZero(t *testing.T) {
+	dimension := addText(addText(addText(nil, 1, "Cached Input Tokens"), 3, "tokens"), 4, "display")
+	metric := addText(addBytes(nil, 4, dimension), 5, "cached_input_tokens")
+	frame := donorDimensionGroup(metric)
+	summary, err := DecodeNativeMetrics(frame)
+	if err != nil || summary.Usage == nil || !summary.Usage.Measured(CacheReadCount) ||
+		summary.Usage.Measured(InputCount) || summary.Usage.CacheRead != 0 {
+		t.Fatalf("present token dimension without its scalar lost measured zero: %+v %v", summary.Usage, err)
+	}
+}
+
 func TestProviderDonorInvalidDimensionsRefuseWithoutInventingZero(t *testing.T) {
 	for _, value := range []float32{-1, 1.5, float32(math.NaN()), float32(math.Inf(1)), 1 << 31} {
 		if _, err := DecodeNativeMetrics(donorDimensionGroup(donorDimension("input_tokens", value))); err == nil {
 			t.Fatalf("invalid dimension %v became a measured count", value)
 		}
 	}
+	zero := binary.LittleEndian.AppendUint32(binary.AppendUvarint(nil, 2<<3|5), 0)
 	for _, metric := range [][]byte{
 		addText(nil, 5, "input_tokens"),
 		addText(addBytes(nil, 4, addNumber(nil, 2, 7)), 5, "input_tokens"),
+		addText(addBytes(nil, 4, append(bytes.Clone(zero), zero...)), 5, "input_tokens"),
 		addText(append(donorDimension("input_tokens", 7), addText(nil, 5, "output_tokens")...), 5, "input_tokens"),
 	} {
 		if _, err := DecodeNativeMetrics(donorDimensionGroup(metric)); err == nil {
