@@ -45,7 +45,7 @@ func TestAgentSlicePreservesPairedContractAndDeclaresExplicitProfile(t *testing.
 		paired.Handlers[sdk.MethodAgentPlan] != nil {
 		t.Fatal("agent slice changed the paired distribution")
 	}
-	if module.Manifest.Version != "0.8.4" || module.Manifest.Contract.Version.Minor != sdk.ModuleSettingsAPIMinor ||
+	if module.Manifest.Version != "0.8.5" || module.Manifest.Contract.Version.Minor != sdk.ModuleSettingsAPIMinor ||
 		!module.Manifest.Contract.Has(sdk.RequestPolicy) || !module.Manifest.Contract.Has(sdk.AgentWiring) ||
 		!module.Manifest.Contract.Has(sdk.FinalRetrySettingsCapability) || len(module.Manifest.Settings) != 2 ||
 		module.Manifest.ID != paired.Manifest.ID || len(module.Manifest.Agents) != 1 {
@@ -401,9 +401,6 @@ func TestDesktopAgentSliceAppendsLaunchOnlyDescriptorWithoutChangingDefaultOrCLI
 	if len(desktopModule.Manifest.Agents) != 2 {
 		t.Fatalf("desktop devkit did not append devin-desktop: %+v", desktopModule.Manifest.Agents)
 	}
-	if !reflect.DeepEqual(desktopModule.Manifest.Agents[0], defaultModule.Manifest.Agents[0]) {
-		t.Fatal("desktop devkit changed devin-native descriptor")
-	}
 	desktop := desktopModule.Manifest.Agents[1]
 	if desktop.ID != DesktopAgentID || desktop.Name != "Devin Desktop" || desktop.Bin != "devin-desktop-magpie" ||
 		desktop.Profile != nil || len(desktop.Fields) != 0 || len(desktop.ConfigFiles) != 0 ||
@@ -427,6 +424,15 @@ func TestDesktopAgentSliceAppendsLaunchOnlyDescriptorWithoutChangingDefaultOrCLI
 	}
 	external.Contract.Version.Minor = sdk.AgentLaunchExecutableAPIMinor
 	external.Compatibility.HostAPI = "^1.23"
+	if runtime.GOOS == "darwin" {
+		external.Contract.Version.Minor = sdk.AgentProfileExecutableAPIMinor
+		external.Compatibility.HostAPI = "^1.24"
+		cli := &external.Agents[0]
+		cli.Name = "Devin CLI"
+		cli.Launch.Executable = "desktop-portal"
+		cli.Launch.Args = map[string]string{"--magpie-mode": "cli"}
+		cli.Launch.Plain = nil
+	}
 	external.Agents = append(external.Agents, appended)
 	handshakeBytes, err := json.Marshal(desktopModule.Manifest.Public())
 	if err != nil {

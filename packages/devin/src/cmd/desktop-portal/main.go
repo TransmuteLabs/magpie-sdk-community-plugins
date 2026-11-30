@@ -17,6 +17,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) >= 3 && os.Args[1] == "--magpie-mode" && os.Args[2] == "cli" {
+		runCLIMain(os.Args[3:])
+		return
+	}
 	var webAddress string
 	var readyFD int
 	config := desktop.PortalConfig{

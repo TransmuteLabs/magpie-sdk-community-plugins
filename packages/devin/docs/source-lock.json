@@ -1,5 +1,13 @@
 {
   "schema": 1,
+  "standaloneCLI": {
+    "version": "3000.15.14",
+    "commit": "cfa79668e1a5e000e036cea74fc23449b0aedec3",
+    "darwinARM64ExecutableSHA256": "fa1a7dd686f8c6db6dc8e05d470820e48f60cec63d2bf287d00837b764d430f7",
+    "magpieCommit": "b18b9ba71c282d20511e9af7a22caf1e3b05019d",
+    "resumeReceiptSHA256": "9657a680d4c7bdaf95d733ff22b7e7ace977ba4085fa7fadf9f2cc26d9768e68",
+    "scope": "Original CLI with isolated HOME and loopback fixture: ordinary catalog, local interactive picker, existing session by ID, continue most recent, history and Magpie usage."
+  },
   "desktopCloudReference": {
     "checkedAt": "2026-11-26",
     "commit": "c5469f1ef6b60d0c431098b59080f833e4d34d81",
@@ -204,7 +212,7 @@
       "The account-upload prefix formats a skill key. Startup with an assigned AccountUpload bundle requires shipped-client acceptance."
     ]
   },
-  "plugin": {"id": "devin-inbound", "version": "0.8.4", "sdkMinimum": "1.16", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin", "final-retry-settings"]},
+  "plugin": {"id": "devin-inbound", "version": "0.8.5", "sdkMinimum": "1.16", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin", "final-retry-settings"]},
   "requestPolicy": {
     "api": "1.12",
     "guide": "docs/REQUEST-POLICY.md",
@@ -995,12 +1003,12 @@
         "evidence": "usbox:/tmp/magpie-devin-default.S2EoN3BM/green-r2",
         "state": "earlier full0.7 package passed nine installed fixtures including paired24, agent/bootstrap/cold CLI, Messages/history/Facts, no-op/held read and real transitions; these are not new API9 paid-task proofs"
       },
-      "state": "0.8.4 with final-retry-settings uses API1.23 with managed Desktop on macOS arm64 and API1.16 on the other standard builds. 0.8.4 and paired 0.5.1 require provider-signin and provider-saved-signin. Inbound 0.2 retains API1.1. The library hashes and policy receipts above document earlier builds."
+      "state": "0.8.5 with final-retry-settings uses API1.24 with standalone CLI and managed Desktop on macOS arm64 and API1.16 on the other standard builds. 0.8.5 and paired 0.5.1 require provider-signin and provider-saved-signin. Inbound 0.2 retains API1.1. The library hashes and policy receipts above document earlier builds."
     },
     "variants": [
       {"manifest": "src/magpie-plugin.json", "version": "0.5.1", "sdkMinimum": "1.12", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "request-policy", "provider-signin", "provider-saved-signin"], "surface": "explicit --paired-only artifact: paired native ingress, Chat and scoped Messages, Providers sign-in, models/usage/Facts/diagnostics and request policy"},
       {"manifest": "src/magpie-inbound.json", "version": "0.2.0", "sdkMinimum": "1.1", "nativeABI": 1, "capabilities": ["inbound-codec", "model-discovery"], "surface": "inbound-only canonical Chat/model converter; no account auth or provider"},
-      {"manifest": "src/magpie-agent.json", "version": "0.8.4", "sdkMinimum": "1.16", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin", "final-retry-settings"], "surface": "standard default distribution: paired features, Providers sign-in, agent/bootstrap, managed bundle lookup, Messages turn effort, final retry settings and default-off paid account tasks"}
+      {"manifest": "src/magpie-agent.json", "version": "0.8.5", "sdkMinimum": "1.16", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "provider-signin", "provider-saved-signin", "final-retry-settings"], "surface": "standard default distribution: paired features, Providers sign-in, agent/bootstrap, managed bundle lookup, Messages turn effort, final retry settings and default-off paid account tasks"}
     ],
     "auth": ["Providers sign-in accepts an API key or one-use browser PKCE", "CLI preparation verifies one community API record and retains it outside active accounts until explicit activation", "Reauthorization fences the verified server and vendor user and tenant while preserving the selected host slot", "An unexpired credential can refresh its verified label and identity proof; expired credentials require reauthorization", "Logout removes the selected host account generation, with no vendor revocation RPC"],
     "onboarding": {"guide":"docs/ONBOARDING.md","implementationReference":"82853544a914da2673172e6d37788fc45e3b5fd9","callbackSource":"reference/crates/windsurf-api-client/src/oauth.rs","fixture":"tests/window_auth_host.py","scope":"Public Providers sign-in, private loopback owner, CLI preparation of saved API records and selected native sign-out. The companion subscription_transfer_e2e.py covers owner transfer, rollback and selected sign-out under the public owner revision.","limits":"Devin import requires a host with auth import and auth transfer for the complete retired subscription. Transfer and sign-out preserve the source credentials. CLI-linked accounts require explicit refresh and an initial saved key that can prove the prior subject. Live vendor sign-in remains unverified."},

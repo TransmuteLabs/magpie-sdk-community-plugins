@@ -75,9 +75,22 @@ func newDesktopAgent(options ModuleOptions, declaration, desktopDeclaration []by
 	}
 	if runtime.GOOS != "darwin" {
 		desktop.Launch.ManagedProfile = false
+	} else {
+		index := slices.IndexFunc(manifest.Agents, func(agent sdk.AgentDescriptor) bool { return agent.ID == AgentID })
+		if index < 0 || manifest.Agents[index].Launch == nil {
+			return sdk.Module{}, agentFailure("Missing Devin CLI agent declaration")
+		}
+		cli := &manifest.Agents[index]
+		cli.Name = "Devin CLI"
+		cli.Launch.Executable = "desktop-portal"
+		cli.Launch.Args = map[string]string{"--magpie-mode": "cli"}
+		cli.Launch.Plain = nil
 	}
 	manifest.Contract.Version.Minor = sdk.AgentLaunchExecutableAPIMinor
-	manifest.Compatibility.HostAPI = fmt.Sprintf("^1.%d", sdk.AgentLaunchExecutableAPIMinor)
+	if runtime.GOOS == "darwin" {
+		manifest.Contract.Version.Minor = sdk.AgentProfileExecutableAPIMinor
+	}
+	manifest.Compatibility.HostAPI = fmt.Sprintf("^1.%d", manifest.Contract.Version.Minor)
 	manifest.Agents = append(manifest.Agents, desktop)
 	return newAgentManifest(options, manifest)
 }
@@ -235,6 +248,9 @@ func (owner *agentOwner) inspect(ctx context.Context, call sdk.Call, _ *sdk.Stre
 	switch request.ID {
 	case AgentID:
 		detail = "Native Connect chat/catalog and selected-account bootstrap with session identifiers"
+		if runtime.GOOS == "darwin" && owner.manifest.Contract.Version.Minor >= sdk.AgentProfileExecutableAPIMinor {
+			detail = "Standalone Devin CLI with its own Magpie profile and local model catalog"
+		}
 	case DesktopAgentID:
 		detail = "Private Devin Desktop profile launcher through the local portal"
 	}

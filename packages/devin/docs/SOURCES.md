@@ -4,7 +4,7 @@ The machine-readable source of truth is `source-lock.json`, schema 1.
 It pins immutable commits and artifact SHA256s, not branch names or latest
 releases. Sources are read-only evidence, not packages installed at runtime.
 
-Devin 0.8.4 uses public `provider-signin` from Magpie
+Devin 0.8.5 uses public `provider-signin` from Magpie
 `c5d5404f716b0eb2d38b3a0e43a5afd83ce0ee70`. Its community record adapter
 uses the `packages/devin/index.mjs` format from
 `836f2e4e4cd899318c422d67cc1b2b30baaf1e06` (Devin 0.1.45). That
@@ -37,6 +37,13 @@ request/response schema.
 `credentials.toml` fields and `chisel-agent-bin/src/plugin_context.rs`
 identifies the XDG path and API origin default. The migration uses the
 official `windsurf_api_key` and `api_server_url` fields.
+
+The packaged standalone launcher was checked against the original macOS
+arm64 CLI `3000.15.14` (`cfa79668e1a5`). The `standaloneCLI` lock
+entry pins the binary and the isolated run. With scoped portal credentials,
+the binary listed Magpie models and continued the same preexisting local
+session through both `devin -r <id>` and `devin -c`. The launcher preserves
+the CLI session-store location while generating separate local credentials.
 
 The local `Agents/devinapp` comparison through
 `b86869df66dc5e9ac11f1c7dd199c50a8333a920` preserves the watched credential,
@@ -406,7 +413,7 @@ host identities and pins exact committed descriptor hashes.
 
 | Distribution | Version / minimum SDK | Implemented surface |
 | --- | --- | --- |
-| Default / `--agent`, source `magpie-agent.json` | 0.8.4 / 1.16 with `provider-signin`, `provider-saved-signin` and `final-retry-settings` | Paired ingress/outbound/Providers sign-in/models/usage/Facts/diagnostics, agent/bootstrap, managed bundle lookup, retry settings and default-off paid account task |
+| Default / `--agent`, source `magpie-agent.json` | 0.8.5 / 1.16 with `provider-signin`, `provider-saved-signin` and `final-retry-settings` | Paired ingress/outbound/Providers sign-in/models/usage/Facts/diagnostics, agent/bootstrap, managed bundle lookup, retry settings and default-off paid account task |
 | `--paired-only`, source `magpie-plugin.json` | 0.5.1 / 1.12 with `provider-signin` and `provider-saved-signin` | Paired ingress, Chat/Messages, Providers sign-in/models/usage/Facts/diagnostics and request policy |
 | `--inbound-only` | 0.2.0 / 1.1 | Canonical Chat/model converter; no provider or account sign-in |
 

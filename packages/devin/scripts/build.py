@@ -12,6 +12,7 @@ DESKTOP_SUPERVISOR = "scripts/desktop_launch.py"
 DESKTOP_SUPERVISOR_NAME = "devin-desktop-magpie"
 DESKTOP_DEVELOPMENT_PLATFORMS = ("linux/amd64", "darwin/arm64")
 DESKTOP_API = 23
+CLI_PROFILE_API = 24
 sys.path.insert(0, str(PACKAGE.parents[1] / "scripts"))
 
 from _workspace import build_environment
@@ -43,11 +44,18 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
             if supervisor_source.is_symlink() or not supervisor_source.is_file():
                 raise SystemExit("Desktop distribution requires " + DESKTOP_SUPERVISOR)
             desktop_agent = json.loads((source / DESKTOP_AGENT).read_text())
+            api = DESKTOP_API
             if target["GOOS"] != "darwin":
                 del desktop_agent["launch"]["managedProfile"]
-            manifest["contract"]["version"]["minor"] = DESKTOP_API
-            manifest["compatibility"]["hostAPI"] = f"^1.{DESKTOP_API}"
-            provenance["plugin"]["sdkMinimum"] = f"1.{DESKTOP_API}"
+            else:
+                api = CLI_PROFILE_API
+                cli_agent, = (item for item in manifest["agents"] if item["id"] == "devin-native")
+                cli_agent["name"] = "Devin CLI"
+                cli_agent["launch"].update(executable="desktop-portal", args={"--magpie-mode": "cli"})
+                del cli_agent["launch"]["plain"]
+            manifest["contract"]["version"]["minor"] = api
+            manifest["compatibility"]["hostAPI"] = f"^1.{api}"
+            provenance["plugin"]["sdkMinimum"] = f"1.{api}"
             agents = manifest.setdefault("agents", [])
             if any(item.get("id") == desktop_agent.get("id") for item in agents):
                 raise SystemExit("duplicate Desktop agent descriptor")

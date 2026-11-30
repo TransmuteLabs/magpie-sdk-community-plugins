@@ -17,8 +17,8 @@ on:
         type: string
 
 env:
-  # Devin's packaged Desktop profile uses AgentLaunch.ManagedProfile (SDK 1.23).
-  SDK_COMMIT: ${{ inputs.package == 'devin' && 'e3b55bf84be34438c9d6d3f574f7eff59a23939d' || '2930fd147249bd5ab8ea92a25a8dc1a357d97203' }}
+  # Devin's packaged CLI profile uses AgentProfileExecutable (SDK 1.24).
+  SDK_COMMIT: ${{ inputs.package == 'devin' && 'b18b9ba71c282d20511e9af7a22caf1e3b05019d' || '2930fd147249bd5ab8ea92a25a8dc1a357d97203' }}
 
 jobs:
   build:

@@ -1,9 +1,9 @@
 # Devin
 
-One native `devin-inbound` **0.8.4** package provides Devin ingress, Chat and
+One native `devin-inbound` **0.8.5** package provides Devin ingress, Chat and
 Messages execution, account sign-in, models, usage, agent bootstrap and
 account-managed bundle lookup. The standard macOS arm64 build also includes
-Devin Desktop and requires SDK API **1.23**. Other standard builds require
+Devin CLI and Devin Desktop and requires SDK API **1.24**. Other standard builds require
 SDK API **1.16**. The package requires `final-retry-settings`,
 `provider-signin`, `provider-saved-signin` and native ABI **1**. Paid cache keepalive remains off
 by default. The package has no community runtime dependencies.
@@ -46,6 +46,24 @@ SDK selection uses `--sdk`, then `MAGPIE_SDK_SOURCE`, then the adjacent host
 checkout. `--paired-only` (0.5.1/API 1.12) builds the provider without agent
 wiring and requires the same sign-in capabilities. `--inbound-only`
 (0.2.0/API 1.1) builds the codec-only variant. `--agent` aliases the default.
+
+### Standalone Devin CLI through Magpie
+
+On macOS arm64, install the standalone Devin CLI using its normal installer.
+In Magpie, open **Agents → Devin CLI**, select a Magpie model or group, and
+connect. Running `devin` in a shell with Magpie's connected function, or
+`magpie devin-native run`, opens the standalone terminal client. Magpie
+launches a loopback portal for that process and supplies local credentials
+automatically. The CLI gets its allowed model catalog through Magpie.
+
+The CLI continues its local sessions with `devin -r` and `devin -c` from
+the standalone client's session store, including an existing
+`DEVIN_SESSIONS_DIR` override. Magpie keeps its CLI settings and workspace
+trust in `~/.local/share/magpie/devin-cli`. Each process has a separate
+loopback credential and runs in-process. Updating from an older connected CLI
+descriptor requires disconnecting that descriptor first, then reconnecting
+and reselecting its model after installation. The Devin Desktop switch
+controls its separate profile. Provider account sign-ins are independent.
 
 ### Devin Desktop through Magpie
 
