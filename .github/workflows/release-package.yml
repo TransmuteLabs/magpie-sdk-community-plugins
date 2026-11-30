@@ -18,7 +18,8 @@ on:
 
 env:
   # Devin's packaged CLI profile uses AgentProfileExecutable (SDK 1.24).
-  SDK_COMMIT: ${{ inputs.package == 'devin' && 'b18b9ba71c282d20511e9af7a22caf1e3b05019d' || '2930fd147249bd5ab8ea92a25a8dc1a357d97203' }}
+  # WorkBuddy and CodeArts use the Usage state version check (SDK 1.22).
+  SDK_COMMIT: ${{ (inputs.package == 'devin' || inputs.package == 'workbuddy' || inputs.package == 'codearts') && 'b18b9ba71c282d20511e9af7a22caf1e3b05019d' || '2930fd147249bd5ab8ea92a25a8dc1a357d97203' }}
 
 jobs:
   build:
