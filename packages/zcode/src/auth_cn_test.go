@@ -243,3 +243,129 @@ func TestChinaLoginProviderIsExplicitAndBoundToBigModel(t *testing.T) {
 		})
 	}
 }
+
+func TestGUIChinaSiteInputStartsAndCompletesOnBigModelChannel(t *testing.T) {
+	var initCalls, pollCalls, balanceCalls, unexpected atomic.Int32
+	session := fixtureJWT(fixtureNow.Add(time.Hour))
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/api/v1/oauth/cli/init":
+			initCalls.Add(1)
+			var body map[string]string
+			if err := json.NewDecoder(request.Body).Decode(&body); err != nil || len(body) != 1 || body["provider"] != "zai_cn" {
+				t.Errorf("unexpected GUI China init payload: %v (err=%v)", body, err)
+			}
+			json.NewEncoder(writer).Encode(map[string]any{"code": 0, "data": map[string]any{
+				"flow_id": "cn-gui", "authorize_url": "https://zcode.z.ai/authorize?state=cn-gui",
+				"poll_interval_sec": 1, "expires_at": fixtureNow.Add(5 * time.Minute).Unix(),
+			}})
+		case "/api/v1/oauth/cli/poll/cn-gui":
+			pollCalls.Add(1)
+			json.NewEncoder(writer).Encode(map[string]any{"code": 0, "data": map[string]any{
+				"status": "ready", "token": session,
+				"user":     map[string]string{"user_id": "china-gui-user"},
+				"bigmodel": nil,
+				"zai":      map[string]string{"access_token": "foreign-paid-material"},
+			}})
+		case "/api/v1/zcode-plan/billing/balance":
+			balanceCalls.Add(1)
+			if request.Header.Get("Authorization") != "Bearer "+session {
+				t.Error("GUI China Start check used unexpected authorization")
+			}
+			io.WriteString(writer, `{"code":0,"data":{"plans":[{"plan_id":"start","status":"active"}],"balances":[]}}`)
+		default:
+			unexpected.Add(1)
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	h := newHarness(t, endpointOptions(server))
+	selected := sdk.Scope{Provider: ProviderID}
+	frame, _ := h.call(sdk.MethodAuthStart, selected, sdk.AuthStartRequest{
+		Method: "browser", Input: raw(map[string]string{"site": "zai_cn"}),
+	}, nil)
+	var started sdk.AuthStartResult
+	if frame.Error != nil || json.Unmarshal(frame.Result, &started) != nil || len(started.Continuation) == 0 {
+		t.Fatalf("GUI zai_cn start failed: %+v", frame.Error)
+	}
+	frame, _ = h.call(sdk.MethodAuthFinish, selected, sdk.AuthFinishRequest{Continuation: started.Continuation}, nil)
+	var completed sdk.AuthResult
+	var account Credentials
+	if frame.Error != nil || json.Unmarshal(frame.Result, &completed) != nil || json.Unmarshal(completed.Credentials, &account) != nil {
+		t.Fatalf("GUI zai_cn finish failed: %+v", frame.Error)
+	}
+	if account.Site != "bigmodel" || account.LoginProvider != "zai_cn" || account.Kind != "start" ||
+		account.UserID != "china-gui-user" || account.OAuthToken != "" || account.BusinessToken != "" ||
+		account.ProjectToken != "" || !account.Discovery || completed.ID != account.AccountID() ||
+		initCalls.Load() != 1 || pollCalls.Load() != 1 || balanceCalls.Load() != 1 || unexpected.Load() != 0 {
+		t.Fatalf("GUI zai_cn flow changed family, channel, or endpoints: %+v", account)
+	}
+	bad := newHarness(t, endpointOptions(server))
+	frame, _ = bad.call(sdk.MethodAuthStart, selected, sdk.AuthStartRequest{
+		Method: "browser", Input: raw(map[string]string{"site": "zai_cn", "loginProvider": "bigmodel"}),
+	}, nil)
+	if frame.Error == nil || frame.Error.Code != "invalid_params" || frame.Error.Outcome != "not-started" ||
+		len(frame.Result) != 0 || initCalls.Load() != 1 || len(bad.state) != 0 {
+		t.Fatalf("conflicting site=zai_cn and loginProvider=bigmodel was admitted: %+v", frame.Error)
+	}
+}
+
+func TestSelectedReauthorizationRejectsExplicitSiteChannelMismatch(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		site         string
+		provider     string
+		input        json.RawMessage
+		allowed      bool
+		wantProvider string
+	}{
+		{name: "zai_cn_empty_gui_object", site: "bigmodel", provider: "zai_cn", input: json.RawMessage(`{}`), allowed: true, wantProvider: "zai_cn"},
+		{name: "zai_cn_explicit_gui_zai_cn", site: "bigmodel", provider: "zai_cn", input: raw(map[string]string{"site": "zai_cn"}), allowed: true, wantProvider: "zai_cn"},
+		{name: "zai_cn_explicit_legacy_zai_cn", site: "bigmodel", provider: "zai_cn", input: raw(map[string]string{"site": "bigmodel", "loginProvider": "zai_cn"}), allowed: true, wantProvider: "zai_cn"},
+		{name: "zai_cn_explicit_matching_kind", site: "bigmodel", provider: "zai_cn", input: raw(map[string]string{"kind": "start"}), allowed: true, wantProvider: "zai_cn"},
+		{name: "zai_cn_explicit_gui_bigmodel", site: "bigmodel", provider: "zai_cn", input: raw(map[string]string{"site": "bigmodel"})},
+		{name: "zai_cn_explicit_gui_zai", site: "bigmodel", provider: "zai_cn", input: raw(map[string]string{"site": "zai"})},
+		{name: "zai_cn_explicit_legacy_bigmodel", site: "bigmodel", provider: "zai_cn", input: raw(map[string]string{"site": "bigmodel", "loginProvider": "bigmodel"})},
+		{name: "zai_cn_explicit_legacy_empty_provider", site: "bigmodel", provider: "zai_cn", input: raw(map[string]string{"site": "bigmodel", "loginProvider": ""})},
+		{name: "bigmodel_empty_gui_object", site: "bigmodel", provider: "", input: json.RawMessage(`{}`), allowed: true, wantProvider: "bigmodel"},
+		{name: "bigmodel_explicit_gui_bigmodel", site: "bigmodel", provider: "", input: raw(map[string]string{"site": "bigmodel"}), allowed: true, wantProvider: "bigmodel"},
+		{name: "bigmodel_explicit_gui_zai_cn", site: "bigmodel", provider: "", input: raw(map[string]string{"site": "zai_cn"})},
+		{name: "bigmodel_explicit_legacy_zai_cn", site: "bigmodel", provider: "", input: raw(map[string]string{"site": "bigmodel", "loginProvider": "zai_cn"})},
+		{name: "zai_explicit_gui_zai_cn", site: "zai", provider: "", input: raw(map[string]string{"site": "zai_cn"})},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			account := fixtureCredentials("start")
+			account.Site, account.LoginProvider = test.site, test.provider
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				calls.Add(1)
+				var body map[string]string
+				if err := json.NewDecoder(request.Body).Decode(&body); err != nil || request.URL.Path != "/api/v1/oauth/cli/init" ||
+					len(body) != 1 || body["provider"] != test.wantProvider {
+					t.Errorf("unexpected reauthorization init request: path=%s body=%v err=%v", request.URL.Path, body, err)
+				}
+				json.NewEncoder(writer).Encode(map[string]any{"code": 0, "data": map[string]any{
+					"flow_id": "renew", "authorize_url": "https://zcode.z.ai/authorize?state=renew",
+					"poll_interval_sec": 1, "expires_at": fixtureNow.Add(5 * time.Minute).Unix(),
+				}})
+			}))
+			defer server.Close()
+			h := newHarness(t, endpointOptions(server))
+			frame, _ := h.call(sdk.MethodAuthStart, scope(account), sdk.AuthStartRequest{
+				Method: "browser", Input: test.input,
+			}, raw(account))
+			if !test.allowed {
+				if frame.Error == nil || frame.Error.Code != "invalid_params" || frame.Error.Outcome != "not-started" ||
+					len(frame.Result) != 0 || calls.Load() != 0 || len(h.state) != 0 {
+					t.Fatalf("mismatched reauthorization input was admitted: error=%+v calls=%d state=%d", frame.Error, calls.Load(), len(h.state))
+				}
+				return
+			}
+			var started sdk.AuthStartResult
+			if frame.Error != nil || json.Unmarshal(frame.Result, &started) != nil || len(started.Continuation) == 0 || calls.Load() != 1 {
+				t.Fatalf("valid reauthorization input was rejected: error=%+v calls=%d", frame.Error, calls.Load())
+			}
+		})
+	}
+}

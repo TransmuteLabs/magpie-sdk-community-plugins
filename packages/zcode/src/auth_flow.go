@@ -156,6 +156,16 @@ func (owner *module) authStart(ctx context.Context, call sdk.Call, stream *sdk.S
 		if err := decode(request.Input, &selection); err != nil {
 			return nil, err
 		}
+		var explicit struct {
+			Site          *string `json:"site"`
+			LoginProvider *string `json:"loginProvider"`
+		}
+		if err := json.Unmarshal(request.Input, &explicit); err != nil {
+			return nil, invalid("Invalid ZCode parameters")
+		}
+		if explicit.Site != nil && explicit.LoginProvider == nil {
+			selection.LoginProvider = ""
+		}
 	}
 	if selection.Site == "zai_cn" && (selection.LoginProvider == "" || selection.LoginProvider == "zai_cn") {
 		selection.Site, selection.LoginProvider = "bigmodel", "zai_cn"
