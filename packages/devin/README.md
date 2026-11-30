@@ -1,6 +1,6 @@
 # Devin
 
-One native `devin-inbound` **0.8.5** package provides Devin ingress, Chat and
+One native `devin-inbound` **0.8.6** package provides Devin ingress, Chat and
 Messages execution, account sign-in, models, usage, agent bootstrap and
 account-managed bundle lookup. The standard macOS arm64 build also includes
 Devin CLI and Devin Desktop and requires SDK API **1.25**. Other standard builds require
