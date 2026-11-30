@@ -25,6 +25,9 @@ var agentDeclaration []byte
 //go:embed desktop-agent.json
 var desktopAgentDeclaration []byte
 
+//go:embed desktop-registry-agent.json
+var desktopRegistryAgentDeclaration []byte
+
 const (
 	AgentID        = "devin-native"
 	DesktopAgentID = "devin-desktop"
@@ -37,6 +40,8 @@ type agentOwner struct {
 type agentOptions struct {
 	Gateway        string                   `json:"gateway"`
 	Key            string                   `json:"key"`
+	Launcher       string                   `json:"launcher,omitempty"`
+	OwnedFiles     []sdk.ActionSettingFile  `json:"ownedFiles,omitempty"`
 	Models         json.RawMessage          `json:"models"`
 	Field          string                   `json:"field,omitempty"`
 	Value          string                   `json:"value,omitempty"`
@@ -76,6 +81,10 @@ func newDesktopAgent(options ModuleOptions, declaration, desktopDeclaration []by
 	if runtime.GOOS != "darwin" {
 		desktop.Launch.ManagedProfile = false
 	} else {
+		desktop = sdk.AgentDescriptor{}
+		if err := decodeParams(desktopRegistryAgentDeclaration, &desktop); err != nil {
+			return sdk.Module{}, err
+		}
 		index := slices.IndexFunc(manifest.Agents, func(agent sdk.AgentDescriptor) bool { return agent.ID == AgentID })
 		if index < 0 || manifest.Agents[index].Launch == nil {
 			return sdk.Module{}, agentFailure("Missing Devin CLI agent declaration")
@@ -90,7 +99,7 @@ func newDesktopAgent(options ModuleOptions, declaration, desktopDeclaration []by
 	}
 	manifest.Contract.Version.Minor = sdk.AgentLaunchExecutableAPIMinor
 	if runtime.GOOS == "darwin" {
-		manifest.Contract.Version.Minor = sdk.AgentProfileExecutableAPIMinor
+		manifest.Contract.Version.Minor = sdk.AgentExternalRegistryAPIMinor
 	}
 	manifest.Compatibility.HostAPI = fmt.Sprintf("^1.%d", manifest.Contract.Version.Minor)
 	manifest.Agents = append(manifest.Agents, desktop)
@@ -243,7 +252,8 @@ func (owner *agentOwner) inspect(ctx context.Context, call sdk.Call, _ *sdk.Stre
 	if err := decodeParams(call.Params, &request); err != nil {
 		return nil, err
 	}
-	if _, err := owner.binding(request.ID, request.Binding); err != nil {
+	descriptor, err := owner.binding(request.ID, request.Binding)
+	if err != nil {
 		return nil, err
 	}
 	detail := "Selected model from the current host-owned Devin agent binding"
@@ -255,6 +265,26 @@ func (owner *agentOwner) inspect(ctx context.Context, call sdk.Call, _ *sdk.Stre
 		}
 	case DesktopAgentID:
 		detail = "Private Devin Desktop profile launcher through the local portal"
+		if len(descriptor.ConfigFiles) != 0 {
+			current, err := desktopRegistrySnapshot(request.Settings)
+			if err != nil {
+				return nil, err
+			}
+			if request.Binding.Connected {
+				var options agentOptions
+				if err := decodeParams(request.Options, &options); err != nil {
+					return nil, err
+				}
+				entry, err := devinLocalRegistryEntry(options.Launcher)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := desktopRegistryFiles(current, sdk.ActionSettingFile{}, entry, true, true); err != nil {
+					return nil, agentFailure(err.Error())
+				}
+			}
+			detail = "Reopen Devin Desktop to switch Devin Local in its existing profile"
+		}
 	}
 	return sdk.AgentInspectResult{Connected: request.Binding.Connected, Values: request.Binding.Clone().Values,
 		Detail: detail}, nil
@@ -322,5 +352,47 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 	if err := sdk.ValidateAgentBindingChange(owner.manifest, descriptor, request.Binding, request.Action, change); err != nil {
 		return nil, agentFailure("Devin native agent change does not match the host binding")
 	}
-	return sdk.AgentPlan{Files: []sdk.FileChange{}, Binding: change}, nil
+	files := []sdk.FileChange{}
+	if request.ID == DesktopAgentID && len(descriptor.ConfigFiles) != 0 {
+		if !change.Connected && !request.Binding.Connected {
+			return sdk.AgentPlan{Files: files, Binding: change}, nil
+		}
+		current, err := desktopRegistrySnapshot(request.Settings)
+		if err != nil {
+			return nil, err
+		}
+		var previous sdk.ActionSettingFile
+		if request.Action == "disconnect" && request.Binding.Connected {
+			var before []sdk.ActionSettingFile
+			if err := json.Unmarshal(options.Previous, &before); err != nil {
+				return nil, agentFailure("Devin Desktop requires its previous local registry snapshot")
+			}
+			previous, err = desktopRegistrySetting(before)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var entry json.RawMessage
+		if request.Action == "disconnect" {
+			owned, err := desktopRegistrySetting(options.OwnedFiles)
+			if err != nil || !owned.Exists {
+				return nil, agentFailure("Devin Desktop requires its applied local registry snapshot")
+			}
+			registry, err := parseDesktopRegistry(owned.Body)
+			if err != nil || registry.entry == nil {
+				return nil, agentFailure("the applied Devin Local registry entry is unavailable")
+			}
+			entry = registry.entry
+		} else {
+			entry, err = devinLocalRegistryEntry(options.Launcher)
+		}
+		if err != nil {
+			return nil, err
+		}
+		files, err = desktopRegistryFiles(current, previous, entry, change.Connected, request.Binding.Connected)
+		if err != nil {
+			return nil, agentFailure(err.Error())
+		}
+	}
+	return sdk.AgentPlan{Files: files, Binding: change}, nil
 }

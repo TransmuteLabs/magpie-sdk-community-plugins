@@ -3,7 +3,7 @@
 One native `devin-inbound` **0.8.5** package provides Devin ingress, Chat and
 Messages execution, account sign-in, models, usage, agent bootstrap and
 account-managed bundle lookup. The standard macOS arm64 build also includes
-Devin CLI and Devin Desktop and requires SDK API **1.24**. Other standard builds require
+Devin CLI and Devin Desktop and requires SDK API **1.25**. Other standard builds require
 SDK API **1.16**. The package requires `final-retry-settings`,
 `provider-signin`, `provider-saved-signin` and native ABI **1**. Paid cache keepalive remains off
 by default. The package has no community runtime dependencies.
@@ -70,16 +70,16 @@ and runs in-process. Devin's compaction helper uses the model or group
 selected for that CLI process. Updating from an older connected CLI
 descriptor requires disconnecting that descriptor first, then reconnecting
 and reselecting its model after installation. The Devin Desktop switch
-controls its separate profile. Provider account sign-ins are independent.
+controls the existing Devin Local profile. Provider account sign-ins are independent.
 
 ### Devin Desktop through Magpie
 
-With the standard macOS arm64 package and signed Devin Desktop 3.15.14
-installed at `/Applications/Devin.app`, open **Agents → Devin Desktop** in
-Magpie, choose **Connect**, then **Open**. Magpie prepares a separate profile,
-signs it in as Magpie Local and supplies the chat catalog allowed by the
-profile's Magpie key. The same profile and history are used on later opens.
-See [macOS setup and verified versions](docs/LOCAL-DESKTOP.md#macos-apple-silicon-darwinarm64-private-profile).
+With Magpie SDK 1.25, the standard macOS arm64 package and signed Devin
+Desktop 3.15.14 at `/Applications/Devin.app`, open **Agents → Devin Desktop**
+and choose **Connect**. Quit and reopen Devin Desktop, then open the existing
+Devin Local chat. Its catalog comes from the gateway key for this binding.
+Choose **Disconnect**, then reopen Devin Desktop to return to its original
+route. See the [macOS setup](docs/LOCAL-DESKTOP.md#macos-apple-silicon-darwinarm64-existing-profile).
 
 For the Linux AMD64 development package with the portal, profile
 prep tool, `devin-desktop-magpie` supervisor script (installed from

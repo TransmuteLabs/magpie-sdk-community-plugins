@@ -510,7 +510,7 @@ class DistributionTests(unittest.TestCase):
             {key: value for key, value in base_manifest.items() if key != "agents"},
         )
 
-    def test_standard_darwin_build_includes_managed_desktop(self):
+    def test_standard_darwin_build_includes_local_desktop_registry(self):
         with tempfile.TemporaryDirectory(prefix="devin-darwin-build-") as temporary:
             root = Path(temporary)
             sdk = root / "sdk"
@@ -532,9 +532,9 @@ class DistributionTests(unittest.TestCase):
             manifest = json.loads((destination / "magpie-plugin.json").read_text())
             self.assertEqual(manifest["entry"], "plugin.dylib")
             self.assertEqual(manifest["compatibility"]["platforms"], ["darwin/arm64"])
-            self.assertEqual(manifest["contract"]["version"]["minor"], 24)
-            self.assertEqual(manifest["compatibility"]["hostAPI"], "^1.24")
-            desktop_agent = json.loads((PACKAGE / "src/desktop-agent.json").read_text())
+            self.assertEqual(manifest["contract"]["version"]["minor"], 25)
+            self.assertEqual(manifest["compatibility"]["hostAPI"], "^1.25")
+            desktop_agent = json.loads((PACKAGE / "src/desktop-registry-agent.json").read_text())
             self.assertIn(desktop_agent, manifest["agents"])
             cli, = (agent for agent in manifest["agents"] if agent["id"] == "devin-native")
             self.assertEqual(cli["name"], "Devin CLI")

@@ -17,6 +17,30 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--magpie-mode" && os.Args[2] == "desktop-signin-recover" {
+		data, err := desktopSignInDataHome()
+		if err == nil {
+			err = recoverDesktopSignIn(data)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "--magpie-mode" && os.Args[2] == "desktop-signin-lease" {
+		if err := runDesktopSignInLease(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) >= 3 && os.Args[1] == "--magpie-mode" && os.Args[2] == "desktop-agent" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runDesktopAgent(ctx, os.Args[3:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) >= 3 && os.Args[1] == "--magpie-mode" && os.Args[2] == "cli" {
 		runCLIMain(os.Args[3:])
 		return

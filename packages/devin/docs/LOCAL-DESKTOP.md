@@ -1,8 +1,8 @@
 # Devin Desktop through Magpie
 
-Connect on macOS creates a separate profile and launches the installed signed
-client. The Linux development setup below also uses a separate profile. The
-verified Linux combination is
+On macOS the SDK plans a Devin Local entry in the existing Desktop profile's
+local registry. The Linux development setup below uses a separate test
+profile. The verified Linux combination is
 Linux AMD64 Desktop `3.15.14`, SDK Devin `0.8.4` and Magpie `1b9af1e67`
 (receipt `00985250`). The provider and credentials were synthetic.
 There is no vendor proxy, ACP endpoint, cloud agent, token migration or
@@ -154,21 +154,32 @@ standard package and the agent uses a managed profile.
    display label so routes with the same model name can show their providers
    or group. The selected model ID is sent to Magpie unchanged.
 
-### macOS Apple Silicon (`darwin/arm64`) private profile
+### macOS Apple Silicon (`darwin/arm64`) existing profile
 
-With the standard macOS arm64 SDK distribution and a Magpie host supporting
-SDK 1.24, install the signed Devin 3.15.14 app in `/Applications/Devin.app`. The
-launcher requires Python 3.9 or later on the macOS app's PATH. In Magpie,
-open **Agents**, connect **Devin Desktop**, then choose **Open**.
-Connect prepares a separate profile and stores its gateway and local session
-keys in a private launcher file. The preparer keeps Python bytecode caches
-out of the installed SDK package. On first Open, the loopback portal enrolls
-the local profile as **Magpie Local**. Subsequent launches use the session
-saved by Devin. The catalog follows the profile's key policy in Magpie.
-Open refreshes the gateway credential after key rotation. Disconnect
-disables that key and keeps the profile and history. Reconnect uses the
-same local session. Sync after an SDK update refreshes the launch metadata
-and enrollment extension while preserving the existing sign-in and history.
+The standard macOS arm64 distribution requires Magpie SDK 1.25 and the
+signed Stable app at `/Applications/Devin.app`. If Magpie still owns an
+earlier separate Desktop profile, disconnect that binding first so the
+new declaration can take ownership. The old profile stays on disk.
+
+In Magpie **Agents**, connect **Devin Desktop**, then quit and reopen the
+ordinary Devin Desktop application. Open the existing Devin Local chat.
+The [documented local ACP registry](https://docs.devin.ai/desktop/acp.md#local-registry-config)
+selects the packaged launcher for the existing `devin-cli` identity. The
+launcher starts the signed bundled executable with the inherited session
+directories and an independent loopback key. Magpie's gateway key stays
+in the launcher environment. The catalog follows that gateway key's policy.
+
+An existing standalone Devin `credentials.toml` is moved to a private
+backup directory beside it while the local agent uses the loopback portal.
+A separate lease process restores the file after the final agent exits, even
+if its launcher was terminated. Disconnect restores the prior local registry
+entry, revokes the Magpie key and recovers a parked file once no agent holds
+it. A newer sign-in and the original backup both remain available if they
+conflict. Reopen Desktop for the restored registry to take effect.
+If Magpie reports that local sign-in still needs recovery, the backup is
+`.magpie-desktop-signin/credentials.toml` under Devin's data directory.
+The packaged `desktop-portal --magpie-mode desktop-signin-recover` retries the
+checked restore using the same home and data directory as the original launch.
 
 For a manual private fixture or an older Desktop SDK distribution, prepare
 and open the profile as follows.

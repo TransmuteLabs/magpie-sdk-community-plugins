@@ -8,11 +8,12 @@ import sys
 
 PACKAGE = Path(__file__).resolve().parents[1]
 DESKTOP_AGENT = "desktop-agent.json"
+DESKTOP_REGISTRY_AGENT = "desktop-registry-agent.json"
 DESKTOP_SUPERVISOR = "scripts/desktop_launch.py"
 DESKTOP_SUPERVISOR_NAME = "devin-desktop-magpie"
 DESKTOP_DEVELOPMENT_PLATFORMS = ("linux/amd64", "darwin/arm64")
 DESKTOP_API = 23
-CLI_PROFILE_API = 24
+DESKTOP_REGISTRY_API = 25
 sys.path.insert(0, str(PACKAGE.parents[1] / "scripts"))
 
 from _workspace import build_environment
@@ -48,7 +49,8 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
             if target["GOOS"] != "darwin":
                 del desktop_agent["launch"]["managedProfile"]
             else:
-                api = CLI_PROFILE_API
+                api = DESKTOP_REGISTRY_API
+                desktop_agent = json.loads((source / DESKTOP_REGISTRY_AGENT).read_text())
                 cli_agent, = (item for item in manifest["agents"] if item["id"] == "devin-native")
                 cli_agent["name"] = "Devin CLI"
                 cli_agent["launch"].update(executable="desktop-portal", args={"--magpie-mode": "cli"})

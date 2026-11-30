@@ -403,12 +403,10 @@ func TestDesktopAgentSliceAppendsLaunchOnlyDescriptorWithoutChangingDefaultOrCLI
 	}
 	desktop := desktopModule.Manifest.Agents[1]
 	if desktop.ID != DesktopAgentID || desktop.Name != "Devin Desktop" || desktop.Bin != "devin-desktop-magpie" ||
-		desktop.Profile != nil || len(desktop.Fields) != 0 || len(desktop.ConfigFiles) != 0 ||
+		desktop.Profile != nil || len(desktop.Fields) != 0 ||
 		len(desktop.Aliases) != 0 || len(desktop.UA) != 0 || desktop.Library != nil ||
 		desktop.Launch == nil || desktop.Launch.Model != "" ||
-		desktop.Launch.Executable != desktop.Bin || desktop.Launch.ManagedProfile != (runtime.GOOS == "darwin") ||
-		len(desktop.Launch.Args) != 0 || len(desktop.Launch.Plain) != 0 ||
-		!reflect.DeepEqual(desktop.Launch.Env, map[string]string{"MAGPIE_DEVIN_GATEWAY_URL": "{url}"}) {
+		desktop.Launch.ManagedProfile || len(desktop.Launch.Plain) != 0 {
 		t.Fatalf("unexpected devin-desktop descriptor: %+v", desktop)
 	}
 	var external sdk.Manifest
@@ -416,7 +414,11 @@ func TestDesktopAgentSliceAppendsLaunchOnlyDescriptorWithoutChangingDefaultOrCLI
 		t.Fatal(err)
 	}
 	var appended sdk.AgentDescriptor
-	if err := json.Unmarshal(desktopAgentDeclaration, &appended); err != nil {
+	declaration := desktopAgentDeclaration
+	if runtime.GOOS == "darwin" {
+		declaration = desktopRegistryAgentDeclaration
+	}
+	if err := json.Unmarshal(declaration, &appended); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "darwin" {
@@ -425,8 +427,8 @@ func TestDesktopAgentSliceAppendsLaunchOnlyDescriptorWithoutChangingDefaultOrCLI
 	external.Contract.Version.Minor = sdk.AgentLaunchExecutableAPIMinor
 	external.Compatibility.HostAPI = "^1.23"
 	if runtime.GOOS == "darwin" {
-		external.Contract.Version.Minor = sdk.AgentProfileExecutableAPIMinor
-		external.Compatibility.HostAPI = "^1.24"
+		external.Contract.Version.Minor = sdk.AgentExternalRegistryAPIMinor
+		external.Compatibility.HostAPI = "^1.25"
 		cli := &external.Agents[0]
 		cli.Name = "Devin CLI"
 		cli.Launch.Executable = "desktop-portal"
@@ -467,42 +469,71 @@ func TestDesktopAgentHostBindingLifecycleAndRejections(t *testing.T) {
 	}
 	before := &sdk.AgentBindingSnapshot{Target: DesktopAgentID, Revision: "0", Values: map[string]string{}}
 	options := json.RawMessage(`{"gateway":"http://127.0.0.1:3425","key":"private-host-key","models":[{"value":"magpie/group/work","maxOutput":4096,"efforts":["low"],"defaultEffort":"low"}],"decisionModels":[{"id":"judge/native","name":"Native judge","provider":"judge","endpoints":["/v1/decisions"]}]}`)
+	var initial, applied, disconnectOptions json.RawMessage
+	wantFiles := 0
+	detail := "Private Devin Desktop profile launcher through the local portal"
+	if runtime.GOOS == "darwin" {
+		options = append(append(json.RawMessage(nil), options[:len(options)-1]...),
+			[]byte(`,"launcher":"/Applications/Magpie.app/Contents/MacOS/magpie"}`)...)
+		initial = desktopRegistryTestSettings(t, sdk.ActionSettingFile{
+			Path: desktopRegistryPath, BeforeHash: sdk.MissingActionHash,
+		})
+		wantFiles = 1
+		detail = "Reopen Devin Desktop to switch Devin Local in its existing profile"
+	}
 	value, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
-		ID: DesktopAgentID, Action: "connect", Binding: before, Options: options})
+		ID: DesktopAgentID, Action: "connect", Binding: before, Options: options, Settings: initial})
 	if err != nil {
 		t.Fatal("devin-desktop connect failed", err)
 	}
 	plan := value.(sdk.AgentPlan)
-	if len(plan.Files) != 0 || plan.Binding == nil || !plan.Binding.Connected ||
+	if len(plan.Files) != wantFiles || plan.Binding == nil || !plan.Binding.Connected ||
 		plan.Binding.Revision != "0" || plan.Binding.Values == nil || len(plan.Binding.Values) != 0 ||
 		before.Connected || len(before.Values) != 0 {
 		t.Fatalf("devin-desktop connect lost CAS, leaked credentials/values or mutated input: %+v", plan)
 	}
+	if wantFiles == 1 {
+		if bytes.Contains(plan.Files[0].Body, []byte("private-host-key")) {
+			t.Fatal("the gateway key reached the ACP registry")
+		}
+		owned := sdk.ActionSettingFile{
+			Path: desktopRegistryPath, Exists: true, Body: plan.Files[0].Body,
+		}
+		applied = desktopRegistryTestSettings(t, owned)
+		disconnect, err := json.Marshal(map[string][]sdk.ActionSettingFile{
+			"previous":   {{Path: desktopRegistryPath, BeforeHash: sdk.MissingActionHash}},
+			"ownedFiles": {owned},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		disconnectOptions = disconnect
+	}
 	current := &sdk.AgentBindingSnapshot{Target: DesktopAgentID, Revision: "1", Connected: true, Values: map[string]string{}}
 	inspected, err := agentRequest(t, module, sdk.MethodAgentInspect, sdk.AgentInspectRequest{
-		ID: DesktopAgentID, Binding: current})
+		ID: DesktopAgentID, Binding: current, Settings: applied, Options: options})
 	if err != nil {
 		t.Fatal("devin-desktop inspect failed", err)
 	}
 	result := inspected.(sdk.AgentInspectResult)
 	if !result.Connected || len(result.Values) != 0 ||
-		result.Detail != "Private Devin Desktop profile launcher through the local portal" {
+		result.Detail != detail {
 		t.Fatalf("unexpected devin-desktop inspect result: %+v", result)
 	}
 	synced, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
-		ID: DesktopAgentID, Action: "sync", Binding: current, Options: options})
+		ID: DesktopAgentID, Action: "sync", Binding: current, Options: options, Settings: applied})
 	if err != nil || !synced.(sdk.AgentPlan).Binding.Connected ||
 		len(synced.(sdk.AgentPlan).Binding.Values) != 0 || len(synced.(sdk.AgentPlan).Files) != 0 {
 		t.Fatal("devin-desktop sync failed", err)
 	}
 	disconnected, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
-		ID: DesktopAgentID, Action: "disconnect", Binding: current})
+		ID: DesktopAgentID, Action: "disconnect", Binding: current, Settings: applied, Options: disconnectOptions})
 	if err != nil || disconnected.(sdk.AgentPlan).Binding.Connected ||
 		disconnected.(sdk.AgentPlan).Binding.Revision != "1" || len(disconnected.(sdk.AgentPlan).Binding.Values) != 0 {
 		t.Fatal("devin-desktop offline disconnect failed", err)
 	}
 	offlineSync, err := agentRequest(t, module, sdk.MethodAgentPlan, sdk.AgentPlanRequest{
-		ID: DesktopAgentID, Action: "sync", Binding: before})
+		ID: DesktopAgentID, Action: "sync", Binding: before, Settings: initial, Options: disconnectOptions})
 	if err != nil || offlineSync.(sdk.AgentPlan).Binding.Connected {
 		t.Fatal("disconnected devin-desktop sync required a gateway", err)
 	}

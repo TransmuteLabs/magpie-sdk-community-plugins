@@ -1,0 +1,17 @@
+{
+  "id": "devin-desktop",
+  "name": "Devin Desktop",
+  "bin": "devin-desktop-magpie",
+  "configFiles": [".windsurf/acp/registry.json"],
+  "launch": {
+    "executable": "desktop-portal",
+    "externalRegistry": true,
+    "disconnectArgs": ["--magpie-mode", "desktop-signin-recover"],
+    "args": {"--magpie-mode": "desktop-agent"},
+    "env": {
+      "MAGPIE_DEVIN_GATEWAY_URL": "{url}",
+      "MAGPIE_DEVIN_DESKTOP_REGISTRY": "{config}",
+      "MAGPIE_GATEWAY_KEY": "{key}"
+    }
+  }
+}
