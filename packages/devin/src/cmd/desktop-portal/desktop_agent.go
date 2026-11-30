@@ -48,13 +48,16 @@ func runDesktopAgent(ctx context.Context, args []string) error {
 		return errors.New("Devin Desktop's local ACP registry is unavailable")
 	}
 	executable := filepath.Join(stableDesktop, "Contents/Resources/app/extensions/windsurf/devin/bin/devin")
-	requirement := "anchor apple generic and certificate leaf[subject.OU] = \"83Z2LHX6XW\" and identifier "
+	// codesign distinguishes an inline requirement from a file by the leading '='.
+	requirement := "=anchor apple generic and certificate leaf[subject.OU] = \"83Z2LHX6XW\" and identifier "
 	for _, component := range []struct{ path, id string }{
 		{stableDesktop, "com.exafunction.windsurf"}, {executable, "devin"},
 	} {
 		verifyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := exec.CommandContext(verifyCtx, "/usr/bin/codesign", "--verify", "--strict", "-R",
-			requirement+fmt.Sprintf("%q", component.id), component.path).Run()
+		verify := exec.CommandContext(verifyCtx, "/usr/bin/codesign", "--verify", "--strict", "-R",
+			requirement+fmt.Sprintf("%q", component.id), component.path)
+		verify.Stderr = os.Stderr
+		err := verify.Run()
 		cancel()
 		if err != nil {
 			return fmt.Errorf("verify the signed Devin Desktop component %s: %w", component.id, err)
