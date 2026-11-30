@@ -989,7 +989,7 @@
       "command": "python3 scripts/build.py --output DISTRIBUTION",
       "alias": "--agent",
       "surface": "one native module includes inbound, outbound, request-policy, agent, auth, model, usage/Facts/diagnostics, finite bootstrap and default-off paid fresh-account cache tasks",
-      "darwinArm64": {"entrypoint": "./cmd/native-agent-desktop", "sdkMinimum": "1.23", "desktopManifest": "src/desktop-agent.json"},
+      "darwinArm64": {"entrypoint": "./cmd/native-agent-desktop", "sdkMinimum": "1.24", "desktopManifest": "src/desktop-agent.json"},
       "compatibility": {"--paired-only": "src/magpie-plugin.json", "--inbound-only": "src/magpie-inbound.json"},
       "sourceConstructors": "New/NewModule retain paired compatibility; standard packaged runtime registers NewAgent",
       "testedPlatform": "linux/amd64",

@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -401,7 +403,188 @@ func TestDesktopPortalRejectsNonlocalConfiguration(t *testing.T) {
 	}
 }
 
+func TestDesktopPortalCLIHistoryProjection(t *testing.T) {
+	const selected = "fixture/cli-model"
+	toolCall := bytes.Join([][]byte{
+		protoText(1, "call-1"),
+		protoText(2, "read"),
+		protoText(3, `{}`),
+	}, nil)
+	providerPayload := bytes.Join([][]byte{
+		metadataMessage(clientKey),
+		protoText(21, selected),
+		protoBytes(3, protoPrompt(1, "open file")),
+		protoBytes(3, protoPrompt(2, "reading",
+			protoBytes(6, toolCall),
+			protoText(15, "resp_cli_sentinel"),
+			protoText(19, "commentary"),
+			protoText(22, "prior/openai"))),
+		protoBytes(3, protoPrompt(4, "file contents", protoText(7, "call-1"))),
+		protoBytes(3, protoPrompt(2, "",
+			protoVarint(13, 1),
+			protoText(12, "redacted-sig-sentinel"),
+			protoText(18, "anthropic"))),
+		protoBytes(3, protoPrompt(2, "gemini summary",
+			protoBytes(17, []byte("gemini-sig-sentinel")),
+			protoText(18, "gemini"),
+			protoText(22, "prior/gemini"))),
+		protoBytes(3, protoPrompt(2, "same owner reply",
+			protoText(11, "same-owner-thought"),
+			protoText(12, "same-owner-sig"),
+			protoText(18, "sealed"),
+			protoText(22, selected))),
+		protoBytes(3, protoPrompt(1, "next step")),
+	}, nil)
+	providerFrame := connectFrame(providerPayload)
+
+	t.Run("CLI routes authenticated compaction before deciding signature ownership", func(t *testing.T) {
+		var forwarded []byte
+		var calls atomic.Int32
+		_, frontend := testPortalWithConfig(t, true, selected, func(writer http.ResponseWriter, request *http.Request) {
+			calls.Add(1)
+			if request.RequestURI != codec.DesktopChatPath || request.Header.Get("Authorization") != "Bearer "+gatewayKey {
+				http.Error(writer, "unexpected native chat request", http.StatusInternalServerError)
+				return
+			}
+			var err error
+			forwarded, err = io.ReadAll(request.Body)
+			if err != nil {
+				http.Error(writer, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/connect+proto")
+			writer.WriteHeader(http.StatusOK)
+		})
+		compaction := bytes.Replace(providerPayload, protoText(21, selected), protoText(21, "compactor"), 1)
+		request := portalRequest(t, t.Context(), frontend.URL+nativePrefix+codec.Path, connectFrame(compaction), true)
+		request.Header.Set("X-Api-Key", clientKey)
+		response, err := frontend.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK || calls.Load() != 1 {
+			t.Fatalf("CLI projection request failed: status=%d calls=%d", response.StatusCode, calls.Load())
+		}
+		for _, forbidden := range []string{"resp_cli_sentinel", "commentary", "redacted-sig-sentinel", "gemini-sig-sentinel"} {
+			if strings.Contains(string(forwarded), forbidden) {
+				t.Fatalf("projected CLI request forwarded provider metadata %q", forbidden)
+			}
+		}
+		headers := http.Header{"Content-Type": {"application/connect+proto"}, "Connect-Protocol-Version": {"1"}}
+		decoded, envelope, err := codec.DecodeDesktopChat(t.Context(), headers, forwarded)
+		if err != nil {
+			t.Fatalf("DecodeDesktopChat rejected CLI projected body: %v", err)
+		}
+		if len(envelope.Claims) != 1 || envelope.Claims[0].Digest != codec.SignatureDigest([]byte("same-owner-sig")) ||
+			envelope.Claims[0].Format != "sealed" || envelope.Claims[0].Model != selected {
+			t.Fatalf("same-owner continuation claim lost: %+v", envelope.Claims)
+		}
+		var canonical struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role       string `json:"role"`
+				Content    string `json:"content"`
+				ToolCallID string `json:"tool_call_id"`
+				ToolCalls  []struct {
+					ID string `json:"id"`
+				} `json:"tool_calls"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(decoded.Body, &canonical); err != nil {
+			t.Fatal(err)
+		}
+		if canonical.Model != selected || len(canonical.Messages) != 6 ||
+			canonical.Messages[0].Content != "open file" ||
+			canonical.Messages[1].Content != "reading" || len(canonical.Messages[1].ToolCalls) != 1 ||
+			canonical.Messages[1].ToolCalls[0].ID != "call-1" ||
+			canonical.Messages[2].Role != "tool" || canonical.Messages[2].ToolCallID != "call-1" ||
+			canonical.Messages[2].Content != "file contents" ||
+			canonical.Messages[3].Content != "gemini summary" ||
+			canonical.Messages[4].Content != "same owner reply" ||
+			canonical.Messages[5].Content != "next step" {
+			t.Fatalf("CLI projected history lost visible turns or tool IDs: %s", decoded.Body)
+		}
+	})
+
+	t.Run("CLI enforces auth before projection and rejects malformed or unsupported history", func(t *testing.T) {
+		var calls atomic.Int32
+		_, frontend := testPortalWithConfig(t, true, "", func(writer http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			writer.WriteHeader(http.StatusOK)
+		})
+		malformed := func(prompt []byte, key string) []byte {
+			return connectFrame(bytes.Join([][]byte{
+				metadataMessage(key),
+				protoText(21, selected),
+				protoBytes(3, prompt),
+			}, nil))
+		}
+		unauth := portalRequest(t, t.Context(), frontend.URL+codec.Path,
+			malformed(protoPrompt(2, "bad", protoText(14, "unsupported-annotation")), gatewayKey), true)
+		response, err := frontend.Client().Do(unauth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusUnauthorized || calls.Load() != 0 {
+			t.Fatalf("unauthorized malformed CLI history did not fail auth first: status=%d calls=%d", response.StatusCode, calls.Load())
+		}
+		for name, prompt := range map[string][]byte{
+			"ambiguous role":       bytes.Join([][]byte{protoVarint(2, 1), protoVarint(2, 2), protoText(3, "both")}, nil),
+			"unsupported field 14": protoPrompt(2, "answer", protoText(14, "annotation")),
+			"tool error":           protoPrompt(4, "failed", protoText(7, "call-1"), protoVarint(9, 1)),
+			"user metadata":        protoPrompt(1, "hi", protoText(15, "resp_1")),
+		} {
+			t.Run(name, func(t *testing.T) {
+				req := portalRequest(t, t.Context(), frontend.URL+codec.Path, malformed(prompt, clientKey), true)
+				req.Header.Set("X-Api-Key", clientKey)
+				resp, err := frontend.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusBadRequest || calls.Load() != 0 {
+					t.Fatalf("invalid CLI history %s reached backend: status=%d calls=%d", name, resp.StatusCode, calls.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("Desktop default keeps strict unprojected streaming body", func(t *testing.T) {
+		var forwarded []byte
+		_, frontend := testPortal(t, func(writer http.ResponseWriter, request *http.Request) {
+			var err error
+			forwarded, err = io.ReadAll(request.Body)
+			if err != nil {
+				http.Error(writer, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writer.WriteHeader(http.StatusOK)
+		})
+		req := portalRequest(t, t.Context(), frontend.URL+codec.Path, providerFrame, true)
+		req.Header.Set("X-Api-Key", clientKey)
+		resp, err := frontend.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(forwarded), "resp_cli_sentinel") {
+			t.Fatalf("Desktop portal unexpectedly altered streaming body: status=%d", resp.StatusCode)
+		}
+		headers := http.Header{"Content-Type": {"application/connect+proto"}, "Connect-Protocol-Version": {"1"}}
+		if _, _, err := codec.DecodeDesktopChat(t.Context(), headers, forwarded); err == nil {
+			t.Fatal("Desktop default unexpectedly accepted raw CLI provider metadata")
+		}
+	})
+}
+
 func testPortal(t *testing.T, next http.HandlerFunc) (*httptest.Server, *httptest.Server) {
+	t.Helper()
+	return testPortalWithConfig(t, false, "", next)
+}
+
+func testPortalWithConfig(t *testing.T, cli bool, model string, next http.HandlerFunc) (*httptest.Server, *httptest.Server) {
 	t.Helper()
 	backend := httptest.NewServer(next)
 	t.Cleanup(backend.Close)
@@ -409,7 +592,7 @@ func testPortal(t *testing.T, next http.HandlerFunc) (*httptest.Server, *httptes
 	t.Cleanup(frontend.Close)
 	portal, err := NewPortal(PortalConfig{
 		Address: frontend.Listener.Addr().String(), Origin: testOrigin, GatewayURL: backend.URL,
-		ClientKey: clientKey, GatewayKey: gatewayKey,
+		ClientKey: clientKey, GatewayKey: gatewayKey, CLI: cli, CLIModel: model,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -443,6 +626,28 @@ func metadataMessage(key string) []byte {
 func framedMetadata(key string) []byte {
 	body := metadataMessage(key)
 	return append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(body))), body...)
+}
+
+func connectFrame(payload []byte) []byte {
+	return append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(payload))), payload...)
+}
+
+func protoVarint(field int, value uint64) []byte {
+	return binary.AppendUvarint(binary.AppendUvarint(nil, uint64(field<<3)), value)
+}
+
+func protoBytes(field int, value []byte) []byte {
+	out := binary.AppendUvarint(nil, uint64(field<<3|2))
+	out = binary.AppendUvarint(out, uint64(len(value)))
+	return append(out, value...)
+}
+
+func protoText(field int, value string) []byte {
+	return protoBytes(field, []byte(value))
+}
+
+func protoPrompt(role uint64, text string, extra ...[]byte) []byte {
+	return bytes.Join(append([][]byte{protoVarint(2, role), protoText(3, text)}, extra...), nil)
 }
 
 func setPortalKey(key string) func(*http.Request) {

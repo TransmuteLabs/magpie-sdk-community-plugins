@@ -55,12 +55,19 @@ connect. Running `devin` in a shell with Magpie's connected function, or
 `magpie devin-native run`, opens the standalone terminal client. Magpie
 launches a loopback portal for that process and supplies local credentials
 automatically. The CLI gets its allowed model catalog through Magpie.
+Use `devin auth status` to inspect the local sign-in and the Magpie agent
+switch to connect or disconnect it.
 
 The CLI continues its local sessions with `devin -r` and `devin -c` from
-the standalone client's session store, including an existing
-`DEVIN_SESSIONS_DIR` override. Magpie keeps its CLI settings and workspace
-trust in `~/.local/share/magpie/devin-cli`. Each process has a separate
-loopback credential and runs in-process. Updating from an older connected CLI
+the standalone client's session store. The launcher honors
+`DEVIN_SESSIONS_DIR` and reads the existing `session_store` setting or its
+`DEVIN_SESSION_STORE` override. A session already open in
+another CLI process stays locked. Continuing a session on a Magpie model
+can save that model in the shared history. Magpie keeps its CLI settings,
+workspace trust and home in `~/.local/share/magpie/devin-cli`. CLI tools
+inherit that profile home. Each process has a separate loopback credential
+and runs in-process. Devin's compaction helper uses the model or group
+selected for that CLI process. Updating from an older connected CLI
 descriptor requires disconnecting that descriptor first, then reconnecting
 and reselecting its model after installation. The Devin Desktop switch
 controls its separate profile. Provider account sign-ins are independent.

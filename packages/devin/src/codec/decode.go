@@ -327,12 +327,34 @@ func cacheOptions(b []byte) (map[string]string, error) {
 	}
 }
 
+var chatPromptSchema = map[int]int{
+	1:  textField,
+	2:  0,
+	3:  textField,
+	4:  0,
+	5:  0,
+	6:  2 | repeated,
+	7:  textField,
+	8:  2,
+	9:  0,
+	10: 2 | repeated,
+	11: textField,
+	12: textField,
+	13: 0,
+	15: textField,
+	16: textField,
+	17: 2,
+	18: textField,
+	19: textField,
+	22: textField,
+}
+
 func decodePrompt(b []byte) (map[string]any, error) {
 	return decodePromptForClient(b, false, nil, 0)
 }
 
 func decodePromptForClient(b []byte, localDesktop bool, history *desktopHistory, index int) (map[string]any, error) {
-	m, err := readMessage(b, map[int]int{1: textField, 2: 0, 3: textField, 4: 0, 5: 0, 6: 2 | repeated, 7: textField, 8: 2, 9: 0, 10: 2 | repeated, 11: textField, 12: textField, 13: 0, 15: textField, 16: textField, 17: 2, 18: textField, 19: textField, 22: textField})
+	m, err := readMessage(b, chatPromptSchema)
 	if err != nil {
 		return nil, err
 	}

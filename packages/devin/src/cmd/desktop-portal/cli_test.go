@@ -10,13 +10,15 @@ import (
 
 func TestCLIProfileKeepsCredentialsPerLaunchAndDeviceStateShared(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "share", "devin-cli")
-	sessions := filepath.Join(t.TempDir(), "devin")
+	sessions := cliSessionProfile{root: filepath.Join(t.TempDir(), "devin"), database: filepath.Join(t.TempDir(), "sessions.db"), store: "files"}
 	t.Setenv("DEVIN_API_KEY", "gateway-fixture-key")
 	t.Setenv("WINDSURF_API_KEY", "unrelated-fixture-key")
 	t.Setenv("HTTPS_PROXY", "http://other.invalid")
 	t.Setenv("DEVIN_TEST_KEEP", "unrelated-devin-option")
 	t.Setenv("DEVIN_SESSIONS_DIR", "ignored-duplicate")
-	t.Setenv("DEVIN_SESSION_STORE", "files")
+	t.Setenv("DEVIN_SESSION_STORE", "ignored-store")
+	t.Setenv("CHISEL_SESSION_DB", "ignored-database")
+	t.Setenv("CHISEL_MOCK_BACKEND_ADDR", "external-fixture")
 	firstRoot, nextRoot := t.TempDir(), t.TempDir()
 	firstKey, nextKey := "first-local-fixture-key", "second-local-fixture-key"
 	first, env, err := prepareCLIProfile(profile, firstRoot, sessions, "http://127.0.0.1:1234", firstKey)
@@ -24,6 +26,9 @@ func TestCLIProfileKeepsCredentialsPerLaunchAndDeviceStateShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(first, []byte("{\"test\":true}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(first, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	state := filepath.Join("devin", "cli", "trusted_workspaces.json")
@@ -57,10 +62,12 @@ func TestCLIProfileKeepsCredentialsPerLaunchAndDeviceStateShared(t *testing.T) {
 		}
 	}
 	if !slices.Contains(env, "WINDSURF_API_KEY="+firstKey) || !slices.Contains(env, "XDG_DATA_HOME="+firstRoot) ||
-		!slices.Contains(env, "DEVIN_SESSIONS_DIR="+sessions) || !slices.Contains(env, "DEVIN_SESSION_STORE=files") ||
+		!slices.Contains(env, "DEVIN_SESSIONS_DIR="+sessions.root) || !slices.Contains(env, "DEVIN_SESSION_STORE=files") ||
+		!slices.Contains(env, "CHISEL_SESSION_DB="+sessions.database) ||
 		slices.ContainsFunc(env, func(value string) bool {
 			return strings.Contains(value, "fixture-key") && value != "WINDSURF_API_KEY="+firstKey ||
-				value == "DEVIN_SESSIONS_DIR=ignored-duplicate" ||
+				value == "DEVIN_SESSIONS_DIR=ignored-duplicate" || value == "CHISEL_SESSION_DB=ignored-database" ||
+				value == "DEVIN_SESSION_STORE=ignored-store" || strings.HasPrefix(value, "CHISEL_MOCK_BACKEND_ADDR=") ||
 				strings.HasPrefix(value, "HTTPS_PROXY=") || strings.HasPrefix(value, "DEVIN_TEST_KEEP=")
 		}) {
 		t.Fatal("child environment does not isolate credentials and routing")
@@ -87,6 +94,35 @@ func TestCLISessionsRootMatchesStandaloneClient(t *testing.T) {
 	}
 }
 
+func TestCLISessionsKeepStandaloneStoreAndDatabaseOverride(t *testing.T) {
+	home, config := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("DEVIN_SESSION_STORE", "")
+	database := filepath.Join(home, "override.db")
+	t.Setenv("CHISEL_SESSION_DB", database)
+	path := filepath.Join(config, "devin")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "config.json"), []byte(`{
+		// Match standalone settings with comments, trailing commas and quoted delimiters.
+		"session_store": "files",
+		"unrelated": { "url": "https://example.invalid/*", },
+		/* closing */ }
+	`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cliSessions(home)
+	if err != nil || got.store != "files" || got.database != database {
+		t.Fatalf("standalone session configuration = %+v, %v", got, err)
+	}
+	t.Setenv("DEVIN_SESSION_STORE", "sqlite")
+	got, err = cliSessions(home)
+	if err != nil || got.store != "sqlite" {
+		t.Fatalf("explicit store selection = %+v, %v", got, err)
+	}
+}
+
 func TestCLILaunchRejectsExternalOverrides(t *testing.T) {
 	t.Setenv("DEVIN_API_KEY", "gateway-fixture-key")
 	t.Setenv("WINDSURF_API_SERVER_URL", "http://127.0.0.1:3425")
@@ -94,5 +130,67 @@ func TestCLILaunchRejectsExternalOverrides(t *testing.T) {
 		if err := runCLI(t.Context(), []string{arg}); err == nil || !strings.Contains(err.Error(), "is managed") {
 			t.Errorf("%s: launch override accepted (%v)", arg, err)
 		}
+	}
+	for _, args := range [][]string{
+		{"--model", "group/selected", "cloud"},
+		{".", "cloud"},
+		{"-p", "cloud"},
+		{"-r", "cloud"},
+		{"--model", "cloud"},
+		{"--model", "help", "cloud"},
+		{"--model", "help", "auth", "login"},
+		{"--model", "auth", "login"},
+		{"--harness", "list", "ssh", "session"},
+		{"ssh", "session"},
+		{"forward", "session", "3000"},
+		{"connect", "code"},
+		{"worker"},
+		{"acp", "--login"},
+		{"setup"},
+		{"desktop"},
+		{"uninstall"},
+		{"update"},
+		{"--model=group/selected", "auth", "login"},
+		{"auth", "logout"},
+	} {
+		if err := validateCLIArgs(args); err == nil {
+			t.Errorf("%v: external launch command accepted", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"--model", "group/selected", "models"},
+		{"-p=cloud"},
+		{"-p=--cloud"},
+		{"-r=cloud"},
+		{"-r"},
+		{"auth", "status"},
+		{"help", "cloud"},
+		{"mcp", "get", "cloud"},
+		{"--model", "group/selected", "mcp", "get", "cloud"},
+		{"--", "cloud"},
+		{"--", "auth", "--help"},
+	} {
+		if err := validateCLIArgs(args); err != nil {
+			t.Errorf("%v: ordinary local command refused: %v", args, err)
+		}
+	}
+}
+
+func TestCLIModelIgnoresPromptArguments(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"separate", []string{"--model", "group/model", "-r"}, "group/model"},
+		{"attached", []string{"--model=group/model", "-c"}, "group/model"},
+		{"last model", []string{"--model", "first", "--model=group/model", "-c"}, "group/model"},
+		{"literal", []string{"-p", "--", "--model", "literal"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := cliModel(tt.args); got != tt.want {
+				t.Fatalf("CLI model = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

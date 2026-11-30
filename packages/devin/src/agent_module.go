@@ -84,6 +84,8 @@ func newDesktopAgent(options ModuleOptions, declaration, desktopDeclaration []by
 		cli.Name = "Devin CLI"
 		cli.Launch.Executable = "desktop-portal"
 		cli.Launch.Args = map[string]string{"--magpie-mode": "cli"}
+		// The host scans plain tokens across argv, including prompt text.
+		// Keep command parsing and the local sign-in in the CLI launcher.
 		cli.Launch.Plain = nil
 	}
 	manifest.Contract.Version.Minor = sdk.AgentLaunchExecutableAPIMinor
@@ -303,7 +305,7 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 	}
 	if change.Connected {
 		validGateway := agentLoopback
-		if request.ID == DesktopAgentID {
+		if request.ID == DesktopAgentID || descriptor.Launch != nil && descriptor.Launch.Executable == "desktop-portal" {
 			validGateway = desktopGatewayOrigin
 		}
 		if !validGateway(options.Gateway) {

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/url"
@@ -50,28 +53,20 @@ func runCLI(ctx context.Context, args []string) error {
 	if gateway.Hostname() == "localhost" {
 		gateway.Host = net.JoinHostPort("127.0.0.1", gateway.Port())
 	}
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		flag, _, _ := strings.Cut(arg, "=")
-		switch flag {
-		case "--cloud", "--config", "--process-model":
-			return fmt.Errorf("%s is managed by the Magpie Devin CLI profile", flag)
-		}
+	if err := validateCLIArgs(args); err != nil {
+		return err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	sessions, err := cliSessionsRoot(home)
+	sessions, err := cliSessions(home)
 	if err != nil {
 		return err
 	}
-	executable := filepath.Join(home, ".local", "share", "devin", "cli", "_versions", "current", "bin", "devin")
-	info, err := os.Stat(executable)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		return errors.New("the standalone Devin CLI is missing from its standard installation directory")
+	executable, err := findCLI(home)
+	if err != nil {
+		return err
 	}
 
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
@@ -83,6 +78,7 @@ func runCLI(ctx context.Context, args []string) error {
 	address := listener.Addr().String()
 	portal, err := desktop.NewPortal(desktop.PortalConfig{
 		Address: address, GatewayURL: gateway.String(), GatewayKey: gatewayKey, ClientKey: clientKey,
+		CLI: true, CLIModel: cliModel(args),
 	})
 	if err != nil {
 		return err
@@ -121,6 +117,108 @@ func runCLI(ctx context.Context, args []string) error {
 	return command.Run()
 }
 
+func validateCLIArgs(args []string) error {
+	var command string
+	var optionValue, possibleAuth bool
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		flag, _, attached := strings.Cut(arg, "=")
+		switch flag {
+		case "--cloud", "--config", "--process-model":
+			return fmt.Errorf("%s is managed by the Magpie Devin CLI profile", flag)
+		}
+		if possibleAuth && (arg == "login" || arg == "logout") {
+			return errors.New("the local Devin CLI sign-in is managed by Magpie")
+		}
+		if command != "" {
+			continue
+		}
+		// Devin can interpret a reserved token as a subcommand even where
+		// an option takes a value. An ambiguous token cannot suppress checks.
+		switch arg {
+		case "cloud", "ssh", "forward", "connect", "worker":
+			return fmt.Errorf("%s requires a Devin Cloud session", arg)
+		case "setup", "desktop", "update", "uninstall", "acp", "daemon":
+			return fmt.Errorf("%s is outside the local Magpie CLI profile", arg)
+		case "auth":
+			possibleAuth = true
+		}
+		if strings.HasPrefix(arg, "-") {
+			switch flag {
+			case "-c", "--continue", "--sandbox", "-h", "--help", "-V", "--version":
+				optionValue = false
+			default:
+				optionValue = !attached
+			}
+			continue
+		}
+		if optionValue {
+			optionValue = false
+			continue
+		}
+		switch arg {
+		case "auth", "mcp", "models", "doctor", "rules", "skills", "plugins",
+			"list", "ls", "rm", "version", "migrate", "sandbox", "help":
+			command = arg
+		}
+	}
+	return nil
+}
+
+func cliModel(args []string) string {
+	var model string
+	for index, arg := range args {
+		if arg == "--" {
+			break
+		}
+		name, value, attached := strings.Cut(arg, "=")
+		if name != "--model" {
+			continue
+		}
+		if !attached && index+1 < len(args) && !strings.HasPrefix(args[index+1], "-") {
+			value = args[index+1]
+		}
+		model = value
+	}
+	return model
+}
+
+func findCLI(home string) (string, error) {
+	data := filepath.Join(home, ".local", "share")
+	for _, directory := range []string{os.Getenv("XDG_DATA_HOME"), data} {
+		if !filepath.IsAbs(directory) {
+			continue
+		}
+		path := filepath.Join(directory, "devin", "cli", "_versions", "current", "bin", "devin")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return path, nil
+		}
+	}
+	path, err := exec.LookPath("devin")
+	if err != nil || !filepath.IsAbs(path) {
+		return "", errors.New("the standalone Devin CLI is not installed or on PATH")
+	}
+	return path, nil
+}
+
+type cliSessionProfile struct {
+	root, database, store string
+}
+
+func cliSessions(home string) (cliSessionProfile, error) {
+	root, err := cliSessionsRoot(home)
+	if err != nil {
+		return cliSessionProfile{}, err
+	}
+	profile := cliSessionProfile{root: root, store: cliSessionStore(home)}
+	if database := os.Getenv("CHISEL_SESSION_DB"); database != "" {
+		profile.database, err = filepath.Abs(database)
+	}
+	return profile, err
+}
+
 func cliSessionsRoot(home string) (string, error) {
 	if directory := os.Getenv("DEVIN_SESSIONS_DIR"); directory != "" {
 		return filepath.Abs(directory)
@@ -134,7 +232,97 @@ func cliSessionsRoot(home string) (string, error) {
 	return filepath.Join(data, "devin"), nil
 }
 
-func prepareCLIProfile(profile, root, sessions, endpoint, key string) (string, []string, error) {
+func cliSessionStore(home string) string {
+	switch store := os.Getenv("DEVIN_SESSION_STORE"); store {
+	case "files", "sqlite":
+		return store
+	}
+	config := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(config) {
+		config = filepath.Join(home, ".config")
+	}
+	path := filepath.Join(config, "devin", "config.json")
+	const limit = 1 << 20
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	var settings struct {
+		SessionStore string `json:"session_store"`
+	}
+	body, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || len(body) > limit || json.Unmarshal(cliConfigJSON(body), &settings) != nil {
+		return ""
+	}
+	switch settings.SessionStore {
+	case "files", "sqlite":
+		return settings.SessionStore
+	}
+	return ""
+}
+
+// Standalone Devin accepts comments and trailing commas in its user config.
+func cliConfigJSON(body []byte) []byte {
+	body = bytes.TrimPrefix(body, []byte{0xef, 0xbb, 0xbf})
+	out := body[:0]
+	quoted := false
+	comma := -1
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if quoted {
+			out = append(out, c)
+			if c == '\\' && i+1 < len(body) {
+				i++
+				out = append(out, body[i])
+			} else if c == '"' {
+				quoted = false
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(body) {
+			switch body[i+1] {
+			case '/':
+				end := bytes.IndexAny(body[i+2:], "\r\n")
+				if end < 0 {
+					return out
+				}
+				i += end + 1
+				out = append(out, ' ')
+				continue
+			case '*':
+				end := bytes.Index(body[i+2:], []byte("*/"))
+				if end < 0 {
+					return nil
+				}
+				i += end + 3
+				out = append(out, ' ')
+				continue
+			}
+		}
+		switch c {
+		case ' ', '\r', '\n', '\t':
+		case ',':
+			comma = len(out)
+		case '}', ']':
+			if comma >= 0 {
+				out[comma] = ' '
+			}
+			comma = -1
+		default:
+			comma = -1
+			quoted = c == '"'
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func prepareCLIProfile(profile, root string, sessions cliSessionProfile, endpoint, key string) (string, []string, error) {
 	if err := os.MkdirAll(filepath.Dir(profile), 0o700); err != nil {
 		return "", nil, err
 	}
@@ -182,7 +370,7 @@ func prepareCLIProfile(profile, root, sessions, endpoint, key string) (string, [
 		}
 		info, err = os.Lstat(config)
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 {
 		return "", nil, errors.New("Devin CLI requires a private configuration file")
 	}
 	env := []string{
@@ -193,13 +381,15 @@ func prepareCLIProfile(profile, root, sessions, endpoint, key string) (string, [
 		"XDG_DATA_HOME=" + root,
 		"XDG_RUNTIME_DIR=" + filepath.Join(root, "tmp"),
 		"TMPDIR=" + filepath.Join(root, "tmp"),
-		"DEVIN_SESSIONS_DIR=" + sessions,
+		"DEVIN_SESSIONS_DIR=" + sessions.root,
 		"WINDSURF_API_SERVER_URL=" + endpoint,
 		"WINDSURF_API_KEY=" + key,
 	}
-	switch store := os.Getenv("DEVIN_SESSION_STORE"); store {
-	case "files", "sqlite":
-		env = append(env, "DEVIN_SESSION_STORE="+store)
+	if sessions.store != "" {
+		env = append(env, "DEVIN_SESSION_STORE="+sessions.store)
+	}
+	if sessions.database != "" {
+		env = append(env, "CHISEL_SESSION_DB="+sessions.database)
 	}
 	for _, variable := range os.Environ() {
 		name, _, _ := strings.Cut(variable, "=")
@@ -207,7 +397,7 @@ func prepareCLIProfile(profile, root, sessions, endpoint, key string) (string, [
 		if name == "HOME" || name == "TMPDIR" || name == "MAGPIE_GATEWAY_KEY" ||
 			name == "MAGPIE_DEVIN_DESKTOP_KEY" || name == "MAGPIE_DEVIN_DESKTOP_LOGIN_CODE" ||
 			strings.HasPrefix(name, "XDG_") || strings.HasPrefix(name, "DEVIN_") ||
-			strings.HasPrefix(name, "WINDSURF_") || strings.HasSuffix(name, "_PROXY") {
+			strings.HasPrefix(name, "WINDSURF_") || strings.HasPrefix(name, "CHISEL_") || strings.HasSuffix(name, "_PROXY") {
 			continue
 		}
 		env = append(env, variable)

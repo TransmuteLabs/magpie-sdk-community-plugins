@@ -29,7 +29,7 @@ magpie plugin sdk add "$DEVIN_KIT"
 magpie plugin sdk list --json
 ```
 
-Confirm `devin-inbound` `0.8.4`, then configure the Magpie chat routes
+Confirm `devin-inbound` `0.8.5`, then configure the Magpie chat routes
 you want Desktop to use. The routes can use any configured provider.
 To use Devin itself as a provider, follow the [account guide](ONBOARDING.md).
 Enter the Desktop enrollment code to authenticate to the local portal.
@@ -157,7 +157,7 @@ standard package and the agent uses a managed profile.
 ### macOS Apple Silicon (`darwin/arm64`) private profile
 
 With the standard macOS arm64 SDK distribution and a Magpie host supporting
-SDK 1.23, install the signed Devin 3.15.14 app in `/Applications/Devin.app`. The
+SDK 1.24, install the signed Devin 3.15.14 app in `/Applications/Devin.app`. The
 launcher requires Python 3.9 or later on the macOS app's PATH. In Magpie,
 open **Agents**, connect **Devin Desktop**, then choose **Open**.
 Connect prepares a separate profile and stores its gateway and local session

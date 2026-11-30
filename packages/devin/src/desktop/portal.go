@@ -38,12 +38,16 @@ type PortalConfig struct {
 	ClientKey  string
 	GatewayKey string
 	LoginCode  string
+	CLI        bool
+	CLIModel   string
 }
 
 type Portal struct {
 	address   string
 	localhost string
 	origin    string
+	cli       bool
+	cliModel  string
 	key       [sha256.Size]byte
 	nativeKey [sha256.Size]byte
 	native    *httputil.ReverseProxy
@@ -107,7 +111,7 @@ func NewPortal(config PortalConfig) (*Portal, error) {
 	_, port, _ := net.SplitHostPort(config.Address)
 	return &Portal{
 		address: config.Address, localhost: net.JoinHostPort("localhost", port),
-		origin: config.Origin, key: sha256.Sum256([]byte(config.ClientKey)),
+		origin: config.Origin, cli: config.CLI, cliModel: config.CLIModel, key: sha256.Sum256([]byte(config.ClientKey)),
 		nativeKey: sha256.Sum256([]byte("Basic " + config.ClientKey + "-" + config.ClientKey)),
 		native:    native,
 		login:     login,
@@ -257,6 +261,16 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 			writer.WriteHeader(http.StatusOK)
 		}
 		return
+	}
+	if streaming && portal.cli {
+		body, err = codec.RouteCLICompaction(body, portal.cliModel)
+		if err == nil {
+			body, err = codec.ProjectCLIHistory(body)
+		}
+		if err != nil {
+			connectError(writer, http.StatusBadRequest, "invalid_argument")
+			return
+		}
 	}
 	native := request.Clone(request.Context())
 	if unaryGzip {
