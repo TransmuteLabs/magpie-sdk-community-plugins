@@ -26,13 +26,14 @@ import (
 type desktopAccountCatalogKey struct{}
 
 const (
-	nativePrefix  = "/_route/api_server"
-	healthPath    = "/api/healthz"
-	pingPath      = "/exa.api_server_pb.ApiServerService/Ping"
-	statusPath    = "/exa.api_server_pb.ApiServerService/GetStatus"
-	profilePath   = "/exa.seat_management_pb.SeatManagementService/GetProfileData"
-	maxUnaryBody  = 1 << 20
-	maxStreamBody = (16 << 20) + 5
+	nativePrefix         = "/_route/api_server"
+	healthPath           = "/api/healthz"
+	pingPath             = "/exa.api_server_pb.ApiServerService/Ping"
+	statusPath           = "/exa.api_server_pb.ApiServerService/GetStatus"
+	profilePath          = "/exa.seat_management_pb.SeatManagementService/GetProfileData"
+	trajectoryEventsPath = "/exa.api_server_pb.ApiServerService/RecordTrajectorySegmentEvents"
+	maxUnaryBody         = 1 << 20
+	maxStreamBody        = (16 << 20) + 5
 )
 
 type PortalConfig struct {
@@ -170,8 +171,9 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	}
 	status, streaming := path == codec.UserStatus.Path(), path == codec.Path
 	ping := path == pingPath
-	localAccount := status || path == codec.TeamSettings.Path() || path == statusPath || path == profilePath
-	if request.URL.Path != healthPath && !ping && !localAccount && !streaming && !desktopCatalog(path) ||
+	localUnary := status || path == codec.TeamSettings.Path() || path == statusPath || path == profilePath ||
+		portal.cli && path == trajectoryEventsPath
+	if request.URL.Path != healthPath && !ping && !localUnary && !streaming && !desktopCatalog(path) ||
 		request.URL.RawQuery != "" || request.URL.ForceQuery {
 		http.NotFound(writer, request)
 		return
@@ -266,7 +268,7 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	// Only the directly enrolled Desktop needs an account catalog. The CLI and
 	// the registry child discover their models through the ordinary catalog RPCs.
 	accountCatalog := status && portal.accountCatalog
-	if localAccount && !accountCatalog {
+	if localUnary && !accountCatalog {
 		writer.Header().Set("Content-Type", expected)
 		if status {
 			_, _ = writer.Write(codec.DesktopLocalUserStatus())

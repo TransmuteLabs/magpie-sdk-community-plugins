@@ -96,6 +96,59 @@ func TestDesktopPortalPing(t *testing.T) {
 	}
 }
 
+func TestCLIPortalAcknowledgesLocalTrajectoryEvents(t *testing.T) {
+	const route = "/exa.api_server_pb.ApiServerService/RecordTrajectorySegmentEvents"
+	var calls atomic.Int32
+	unexpected := func(writer http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.Error(writer, "unexpected native call", http.StatusInternalServerError)
+	}
+	_, cli := testPortalWithConfig(t, true, "", unexpected)
+	_, desktop := testPortal(t, unexpected)
+	events := []byte{0x22, 0x06, 0x0a, 0x04, 'r', 'e', 'a', 'd'}
+	for _, test := range []struct {
+		name   string
+		server *httptest.Server
+		path   string
+		body   []byte
+		auth   string
+		want   int
+	}{
+		{"metadata", cli, route, append(metadataMessage(clientKey), events...), "", http.StatusOK},
+		{"basic", cli, route, events, "Basic " + clientKey + "-" + clientKey, http.StatusOK},
+		{"wrong key", cli, route, append(metadataMessage("wrong"), events...), "", http.StatusUnauthorized},
+		{"missing key", cli, route, events, "", http.StatusUnauthorized},
+		{"invalid protobuf", cli, route, []byte{0x22, 0x09}, "Bearer " + clientKey, http.StatusBadRequest},
+		{"different RPC", cli, route + "Other", events, "Bearer " + clientKey, http.StatusNotFound},
+		{"desktop", desktop, route, events, "Bearer " + clientKey, http.StatusNotFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := portalRequest(t, t.Context(), test.server.URL+test.path, test.body, false)
+			if test.auth != "" {
+				request.Header.Set("Authorization", test.auth)
+			}
+			response, err := test.server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil || response.StatusCode != test.want {
+				t.Fatalf("trajectory events: status=%d want=%d read=%v", response.StatusCode, test.want, err)
+			}
+			if test.want == http.StatusOK && (len(body) != 0 ||
+				response.Header.Get("Content-Type") != "application/proto" ||
+				response.Header.Get("Cache-Control") != "no-store") {
+				t.Fatalf("trajectory events: want empty uncached protobuf, got %d bytes and headers %v",
+					len(body), response.Header)
+			}
+		})
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("local trajectory events reached Magpie %d times", calls.Load())
+	}
+}
+
 func TestDesktopPortalStatusNeverEnablesCloud(t *testing.T) {
 	var calls atomic.Int32
 	_, frontend := testPortal(t, func(writer http.ResponseWriter, _ *http.Request) {
