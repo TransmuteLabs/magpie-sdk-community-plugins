@@ -45,7 +45,7 @@ func TestAgentSlicePreservesPairedContractAndDeclaresExplicitProfile(t *testing.
 		paired.Handlers[sdk.MethodAgentPlan] != nil {
 		t.Fatal("agent slice changed the paired distribution")
 	}
-	if module.Manifest.Version != "0.8.7" || module.Manifest.Contract.Version.Minor != sdk.ModuleSettingsAPIMinor ||
+	if module.Manifest.Version != "0.8.8" || module.Manifest.Contract.Version.Minor != sdk.ModuleSettingsAPIMinor ||
 		!module.Manifest.Contract.Has(sdk.RequestPolicy) || !module.Manifest.Contract.Has(sdk.AgentWiring) ||
 		!module.Manifest.Contract.Has(sdk.FinalRetrySettingsCapability) || len(module.Manifest.Settings) != 2 ||
 		module.Manifest.ID != paired.Manifest.ID || len(module.Manifest.Agents) != 1 {

@@ -32,7 +32,7 @@ from urllib.parse import quote as url_quote, urlsplit
 
 
 PROG = "devin-desktop-magpie"
-VERSION = "0.8.7"
+VERSION = "0.8.8"
 DEFAULT_LISTEN = "127.0.0.1:50001"
 DEFAULT_WEB_LISTEN = "127.0.0.1:3001"
 DEFAULT_HEALTH_TIMEOUT = 15.0
