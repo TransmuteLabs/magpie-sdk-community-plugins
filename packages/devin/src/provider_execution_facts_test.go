@@ -101,22 +101,32 @@ func TestExecutionFactsAndCodeOnlyDiagnosticsSurviveTerminalFailure(t *testing.T
 func TestNativeRemoteErrorDiagnosticKeepsOnlyAllowlistedCode(t *testing.T) {
 	for _, test := range []struct {
 		name, upstream, code, diagnostic string
+		terminal, reason                 string
 	}{
-		{"unavailable", "unavailable", "unavailable", "unavailable"},
-		{"unverified rate limit", "resource_exhausted", "resource_exhausted", "resource_exhausted"},
-		{"private code", "private-fixture-code", "upstream", "unknown"},
+		{name: "unavailable", upstream: "unavailable", code: "unavailable", diagnostic: "unavailable"},
+		{name: "private code", upstream: "private-fixture-code", code: "upstream", diagnostic: "unknown"},
+		{name: "unverified rate limit", reason: "unrecognized_limit"},
+		{name: "invalid envelope", reason: "invalid_envelope",
+			terminal: `{"error":{"code":"resource_exhausted","message":"Reached free model rate limit"},"metadata":{"trace":[null]}}`},
+		{name: "structured details", reason: "unverified_details",
+			terminal: `{"error":{"code":"resource_exhausted","message":"Reached free model rate limit","details":[{"note":"private vendor details"}]}}`},
+		{name: "unknown timing", reason: "invalid_retry_facts",
+			terminal: `{"error":{"code":"resource_exhausted","message":"Reached free model rate limit. Your limit will reset in a few seconds"}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			payload, err := json.Marshal(map[string]any{"error": map[string]string{
-				"code": test.upstream, "message": "private vendor details",
-			}})
-			if err != nil {
-				t.Fatal(err)
+			if test.upstream == "" {
+				test.upstream, test.code, test.diagnostic = "resource_exhausted", "resource_exhausted", "resource_exhausted"
+			}
+			payload := []byte(test.terminal)
+			if len(payload) == 0 {
+				payload, _ = json.Marshal(map[string]any{"error": map[string]string{
+					"code": test.upstream, "message": "private vendor details",
+				}})
 			}
 			server, arrivals := geminiFixtureServer(t, nativeFrame(2, payload))
 			peer, store := providerPeer(t, server.URL)
 			selectAccount(peer, server.URL)
-			var final sdk.Diagnostic
+			var final, refusal sdk.Diagnostic
 			peer.host = func(frame sdk.Frame) (any, error) {
 				if frame.Method != sdk.MethodDiagnosticEmit {
 					return store.host(frame)
@@ -125,8 +135,14 @@ func TestNativeRemoteErrorDiagnosticKeepsOnlyAllowlistedCode(t *testing.T) {
 				if err := json.Unmarshal(frame.Params, &value); err != nil {
 					return nil, err
 				}
-				if value.Phase == "native.remote_error" {
+				if bytes.Contains(frame.Params, []byte("private")) || bytes.Contains(frame.Params, []byte("selected-fixture-secret")) {
+					t.Fatal("diagnostic exposed a raw terminal or credentials")
+				}
+				switch value.Phase {
+				case "native.remote_error":
 					final = value
+				case "native.refusal_evidence":
+					refusal = value
 				}
 				return sdk.DiagnosticResult{Recorded: true}, nil
 			}
@@ -154,6 +170,10 @@ func TestNativeRemoteErrorDiagnosticKeepsOnlyAllowlistedCode(t *testing.T) {
 			}
 			if final.Code != "devin.execute.failed."+test.diagnostic || final.Status != 200 || final.Level != "warn" {
 				t.Fatal("remote terminal lost its bounded diagnostic", final)
+			}
+			if test.reason == "" && refusal.Code != "" || test.reason != "" &&
+				(refusal.Code != "devin.execute.refusal."+test.reason || refusal.Status != 200 || refusal.Retryable != nil) {
+				t.Fatal("remote terminal lost its sanitized refusal evidence", refusal)
 			}
 		})
 	}

@@ -54,9 +54,10 @@ type NativeSummary struct {
 }
 
 type NativeError struct {
-	Code         string
-	Failure      *ResponseFailure
-	BeforeEffect bool
+	Code               string
+	Failure            *ResponseFailure
+	BeforeEffect       bool
+	DataBeforeTerminal bool
 }
 
 func (err *NativeError) Error() string {

@@ -56,6 +56,12 @@ attempt still resolves selected credentials and checks signed-history origins.
 No successful origin receipt, paid cache successor, new tool/media operation or
 module-owned retry loop is created by a refusal.
 
+An unverified native `resource_exhausted` error records a bounded reason under
+`native.refusal_evidence`. It distinguishes an earlier data frame, an invalid
+envelope, unverified error details, an unrecognized limit, and invalid retry
+facts. The diagnostic reports the reason and original HTTP status. Retry
+authority still comes from the verified final refusal.
+
 ## Scope and timing
 
 Free refusals use an exact selected-account/model window `devin.free-model`.
@@ -65,10 +71,13 @@ also conservatively scoped to the selected model because this adapter has no
 proved shared paid-bucket identity. Credential refusal names the selected
 account and never requests reactive 401 refresh.
 
-The exact pinned donor example says the free limit resets in 42 seconds.
-It supplies retryAfterMs 42000. Minutes and HOURS examples are synthetic parser
-controls, not captured vendor replies. Missing reset remains absent. Unsupported
-or overflowing stated durations are incomplete facts. The existing paid daily
+The exact pinned donor example says the free limit resets in 42 seconds and
+supplies `retryAfterMs` 42000. Working Magpie logs from November 28–29 also
+preserve the relative forms `26 minutes (at 01:51 UTC)` and `1 hour 31 minutes
+(at 09:01 UTC)`, including an optional hexadecimal trace ID. The relative
+duration provides the elapsed wait. The UTC display and trace ID are optional
+suffixes. Missing reset remains absent. Unsupported or overflowing stated
+durations are incomplete facts. The existing paid daily
 and weekly status windows read epoch seconds and project milliseconds while
 excluding the live catalog's costTier4 free IDs. They never supply a free reset.
 

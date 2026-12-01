@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	codec "github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/codec"
 	"github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/outbound"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -38,4 +39,30 @@ func finishDiagnostic(ctx context.Context, stream *sdk.Stream, started time.Time
 		}
 	}
 	emitDiagnostic(ctx, stream, value)
+}
+
+func observeNativeLimitRefusal(ctx context.Context, stream *sdk.Stream, err error) {
+	var failure *outbound.Error
+	var terminal *codec.NativeError
+	if !errors.As(err, &failure) || failure.Facts == nil || failure.Code != "resource_exhausted" ||
+		!errors.As(err, &terminal) || terminal.Failure == nil {
+		return
+	}
+	var reason string
+	switch {
+	case terminal.DataBeforeTerminal:
+		reason = "after_data"
+	case !terminal.Failure.Complete:
+		reason = "invalid_envelope"
+	case terminal.Failure.HasDetails():
+		reason = "unverified_details"
+	case !terminal.BeforeEffect:
+		reason = "unrecognized_limit"
+	case !failure.Facts.Complete:
+		reason = "invalid_retry_facts"
+	default:
+		return
+	}
+	emitDiagnostic(ctx, stream, sdk.Diagnostic{Level: "warn", Code: "devin.execute.refusal." + reason,
+		Phase: "native.refusal_evidence", Status: failure.Facts.Status})
 }

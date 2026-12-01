@@ -109,6 +109,11 @@ class Handler(BaseHTTPRequestHandler):
             elif (scenario in ("all-long", "zero-budget", "zero-short-wait")
                   or scenario != "spent-paid" and model == FREE and key != KEYS[2]):
                 duration = {KEYS[0]: "42 seconds", KEYS[1]: "2 minutes", KEYS[2]: "2 HOURS"}[key]
+                if scenario == "three-accounts":
+                    duration = {
+                        KEYS[0]: "26 minutes (at 01:51 UTC). (trace ID: 0123456789abcdef0123456789abcdef)",
+                        KEYS[1]: "1 hour 31 minutes (at 09:01 UTC).",
+                    }[key]
                 refusal = end_error("resource_exhausted", FREE_MESSAGE + duration)
                 if scenario == "no-reset":
                     refusal = end_error("resource_exhausted", "Reached free model rate limit for devin/swe-2.")
@@ -117,6 +122,7 @@ class Handler(BaseHTTPRequestHandler):
                 if scenario == "prior-zero":
                     refusal = data_frame(text_field(7, number_field(2, 0))) + refusal
                 elif scenario == "prior-output":
+                    refusal = end_error("resource_exhausted", FREE_MESSAGE + "26 minutes (at 01:51 UTC).")
                     refusal = data_frame(text_field(3, "previous paid work")) + refusal
                 elif scenario == "trailing":
                     refusal += b"x"
@@ -265,6 +271,9 @@ def run(magpie, distribution, artifacts, scenario, protocol):
                             [(KEYS[0], FREE), (KEYS[0], OTHER_FREE)], "paid/free cap changed the actual dispatches")
             gateway.close()
             log = (artifacts / "gateway.log").read_text()
+            if protocol == "native" and scenario == "prior-output":
+                require("code=devin.execute.refusal.after_data phase=native.refusal_evidence status=200" in log,
+                        "native response after output lost its no-replay diagnostic")
             if scenario in ("plugin-no-retries", "plugin-shorter-wait"):
                 why = "plugin-attempt-limit" if scenario == "plugin-no-retries" else "plugin-wait-limit"
                 require(any('action="next-account"' in line and f'reason="{why}"' in line

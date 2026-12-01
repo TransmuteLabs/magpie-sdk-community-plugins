@@ -149,6 +149,67 @@ func TestCLIPortalAcknowledgesLocalTrajectoryEvents(t *testing.T) {
 	}
 }
 
+func TestCLIPortalAcknowledgesLocalAnalyticsBatch(t *testing.T) {
+	const route = "/exa.product_analytics_pb.ProductAnalyticsService/BatchRecordAnalyticsEvents"
+	var calls atomic.Int32
+	unexpected := func(writer http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.Error(writer, "unexpected native call", http.StatusInternalServerError)
+	}
+	_, cli := testPortalWithConfig(t, true, "", unexpected)
+	_, desktop := testPortal(t, unexpected)
+	events := []byte{0x0a, 0x00, 0x0a, 0x00}
+	batch := func(key string) []byte {
+		return append(append(bytes.Clone(events), 0x12, byte(len(key))), key...)
+	}
+	for _, test := range []struct {
+		name    string
+		server  *httptest.Server
+		path    string
+		body    []byte
+		headers map[string]string
+		want    int
+	}{
+		{"batch key", cli, route, batch(clientKey), nil, http.StatusOK},
+		{"native auth", cli, route, events, map[string]string{"Authorization": "Basic " + clientKey + "-" + clientKey}, http.StatusOK},
+		{"missing auth", cli, route, events, nil, http.StatusUnauthorized},
+		{"empty unauthenticated batch", cli, route, nil, nil, http.StatusUnauthorized},
+		{"wrong batch key", cli, route, batch("wrong"), nil, http.StatusUnauthorized},
+		{"conflicting auth", cli, route, batch("wrong"), map[string]string{"Authorization": "Bearer " + clientKey}, http.StatusUnauthorized},
+		{"duplicate batch key", cli, route, append(batch(clientKey), 0x12, 0x00), nil, http.StatusBadRequest},
+		{"truncated event", cli, route, append(batch(clientKey), 0x0a, 0x01), nil, http.StatusBadRequest},
+		{"wrong origin", cli, route, batch(clientKey), map[string]string{"Origin": "https://untrusted.invalid"}, http.StatusForbidden},
+		{"wrong media", cli, route, batch(clientKey), map[string]string{"Content-Type": "application/json"}, http.StatusUnsupportedMediaType},
+		{"oversize", cli, route, make([]byte, maxUnaryBody+1), nil, http.StatusRequestEntityTooLarge},
+		{"adjacent RPC", cli, "/exa.product_analytics_pb.ProductAnalyticsService/RecordAnalyticsEvent", batch(clientKey), nil, http.StatusNotFound},
+		{"desktop", desktop, route, batch(clientKey), nil, http.StatusNotFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := portalRequest(t, t.Context(), test.server.URL+test.path, test.body, false)
+			for name, value := range test.headers {
+				request.Header.Set(name, value)
+			}
+			response, err := test.server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil || response.StatusCode != test.want {
+				t.Fatalf("analytics status=%d want=%d read=%v", response.StatusCode, test.want, err)
+			}
+			if test.want == http.StatusOK && (len(body) != 0 ||
+				response.Header.Get("Content-Type") != "application/proto" ||
+				response.Header.Get("Cache-Control") != "no-store") {
+				t.Fatal("analytics acknowledgement must be empty uncached protobuf")
+			}
+		})
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("local analytics reached Magpie %d times", calls.Load())
+	}
+}
+
 func TestDesktopPortalStatusNeverEnablesCloud(t *testing.T) {
 	var calls atomic.Int32
 	_, frontend := testPortal(t, func(writer http.ResponseWriter, _ *http.Request) {

@@ -32,6 +32,7 @@ const (
 	statusPath           = "/exa.api_server_pb.ApiServerService/GetStatus"
 	profilePath          = "/exa.seat_management_pb.SeatManagementService/GetProfileData"
 	trajectoryEventsPath = "/exa.api_server_pb.ApiServerService/RecordTrajectorySegmentEvents"
+	analyticsEventsPath  = "/exa.product_analytics_pb.ProductAnalyticsService/BatchRecordAnalyticsEvents"
 	maxUnaryBody         = 1 << 20
 	maxStreamBody        = (16 << 20) + 5
 )
@@ -172,7 +173,7 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	status, streaming := path == codec.UserStatus.Path(), path == codec.Path
 	ping := path == pingPath
 	localUnary := status || path == codec.TeamSettings.Path() || path == statusPath || path == profilePath ||
-		portal.cli && path == trajectoryEventsPath
+		portal.cli && (path == trajectoryEventsPath || path == analyticsEventsPath)
 	if request.URL.Path != healthPath && !ping && !localUnary && !streaming && !desktopCatalog(path) ||
 		request.URL.RawQuery != "" || request.URL.ForceQuery {
 		http.NotFound(writer, request)
@@ -249,6 +250,8 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	case codec.CliModelsSitePath, codec.CommandModelsSitePath, codec.CascadeModelsSitePath:
 	case profilePath:
 		credential, err = codec.DesktopProfileKey(body)
+	case analyticsEventsPath:
+		credential, err = codec.DesktopAnalyticsKey(body)
 	default:
 		if streaming && len(body) > 0 && body[0] == 1 &&
 			!strings.EqualFold(request.Header.Get("Connect-Content-Encoding"), "gzip") {

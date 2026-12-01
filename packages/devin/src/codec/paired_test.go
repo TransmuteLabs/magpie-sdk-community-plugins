@@ -82,8 +82,12 @@ func TestNativeRawStreamKeepsTerminalErrorsAndRejectsTruncationOrTrailingFrames(
 	_, err = ReadNativeRawStream(t.Context(), bytes.NewReader(end), false, func(frame NativeFrame) error { captured = frame.Payload; return nil })
 	var native *NativeError
 	if !errors.As(err, &native) || native.Code != "resource_exhausted" ||
-		NativeStreamFailurePhase(err) != "native.remote_error" || !bytes.Equal(captured, failure) {
+		native.DataBeforeTerminal || NativeStreamFailurePhase(err) != "native.remote_error" || !bytes.Equal(captured, failure) {
 		t.Fatal("native refusal was hidden or relabeled", err)
+	}
+	_, err = ReadNativeRawStream(t.Context(), bytes.NewReader(join(fixtureFrame(0, nil), end)), false, func(NativeFrame) error { return nil })
+	if !errors.As(err, &native) || !native.DataBeforeTerminal || native.BeforeEffect {
+		t.Fatal("prior data frame lost the replay fence", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

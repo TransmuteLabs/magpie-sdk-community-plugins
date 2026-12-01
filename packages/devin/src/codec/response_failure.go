@@ -86,7 +86,7 @@ func ParseResponseFailure(payload []byte, connect bool) *ResponseFailure {
 }
 
 func (failure *ResponseFailure) RejectsBeforeEffect() bool {
-	if failure == nil || !failure.Complete || len(failure.Details) != 0 && string(failure.Details) != "[]" && string(failure.Details) != "null" {
+	if failure == nil || !failure.Complete || failure.HasDetails() {
 		return false
 	}
 	message := strings.ToLower(failure.Message)
@@ -104,4 +104,9 @@ func (failure *ResponseFailure) RejectsBeforeEffect() bool {
 	default:
 		return false
 	}
+}
+
+// HasDetails reports whether the terminal carries details beyond the empty forms.
+func (failure *ResponseFailure) HasDetails() bool {
+	return len(failure.Details) != 0 && string(failure.Details) != "[]" && string(failure.Details) != "null"
 }

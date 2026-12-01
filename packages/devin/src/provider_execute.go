@@ -557,6 +557,9 @@ func (owner *providerOwner) executeNative(ctx context.Context, call sdk.Call, st
 	}
 	writer.Header().Set("Content-Type", "text/event-stream")
 	summary, err := client.Native(ctx, credentials, payload, nativeModel, accept, emit)
+	if err != nil {
+		observeNativeLimitRefusal(ctx, stream, err)
+	}
 	var refusal *outbound.Error
 	if err != nil && errors.As(err, &refusal) && refusal.NoEffect && refusal.Facts != nil && refusal.Facts.Complete && writer.status == 0 {
 		return summary, err

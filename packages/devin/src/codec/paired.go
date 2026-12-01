@@ -498,7 +498,7 @@ func ReadNativeRawStream(ctx context.Context, reader interface{ Read([]byte) (in
 		if end.Error != nil {
 			failure := ParseResponseFailure(payload, true)
 			return result, &nativeStreamError{"native.remote_error", &NativeError{
-				Code: end.Error.Code, Failure: failure, BeforeEffect: !seen && failure.RejectsBeforeEffect(),
+				Code: end.Error.Code, Failure: failure, BeforeEffect: !seen && failure.RejectsBeforeEffect(), DataBeforeTerminal: seen,
 			}}
 		}
 		return result, nil

@@ -1,6 +1,6 @@
 # Devin accounts in Providers
 
-The complete 0.8.9 and paired 0.5.1 packages register Devin in **Providers →
+The complete 0.8.10 and paired 0.5.1 packages register Devin in **Providers →
 Add → Subscriptions** using the SDK `provider-signin` capability. Both
 variants also require the host's `provider-saved-signin` capability for the
 import below. The complete package registers the `devin-native` profile in

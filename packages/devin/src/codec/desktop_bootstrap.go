@@ -205,6 +205,15 @@ func desktopLocalUserStatus(catalog []byte) []byte {
 	return addBytes(addBytes(nil, 1, user), 2, plan)
 }
 
+// DesktopAnalyticsKey reads the batch credential and treats events as opaque.
+func DesktopAnalyticsKey(body []byte) (string, error) {
+	fields, err := readMessage(body, map[int]int{1: 2 | repeated, 2: textField})
+	if err != nil {
+		return "", err
+	}
+	return fields.text(2), nil
+}
+
 func DesktopProfileKey(body []byte) (string, error) {
 	fields, err := readMessage(body, map[int]int{1: textField})
 	if err != nil || fields.text(1) == "" {

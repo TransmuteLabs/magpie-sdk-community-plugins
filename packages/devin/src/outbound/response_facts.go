@@ -12,7 +12,9 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
-var freeReset = regexp.MustCompile(`(?i)(?:^|[. ]+)your limit will reset in ([0-9]+) (seconds?|minutes?|hours?)[.]?$`)
+var freeReset = regexp.MustCompile(`(?i)(?:^|[. ]+)your limit will reset in ([0-9]+) (seconds?|minutes?|hours?)` +
+	`(?: ([0-5]?[0-9]) minutes?)?(?: \(at (?:[01][0-9]|2[0-3]):[0-5][0-9] UTC\))?[.]?` +
+	`(?: \(trace ID: [a-f0-9]{32}\))?$`)
 
 func responseFacts(status int, failure *codec.ResponseFailure, headers ...http.Header) *sdk.RequestFailureFacts {
 	facts := &sdk.RequestFailureFacts{Status: status}
@@ -32,8 +34,10 @@ func responseFacts(status int, failure *codec.ResponseFailure, headers ...http.H
 				case "hour", "hours":
 					unit *= 3600
 				}
-				if err == nil && count <= 30*24*3600000/unit {
-					delay := count * unit
+				minutes, _ := strconv.ParseInt(match[3], 10, 64)
+				extra := minutes * 60000
+				if err == nil && (match[3] == "" || unit == 3600000) && count <= (30*24*3600000-extra)/unit {
+					delay := count*unit + extra
 					facts.RetryAfterMS = &delay
 				} else {
 					facts.Complete = false

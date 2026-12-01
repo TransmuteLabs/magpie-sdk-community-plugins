@@ -61,12 +61,20 @@ func TestRequestPolicyTimingKnownnessAndBounds(t *testing.T) {
 		{"Reached free model rate limit. Please wait before retrying. Your limit will reset in 42 seconds", 42000, true},
 		{"Reached free model rate limit. Please wait before retrying. Your limit will reset in 2 minutes", 120000, true},
 		{"Reached free model rate limit. Please wait before retrying. Your limit will reset in 2 HOURS", 7200000, true},
+		{"Reached free model rate limit. Your limit will reset in 26 minutes (at 01:51 UTC).", 1560000, true},
+		{"Reached free model rate limit. Your limit will reset in 1 hour 31 minutes (at 09:01 UTC).", 5460000, true},
+		{"Reached free model rate limit. Your limit will reset in 1 minute (at 08:01 UTC). (trace ID: 0123456789abcdef0123456789abcdef)", 60000, true},
 		{"Reached free model rate limit for devin/swe-2.", 0, false},
 		{"Reached free model rate limit. Your limit will reset in 2 months", 0, false},
 		{"Reached free model rate limit. Your limit will reset in -1 seconds", 0, false},
 		{"Reached free model rate limit. Your limit will reset in 99999999999999999 HOURS", 0, false},
 		{"Reached free model rate limit. Your limit will reset in 1.5 seconds", 0, false},
 		{"Reached free model rate limit. Your limit will reset in 721 hours", 0, false},
+		{"Reached free model rate limit. Your limit will reset in 720 hours 1 minute", 0, false},
+		{"Reached free model rate limit. Your limit will reset in 1 hour 60 minutes (at 09:01 UTC).", 0, false},
+		{"Reached free model rate limit. Your limit will reset in 1 second 1 minute (at 09:01 UTC).", 0, false},
+		{"Reached free model rate limit. Your limit will reset in 26 minutes (at 25:00 UTC).", 0, false},
+		{"Reached free model rate limit. Your limit will reset in 26 minutes (at 01:51 UTC). Unexpected suffix", 0, false},
 	} {
 		t.Run(test.message, func(t *testing.T) {
 			body, _ := json.Marshal(map[string]string{"code": "resource_exhausted", "message": test.message})
