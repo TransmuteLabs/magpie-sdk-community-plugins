@@ -19,7 +19,8 @@ on:
 env:
   # Devin's macOS Desktop profile uses the external registry (SDK 1.25).
   # WorkBuddy and CodeArts use the Usage state version check (SDK 1.22).
-  SDK_COMMIT: ${{ inputs.package == 'devin' && '5c6b38b79a99ee91a9b0b0e3302b6ba2debbc7cf' || (inputs.package == 'workbuddy' || inputs.package == 'codearts') && 'b18b9ba71c282d20511e9af7a22caf1e3b05019d' || '2930fd147249bd5ab8ea92a25a8dc1a357d97203' }}
+  # ZCode needs the host-owned component directory for its reset ledger.
+  SDK_COMMIT: ${{ inputs.package == 'zcode' && 'ea2bd7f67025e96516dd1252009e6703cf73ef67' || inputs.package == 'devin' && '5c6b38b79a99ee91a9b0b0e3302b6ba2debbc7cf' || (inputs.package == 'workbuddy' || inputs.package == 'codearts') && 'b18b9ba71c282d20511e9af7a22caf1e3b05019d' || '2930fd147249bd5ab8ea92a25a8dc1a357d97203' }}
 
 jobs:
   build:

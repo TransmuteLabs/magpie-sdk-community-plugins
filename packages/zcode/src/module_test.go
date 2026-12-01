@@ -69,6 +69,11 @@ func newHarnessConfigured(t *testing.T, options ModuleOptions, config any) *harn
 
 func newHarnessModule(t *testing.T, options ModuleOptions, config any, factory func(ModuleOptions) sdk.Module) *harness {
 	t.Helper()
+	return newHarnessModuleIn(t, options, config, factory, "")
+}
+
+func newHarnessModuleIn(t *testing.T, options ModuleOptions, config any, factory func(ModuleOptions) sdk.Module, dataDir string) *harness {
+	t.Helper()
 	if options.Now == nil {
 		options.Now = func() time.Time { return fixtureNow }
 	}
@@ -88,7 +93,7 @@ func newHarnessModule(t *testing.T, options ModuleOptions, config any, factory f
 		}
 	})
 	frame, _ := value.call(sdk.MethodComponentConfigure, sdk.Scope{}, sdk.ComponentConfigureRequest{
-		Component: "primary", Instance: "fixture", Config: sdk.ConfigSnapshot{Version: "1", Values: raw(config)},
+		Component: "primary", Instance: "fixture", Config: sdk.ConfigSnapshot{Version: "1", Values: raw(config)}, DataDir: dataDir,
 	}, nil)
 	if frame.Error != nil {
 		t.Fatalf("configure: %+v", frame.Error)

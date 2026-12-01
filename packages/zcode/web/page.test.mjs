@@ -34,6 +34,7 @@ function fixture(backend, confirm = () => true, readInventory = async () => {
   const elements = Object.fromEntries(
     ["account", "reload", "plan", "reset-window", "status", "output",
       "reset-inventory-status", "reset-five-hour", "reset-week",
+      "policy-five-needed", "policy-five-expiry", "policy-week-needed", "policy-week-expiry", "policy-save",
       "executions", "billing", "resets", "offers", "checkin", "claim", "reset",
       "reset-opportunity", "reset-reconcile", "reset-ack", "reset-resolve", "opportunity-resolve",
       "native-session", "native-command", "native-model", "native-reasoning", "native-text", "native-run", "native-stop",
@@ -537,5 +538,75 @@ test("selection refreshes inventory and spending fails closed on unavailable sto
   assert.equal(elements["reset-week"].textContent, "0");
   assert.equal(elements.reset.disabled, true);
   elements.reset.dispatch("click");
+  page.dispose();
+});
+
+test("automation follows account selection and pooled WEEK resets keep their spend type", async () => {
+  const other = { id: "other", generation: "2" };
+  const calls = [];
+  const policies = new Map();
+  const expires = Date.now() + 60_000;
+  const { page, elements } = fixture({
+    accounts: async () => [account, other],
+    call: async (name, input, selection) => {
+      calls.push([name, input, selection]);
+      if (name === "page.reset-policy") policies.set(selection.account.id, input);
+    },
+  }, () => true, async (name, input, selection) => {
+    calls.push([name, input, selection]);
+    return { ...summary({ week: [expires] }), weeklyUncapped: true, automation: policies.get(selection.account.id) };
+  });
+  await page.ready;
+  await select(elements);
+  const ids = ["policy-five-needed", "policy-five-expiry", "policy-week-needed", "policy-week-expiry"];
+  const checked = () => ids.map((id) => elements[id].checked);
+  assert.deepEqual(checked(), [false, false, false, false]);
+  assert.match(elements["reset-five-hour"].textContent, /^1\..*\(WEEK\)/su);
+  elements["reset-window"].value = "FIVE_HOUR";
+  elements["reset-window"].dispatch("change");
+  assert.equal(elements.reset.disabled, true);
+  elements["reset-window"].value = "WEEK";
+  elements["reset-window"].dispatch("change");
+  assert.equal(elements.reset.disabled, false);
+  elements[ids[1]].checked = elements[ids[2]].checked = true;
+  elements["policy-save"].dispatch("click");
+  await tick();
+  const selection = { account: { id: account.id, expectedGeneration: account.generation } };
+  assert.deepEqual(calls.slice(-2), [
+    ["page.reset-policy", { fiveHour: { whenNeeded: false, beforeExpiry: true },
+      weekly: { whenNeeded: true, beforeExpiry: false } }, selection],
+    ["page.reset-summary", {}, selection],
+  ]);
+  assert.deepEqual(checked(), [false, true, true, false]);
+  elements.account.value = other.id;
+  elements.account.dispatch("change");
+  await tick();
+  assert.deepEqual(checked(), [false, false, false, false]);
+  await select(elements);
+  assert.deepEqual(checked(), [false, true, true, false]);
+  page.dispose();
+});
+
+test("an inventory outage leaves the selected account's automation settings editable", async () => {
+  const calls = [];
+  const automation = {
+    fiveHour: { whenNeeded: false, beforeExpiry: false },
+    weekly: { whenNeeded: true, beforeExpiry: false },
+  };
+  const { page, elements } = fixture({
+    accounts: async () => [account],
+    call: async (...args) => { calls.push(args); return automation; },
+  }, () => true, async () => ({ writable: true, pending: false, status: null, automation }));
+  await page.ready;
+  assert.equal(elements["policy-week-needed"].checked, true);
+  assert.equal(elements["policy-save"].disabled, false);
+  assert.equal(elements.reset.disabled, true);
+  assert.match(elements["reset-inventory-status"].textContent, /Не удалось загрузить/);
+  elements["policy-week-needed"].checked = false;
+  elements["policy-save"].dispatch("click");
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "page.reset-policy");
+  assert.equal(calls[0][1].weekly.whenNeeded, false);
   page.dispose();
 });

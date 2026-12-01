@@ -7,7 +7,9 @@ const resetFields = {
 } as const;
 
 type ResetWindow = keyof typeof resetFields;
-type ResetInventory = { writable: boolean; pending: boolean; deadlines: Record<ResetWindow, number[]> };
+type PolicyFlags = { whenNeeded: boolean; beforeExpiry: boolean };
+type Automation = { fiveHour: PolicyFlags; weekly: PolicyFlags };
+type ResetInventory = { inventoryKnown: boolean; automation: Automation; weeklyUncapped: boolean; writable: boolean; pending: boolean; deadlines: Record<ResetWindow, number[]> };
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -15,11 +17,11 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 function resetInventory(value: unknown): ResetInventory {
   const summary = record(value);
   const status = record(summary?.status);
-  if (typeof summary?.writable !== "boolean" || typeof summary.pending !== "boolean" || !status) {
+  if (typeof summary?.writable !== "boolean" || typeof summary.pending !== "boolean" || !status && summary.status !== null) {
     throw new Error("Некорректное состояние сбросов");
   }
   const deadlines = (window: ResetWindow) => {
-    const entries = status[resetFields[window]];
+    const entries = status?.[resetFields[window]] ?? (status === undefined ? [] : undefined);
     if (!Array.isArray(entries) || entries.length > 4096) throw new Error("Некорректный список сбросов");
     return entries.map((entry) => {
       const expires = record(entry)?.expire_at;
@@ -29,7 +31,17 @@ function resetInventory(value: unknown): ResetInventory {
       return expires;
     }).sort((a, b) => a - b);
   };
-  return { writable: summary.writable, pending: summary.pending, deadlines: {
+  const automation = record(summary.automation);
+  const flags = (key: keyof Automation): PolicyFlags => {
+    if (summary.automation === undefined) return { whenNeeded: false, beforeExpiry: false };
+    const value = record(automation?.[key]);
+    if (typeof value?.whenNeeded !== "boolean" || typeof value.beforeExpiry !== "boolean") {
+      throw new Error("Некорректные настройки автоматических сбросов");
+    }
+    return { whenNeeded: value.whenNeeded, beforeExpiry: value.beforeExpiry };
+  };
+  return { inventoryKnown: Boolean(status), automation: { fiveHour: flags("fiveHour"), weekly: flags("weekly") },
+    weeklyUncapped: summary.weeklyUncapped === true, writable: summary.writable, pending: summary.pending, deadlines: {
     FIVE_HOUR: deadlines("FIVE_HOUR"), WEEK: deadlines("WEEK"),
   } };
 }
@@ -58,6 +70,11 @@ export function mountControlPage(
     FIVE_HOUR: element<HTMLElement>("reset-five-hour"),
     WEEK: element<HTMLElement>("reset-week"),
   };
+  const policyInputs = {
+    fiveHour: { whenNeeded: element<HTMLInputElement>("policy-five-needed"), beforeExpiry: element<HTMLInputElement>("policy-five-expiry") },
+    weekly: { whenNeeded: element<HTMLInputElement>("policy-week-needed"), beforeExpiry: element<HTMLInputElement>("policy-week-expiry") },
+  };
+  const savePolicy = element<HTMLButtonElement>("policy-save");
   const deadlineFormat = new Intl.DateTimeFormat("ru-RU", {
     year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short",
   });
@@ -100,7 +117,7 @@ export function mountControlPage(
   const windows = ["FIVE_HOUR", "WEEK"] as const;
   const isResetWindow = (value: string): value is ResetWindow => value === "FIVE_HOUR" || value === "WEEK";
   const canSpend = (value: string) => isResetWindow(value) && typeof inventory === "object" &&
-    inventory.writable && !inventory.pending && inventory.deadlines[value].some((deadline) => deadline > Date.now());
+    inventory.inventoryKnown && inventory.writable && !inventory.pending && inventory.deadlines[value].some((deadline) => deadline > Date.now());
 
   const renderInventory = (selected: boolean) => {
     clock?.clearTimeout(expiryTimer);
@@ -109,14 +126,24 @@ export function mountControlPage(
     const now = Date.now();
     let nextExpiry = Infinity;
     for (const key of windows) {
-      const unexpired = current?.deadlines[key].filter((deadline) => deadline > now);
+      const unexpired = current?.inventoryKnown ? current.deadlines[key].filter((deadline) => deadline > now) : undefined;
       if (unexpired?.length) nextExpiry = Math.min(nextExpiry, unexpired[0]);
       inventoryRows[key].textContent = unexpired === undefined ? "—" : unexpired.length === 0 ? "0" :
         `${unexpired.length}. Действуют до:\n${unexpired.map((deadline) => deadlineFormat.format(deadline)).join("\n")}`;
     }
+    if (current?.weeklyUncapped) {
+      const pool = windows.flatMap((key) => current.deadlines[key]
+        .filter((deadline) => deadline > now).map((deadline) => ({ key, deadline })))
+        .sort((a, b) => a.deadline - b.deadline);
+      inventoryRows.FIVE_HOUR.textContent = pool.length
+        ? `${pool.length}. Действуют до:\n${pool.map(({ key, deadline }) => `${deadlineFormat.format(deadline)} (${key})`).join("\n")}`
+        : "0";
+      inventoryRows.WEEK.textContent = "Без недельного лимита. Сбросы WEEK входят в пятичасовой пул.";
+    }
     if (!selected) inventoryStatus.textContent = "Выберите счёт, чтобы проверить доступные сбросы.";
     else if (inventory === "failed") inventoryStatus.textContent = "Не удалось загрузить доступные сбросы.";
     else if (!current) inventoryStatus.textContent = "Загрузка доступных сбросов…";
+    else if (!current.inventoryKnown) inventoryStatus.textContent = "Не удалось загрузить доступные сбросы.";
     else if (current.pending) inventoryStatus.textContent = "Ожидается сверка предыдущей траты.";
     else if (!current.writable) inventoryStatus.textContent = "Сбросы доступны только для просмотра.";
     else inventoryStatus.textContent = "";
@@ -133,6 +160,13 @@ export function mountControlPage(
     window.disabled = plan.disabled || typeof inventory !== "object";
     for (const button of Object.values(actions)) button.disabled = plan.disabled;
     actions.reset.disabled = plan.disabled || !canSpend(window.value);
+    savePolicy.disabled = plan.disabled || typeof inventory !== "object" || !inventory.writable;
+    for (const group of Object.values(policyInputs)) {
+      for (const input of Object.values(group)) {
+        input.disabled = savePolicy.disabled;
+        if (typeof inventory !== "object") input.checked = false;
+      }
+    }
     renderInventory(Boolean(state.selected));
     for (const input of [nativeSession, nativeCommand, nativeModel, nativeReasoning, nativeText]) input.disabled = plan.disabled;
     nativeStop.disabled = !nativeActive || nativeStopping || disposed;
@@ -165,7 +199,14 @@ export function mountControlPage(
     render();
     try {
       const result = await backend.call(bindings.resetSummary, {}, { account: selected });
-      if (!disposed) inventory = resetInventory(result);
+      if (!disposed) {
+        inventory = resetInventory(result);
+        for (const group of ["fiveHour", "weekly"] as const) {
+          for (const flag of ["whenNeeded", "beforeExpiry"] as const) {
+            policyInputs[group][flag].checked = inventory.automation[group][flag];
+          }
+        }
+      }
       return result;
     } catch {
       if (!disposed) inventory = "failed";
@@ -204,6 +245,24 @@ export function mountControlPage(
       const selected = control.select(id).selected!;
       await refreshInventory(selected);
     }, "Счёт выбран.");
+  });
+  listen(savePolicy, "click", () => {
+    const selected = control.snapshot().selected;
+    if (!selected || savePolicy.disabled) return;
+    const flags = (group: keyof Automation) => ({
+      whenNeeded: policyInputs[group].whenNeeded.checked,
+      beforeExpiry: policyInputs[group].beforeExpiry.checked,
+    });
+    const automation = { fiveHour: flags("fiveHour"), weekly: flags("weekly") };
+    void run(async () => {
+      if (!await confirmWrite(`Сохранить настройки автоматических сбросов для счёта ${selected.id}?`) || disposed) return cancelled;
+      try {
+        await backend.call(bindings.resetPolicy, automation, { account: selected });
+      } finally {
+        await refreshInventory(selected);
+      }
+      if (inventory === "failed") throw new Error("Не удалось проверить сохранённые настройки");
+    }, "Настройки автоматических сбросов сохранены.");
   });
   listen(window, "change", render);
   listen(reload, "click", () => { void load(); });

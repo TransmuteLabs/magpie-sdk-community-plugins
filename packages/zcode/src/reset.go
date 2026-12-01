@@ -13,12 +13,14 @@ import (
 )
 
 type resetSnapshot struct {
-	Data          map[string]any
-	Five          int64
-	Week          int64
-	FiveAvailable bool
-	WeekAvailable bool
-	Unread        bool
+	Data            map[string]any
+	Five            int64
+	Week            int64
+	FiveExpires     int64
+	WeekExpires     int64
+	FiveExpiryCount int
+	WeekExpiryCount int
+	Unread          bool
 }
 
 type resetControlState struct {
@@ -65,37 +67,56 @@ func (owner *module) resetSummary(ctx context.Context, call sdk.Call, stream *sd
 	if err != nil {
 		return nil, err
 	}
-	if err := owner.resetMaterial(account); err != nil {
-		return nil, err
-	}
-	principal, _, err := owner.principal(ctx, stream, account, "")
-	if err != nil {
-		return nil, err
-	}
 	state, err := currentInstance(ctx)
 	if err != nil {
 		return nil, err
 	}
-	read := func(saved controller.Reset, writable bool) (any, error) {
+	if account.Kind != "individual" && account.Kind != "team" {
+		return nil, unsupported("Reset controls require a paid subscription account")
+	}
+	var status map[string]any
+	var weeklyUncapped bool
+	inventoryErr := func() error {
+		if err := owner.resetMaterial(account); err != nil {
+			return err
+		}
+		if _, _, err := owner.principal(ctx, stream, account, ""); err != nil {
+			return err
+		}
 		snapshot, err := owner.readReset(ctx, stream, account)
 		if err != nil {
-			return nil, err
+			return err
+		}
+		status = summarizeResetStatus(snapshot)
+		// With no weekly cards, the type grouping has no practical effect.
+		if snapshot.WeekExpires > 0 {
+			quota, err := owner.readPaidUsage(ctx, stream, account, "")
+			five, week := ordinaryResetWindows(quota)
+			weeklyUncapped = err == nil && validResetWindow(five) && week == nil
+		}
+		return nil
+	}()
+	read := func(saved controller.Reset, writable bool) (any, error) {
+		if !writable && inventoryErr != nil {
+			return nil, inventoryErr
 		}
 		return struct {
 			resetControlState
-			Writable bool           `json:"writable"`
-			Status   map[string]any `json:"status"`
-		}{summarizeReset(saved), writable, summarizeResetStatus(snapshot)}, nil
+			Writable       bool                       `json:"writable"`
+			Status         map[string]any             `json:"status"`
+			Automation     controller.ResetAutomation `json:"automation"`
+			WeeklyUncapped bool                       `json:"weeklyUncapped,omitempty"`
+		}{summarizeReset(saved), writable, status, resetAutomationFor(saved), weeklyUncapped}, nil
 	}
-	if state.dataDir == "" {
+	if state.resetPath() == "" {
 		return read(controller.Reset{}, false)
 	}
-	store, err := state.controller()
+	store, err := state.resetController(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var result any
-	err = store.Locked(ctx, principal, func(transaction *controller.Transaction) error {
+	err = store.Locked(ctx, controller.Principal(owner.zcodeOrigin(), account.UserID), func(transaction *controller.Transaction) error {
 		var err error
 		result, err = read(transaction.Journal.Reset[call.Scope.Account], true)
 		return err
@@ -108,7 +129,7 @@ func (owner *module) resetReconcile(ctx context.Context, call sdk.Call, stream *
 	if decode(call.Params, &request) != nil || call.Scope.Operation == "" {
 		return nil, invalid("Reset reconciliation requires a host-owned write operation")
 	}
-	account, store, principal, _, err := owner.executionContext(ctx, call, stream)
+	account, store, principal, _, err := owner.resetContext(ctx, call, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -185,9 +206,9 @@ func (owner *module) readReset(ctx context.Context, stream *sdk.Stream, account 
 			}
 			if expires > owner.options.Now().UnixMilli() {
 				if field == "available_five_hour_resets" {
-					result.FiveAvailable = true
+					countResetExpiry(&result.FiveExpires, &result.FiveExpiryCount, expires)
 				} else {
-					result.WeekAvailable = true
+					countResetExpiry(&result.WeekExpires, &result.WeekExpiryCount, expires)
 				}
 			}
 		}
@@ -261,16 +282,38 @@ func (owner *module) resetUse(ctx context.Context, call sdk.Call, stream *sdk.St
 	if decode(call.Params, &request) != nil || request.Window != "FIVE_HOUR" && request.Window != "WEEK" || call.Scope.Operation == "" {
 		return nil, invalid("Reset requires an exact FIVE_HOUR/WEEK window and host-owned write operation")
 	}
-	account, store, principal, _, err := owner.executionContext(ctx, call, stream)
+	return owner.applyReset(ctx, call, stream, request.Window)
+}
+
+func (owner *module) applyReset(ctx context.Context, call sdk.Call, stream *sdk.Stream, window string) (any, error) {
+	automatic := window == ""
+	account, err := owner.identity(call)
 	if err != nil {
 		return nil, err
 	}
 	if err := owner.resetMaterial(account); err != nil {
 		return nil, err
 	}
+	state, err := currentInstance(ctx)
+	if err != nil {
+		return nil, err
+	}
+	store, err := state.resetController(ctx)
+	if err != nil {
+		return nil, err
+	}
+	principal := controller.Principal(owner.zcodeOrigin(), account.UserID)
 	var result any
 	err = store.Locked(ctx, principal, func(transaction *controller.Transaction) error {
 		saved := transaction.Journal.Reset[call.Scope.Account]
+		original := saved
+		policy := resetAutomationFor(saved)
+		if automatic && policy == (controller.ResetAutomation{}) {
+			return nil
+		}
+		if _, _, err := owner.principal(ctx, stream, account, ""); err != nil {
+			return err
+		}
 		snapshot, err := owner.readReset(ctx, stream, account)
 		if err != nil {
 			if saved.Pending != nil {
@@ -285,13 +328,28 @@ func (owner *module) resetUse(ctx context.Context, call sdk.Call, stream *sdk.St
 			if err := transaction.Save(); err != nil {
 				return uncertain("Reset observations could not be persisted")
 			}
-			result = map[string]any{"outcome": "unconfirmed", "state": saved}
+			result = map[string]any{"outcome": "unconfirmed", "state": summarizeReset(saved)}
 			if observed {
-				result = map[string]any{"outcome": "observed", "state": saved, "refreshUsage": true}
+				result = map[string]any{"outcome": "observed", "state": summarizeReset(saved), "refreshUsage": true}
 			}
 			return nil
 		}
-		if request.Window == "FIVE_HOUR" && !snapshot.FiveAvailable || request.Window == "WEEK" && !snapshot.WeekAvailable {
+		previous := saved
+		if automatic {
+			quota, quotaErr := owner.readPaidUsage(ctx, stream, account, "")
+			if quotaErr != nil {
+				quota = sdk.UsageResult{}
+			}
+			window = chooseAutomaticReset(policy, &saved, snapshot, quota, owner.options.Now())
+			if window == "" {
+				if saved != original {
+					transaction.Journal.Reset[call.Scope.Account] = saved
+					return transaction.Save()
+				}
+				return nil
+			}
+		}
+		if now := owner.options.Now().UnixMilli(); window == "FIVE_HOUR" && snapshot.FiveExpires <= now || window == "WEEK" && snapshot.WeekExpires <= now {
 			return unsupported("No unexpired reset is available for the selected window")
 		}
 		key, err := nonce()
@@ -299,10 +357,13 @@ func (owner *module) resetUse(ctx context.Context, call sdk.Call, stream *sdk.St
 			return err
 		}
 		baseline, high := snapshot.Five, saved.FiveHigh
-		if request.Window == "WEEK" {
+		if window == "WEEK" {
 			baseline, high = snapshot.Week, saved.WeekHigh
 		}
-		saved.Pending = &controller.ResetClaim{Key: key, Window: request.Window, Operation: call.Scope.Operation,
+		if owner.richQuota {
+			saved.ExpiryFences = markResetExpiry(saved.ExpiryFences, window, snapshot, owner.options.Now().UnixMilli())
+		}
+		saved.Pending = &controller.ResetClaim{Key: key, Window: window, Operation: call.Scope.Operation,
 			Generation: call.Scope.Generation, Baseline: baseline, HighWater: high}
 		transaction.Journal.Reset[call.Scope.Account] = saved
 		if err := transaction.Save(); err != nil {
@@ -313,13 +374,12 @@ func (owner *module) resetUse(ctx context.Context, call sdk.Call, stream *sdk.St
 			return uncertain("Reset was fenced but acceptance was not acknowledged")
 		}
 		if err := invalidateUsage(ctx, stream); err != nil {
-			saved.Pending = nil
-			transaction.Journal.Reset[call.Scope.Account] = saved
+			transaction.Journal.Reset[call.Scope.Account] = previous
 			transaction.Save()
 			return err
 		}
 		status, body, callErr := owner.control(ctx, stream, account, "reset", http.MethodPost,
-			"/api/v1/coding-plan/reset/use", map[string]string{"idempotency_key": key, "reset_type": request.Window})
+			"/api/v1/coding-plan/reset/use", map[string]string{"idempotency_key": key, "reset_type": window})
 		var data map[string]any
 		if callErr == nil {
 			data, callErr = controlObject(status, body, true)
@@ -343,7 +403,7 @@ func (owner *module) resetUse(ctx context.Context, call sdk.Call, stream *sdk.St
 		if observed {
 			outcome = "observed"
 		}
-		result = map[string]any{"outcome": outcome, "state": saved, "refreshUsage": observed}
+		result = map[string]any{"outcome": outcome, "state": summarizeReset(saved), "refreshUsage": observed, "window": window}
 		return nil
 	})
 	return result, err
@@ -356,7 +416,7 @@ func (owner *module) resetResolve(ctx context.Context, call sdk.Call, stream *sd
 	if decode(call.Params, &request) != nil || request.Acknowledgment != "vendor-may-have-spent-reset" || call.Scope.Operation == "" {
 		return nil, invalid("Resolving uncertainty requires the explicit acknowledgment vendor-may-have-spent-reset")
 	}
-	_, store, principal, _, err := owner.executionContext(ctx, call, stream)
+	_, store, principal, _, err := owner.resetContext(ctx, call, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +437,7 @@ func (owner *module) resetOpportunity(ctx context.Context, call sdk.Call, stream
 	if decode(call.Params, &request) != nil || call.Scope.Operation == "" {
 		return nil, invalid("Reset opportunity requires a host-owned write operation")
 	}
-	account, store, principal, _, err := owner.executionContext(ctx, call, stream)
+	account, store, principal, _, err := owner.resetContext(ctx, call, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +507,7 @@ func (owner *module) resetOpportunityResolve(ctx context.Context, call sdk.Call,
 	if decode(call.Params, &request) != nil || request.Acknowledgment != "vendor-may-have-granted-reset" || call.Scope.Operation == "" {
 		return nil, invalid("Resolving opportunity uncertainty requires the explicit acknowledgment vendor-may-have-granted-reset")
 	}
-	_, store, principal, _, err := owner.executionContext(ctx, call, stream)
+	_, store, principal, _, err := owner.resetContext(ctx, call, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +528,7 @@ func (owner *module) resetAcknowledge(ctx context.Context, call sdk.Call, stream
 	if decode(call.Params, &request) != nil || call.Scope.Operation == "" {
 		return nil, invalid("Reset history acknowledgment requires a host-owned write operation")
 	}
-	account, store, principal, _, err := owner.executionContext(ctx, call, stream)
+	account, store, principal, _, err := owner.resetContext(ctx, call, stream)
 	if err != nil {
 		return nil, err
 	}

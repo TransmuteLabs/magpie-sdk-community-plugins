@@ -38,6 +38,7 @@ test("actual compiled app uses an HTML dialog through the public browser bridge"
   const ids = ["account", "reload", "plan", "reset-window", "status", "output",
     "executions", "billing", "resets", "offers", "checkin", "claim", "reset",
     "reset-inventory-status", "reset-five-hour", "reset-week",
+      "policy-five-needed", "policy-five-expiry", "policy-week-needed", "policy-week-expiry", "policy-save",
     "reset-opportunity", "reset-reconcile", "reset-ack", "reset-resolve", "opportunity-resolve",
     "confirm-dialog", "confirm-text", "confirm-cancel", "confirm-accept",
     "native-session", "native-command", "native-model", "native-reasoning", "native-text", "native-run", "native-stop", "native-status"];

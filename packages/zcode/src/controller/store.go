@@ -46,6 +46,7 @@ type Journal struct {
 	Checkin        *Checkin                 `json:"checkin,omitempty"`
 	Native         map[string]NativeCommand `json:"native,omitempty"`
 	ClaimHoldUntil int64                    `json:"claimHoldUntil,omitempty"`
+	ResetDirectory string                   `json:"resetDirectory,omitempty"`
 	ClaimHoldDelay int64                    `json:"claimHoldDelay,omitempty"`
 }
 
@@ -70,13 +71,32 @@ type Claim struct {
 	RetryAt       int64           `json:"retryAt,omitempty"`
 }
 
+type ResetRule struct {
+	WhenNeeded   bool `json:"whenNeeded"`
+	BeforeExpiry bool `json:"beforeExpiry"`
+}
+
+type ResetAutomation struct {
+	FiveHour ResetRule `json:"fiveHour"`
+	Weekly   ResetRule `json:"weekly"`
+}
+
+type ResetExpiryFences struct {
+	Five map[int64]int `json:"five,omitempty"`
+	Week map[int64]int `json:"week,omitempty"`
+}
+
 type Reset struct {
-	FiveHigh         int64       `json:"fiveHigh,omitempty"`
-	WeekHigh         int64       `json:"weekHigh,omitempty"`
-	Pending          *ResetClaim `json:"pending,omitempty"`
-	OpportunityKey   string      `json:"opportunityKey,omitempty"`
-	OpportunityAfter int64       `json:"opportunityAfter,omitempty"`
-	AckPending       bool        `json:"ackPending,omitempty"`
+	ExpiryFences     *ResetExpiryFences `json:"expiryFences,omitempty"`
+	Automation       *ResetAutomation   `json:"automation,omitempty"`
+	AutoFiveCycle    int64              `json:"autoFiveCycle,omitempty"`
+	AutoWeekCycle    int64              `json:"autoWeekCycle,omitempty"`
+	FiveHigh         int64              `json:"fiveHigh,omitempty"`
+	WeekHigh         int64              `json:"weekHigh,omitempty"`
+	Pending          *ResetClaim        `json:"pending,omitempty"`
+	OpportunityKey   string             `json:"opportunityKey,omitempty"`
+	OpportunityAfter int64              `json:"opportunityAfter,omitempty"`
+	AckPending       bool               `json:"ackPending,omitempty"`
 }
 
 type ResetClaim struct {
@@ -114,11 +134,21 @@ func (transaction *Transaction) MergeClaimHold(nowMillis, untilMillis, delayMill
 }
 
 func Open(path string) (*Store, error) {
+	return open(path, true)
+}
+
+func OpenExisting(path string) (*Store, error) {
+	return open(path, false)
+}
+
+func open(path string, create bool) (*Store, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, ErrJournal
 	}
-	if err := os.MkdirAll(path, 0700); err != nil {
-		return nil, ErrJournal
+	if create {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			return nil, ErrJournal
+		}
 	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 {
@@ -157,6 +187,15 @@ func validHash(value string) bool {
 	}
 	_, err := hex.DecodeString(value)
 	return err == nil && strings.ToLower(value) == value
+}
+
+func (store *Store) SameDirectory(other *Store) bool {
+	if store == other {
+		return true
+	}
+	left, leftErr := store.root.Stat(".")
+	right, rightErr := other.root.Stat(".")
+	return leftErr == nil && rightErr == nil && os.SameFile(left, right)
 }
 
 func (store *Store) Locked(ctx context.Context, principal string, run func(*Transaction) error) error {
@@ -230,7 +269,9 @@ func (journal *Journal) validate(principal string) error {
 		!value.Pending && len(value.Result) == 0) {
 		return ErrJournal
 	}
-	if journal.ClaimHoldUntil < 0 || journal.ClaimHoldDelay < 0 {
+	if journal.ClaimHoldUntil < 0 || journal.ClaimHoldDelay < 0 ||
+		journal.ResetDirectory != "" && (principal != Principal("zcode-reset", "directory") && principal != Principal("zcode-reset", "directory-marker") ||
+			!filepath.IsAbs(journal.ResetDirectory) || filepath.Clean(journal.ResetDirectory) != journal.ResetDirectory) {
 		return ErrJournal
 	}
 	for key, value := range journal.Executions {
@@ -267,8 +308,20 @@ func (journal *Journal) validate(principal string) error {
 		}
 	}
 	for account, reset := range journal.Reset {
-		if account == "" || reset.FiveHigh < 0 || reset.WeekHigh < 0 || reset.OpportunityAfter < 0 {
+		if account == "" || reset.FiveHigh < 0 || reset.WeekHigh < 0 || reset.OpportunityAfter < 0 || reset.AutoFiveCycle < -1 || reset.AutoWeekCycle < -1 {
 			return ErrJournal
+		}
+		if expiry := reset.ExpiryFences; expiry != nil {
+			for _, groups := range []map[int64]int{expiry.Five, expiry.Week} {
+				if len(groups) > 4096 {
+					return ErrJournal
+				}
+				for stamp, count := range groups {
+					if stamp <= 0 || count <= 0 || count > 4096 {
+						return ErrJournal
+					}
+				}
+			}
 		}
 		if pending := reset.Pending; pending != nil {
 			if pending.Key == "" || pending.Operation == "" || pending.Generation == 0 ||

@@ -5,6 +5,7 @@ export const bindings = {
   billingStatus: "page.billing-status",
   resetStatus: "page.reset-status",
   resetUse: "page.reset-use",
+  resetPolicy: "page.reset-policy",
   resetSummary: "page.reset-summary",
   resetReconcile: "page.reset-reconcile",
   resetOpportunity: "page.reset-opportunity",

@@ -129,6 +129,9 @@ func newModule(options ModuleOptions, manifest sdk.Manifest) sdk.Module {
 			"reset.ack": owner.resetAcknowledge},
 	}
 	if manifest.Contract.Has(sdk.AgentProcess) {
+		result.Actions["reset.policy"] = owner.resetPolicy
+		result.Actions["reset.auto"] = owner.resetAuto
+		result.Actions["reset.automation-status"] = owner.resetAutomationStatus
 		result.Actions["native.run"] = owner.nativeRun
 		result.Actions["native.stop"] = owner.nativeStop
 	}

@@ -25,6 +25,10 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: .
 .reset-inventory > div { border: 1px solid var(--line); border-radius: 7px; padding: 10px 12px; }
 .reset-inventory dt { font-weight: 600; }
 .reset-inventory dd { margin: 4px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+.reset-policy { margin: 0 0 16px; border: 1px solid var(--line); }
+.reset-policy fieldset { border: 0; padding: 4px 0 8px; }
+.reset-policy label { display: inline-flex; gap: 6px; align-items: center; margin-right: 12px; font-weight: normal; }
+.reset-policy input { min-height: auto; }
 #reset-inventory-status:empty { display: none; }
 #status { color: var(--muted); overflow-wrap: anywhere; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 440px; overflow: auto; padding: 15px; margin: 0; background: var(--bg); border-radius: 7px; font-size: 12px; }

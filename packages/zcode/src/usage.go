@@ -27,6 +27,8 @@ func quotaFailure(message string) error {
 	return &sdk.Error{Code: "upstream", Message: message}
 }
 
+const uncappedQuotaWindow = "Uncapped informational window is not an authoritative routing allowance"
+
 func projectQuota(body []byte, observedAt int64) (sdk.UsageResult, error) {
 	root, err := protocol.ReadObject(body)
 	if err != nil || root["success"] == false {
@@ -79,7 +81,8 @@ func projectQuota(body []byte, observedAt int64) (sdk.UsageResult, error) {
 			window.Limit = total
 		}
 		if hasTotal && total == 0 {
-			window.Unknown, window.Error = true, "Uncapped informational window is not an authoritative routing allowance"
+			window.Unknown, window.Error = true, uncappedQuotaWindow
+			window.Aside = window.Aside || name == "Weekly"
 			if !window.Aside {
 				result.Error = "ZCode quota contains an informational window"
 			}
@@ -145,28 +148,47 @@ func (owner *module) usage(ctx context.Context, call sdk.Call, stream *sdk.Strea
 	if stateErr != nil {
 		return nil, stateErr
 	}
-	if state.dataDir == "" {
+	paid := account.Kind == "individual" || account.Kind == "team"
+	if state.dataDir == "" && (!paid || state.resetPath() == "") {
 		return read()
 	}
-	_, store, principal, _, err := owner.executionContext(ctx, call, stream)
-	if err != nil {
-		return nil, err
+	var controllerStore *controller.Store
+	principal := controller.Principal(owner.zcodeOrigin(), account.UserID)
+	if state.dataDir != "" {
+		_, controllerStore, principal, _, err = owner.executionContext(ctx, call, stream)
+		if err != nil {
+			return nil, err
+		}
 	}
+	resetStore := controllerStore
+	if paid {
+		resetStore, err = state.resetController(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	deferred := sdk.UsageResult{Revision: request.Revision, ReadDeferred: true}
 	var result any
-	err = store.Locked(ctx, principal, func(transaction *controller.Transaction) error {
+	withClaims := func(transaction *controller.Transaction) error {
 		for _, claim := range transaction.Journal.Claims {
 			if claim.State == "pending" || claim.State == "unknown" {
-				result = sdk.UsageResult{Revision: request.Revision, ReadDeferred: true}
+				result = deferred
 				return nil
 			}
-		}
-		if transaction.Journal.Reset[call.Scope.Account].Pending != nil {
-			result = sdk.UsageResult{Revision: request.Revision, ReadDeferred: true}
-			return nil
 		}
 		var readErr error
 		result, readErr = read()
 		return readErr
+	}
+	err = resetStore.Locked(ctx, principal, func(transaction *controller.Transaction) error {
+		if transaction.Journal.Reset[call.Scope.Account].Pending != nil {
+			result = deferred
+			return nil
+		}
+		if controllerStore != nil && !controllerStore.SameDirectory(resetStore) {
+			return controllerStore.Locked(ctx, principal, withClaims)
+		}
+		return withClaims(transaction)
 	})
 	return result, err
 }

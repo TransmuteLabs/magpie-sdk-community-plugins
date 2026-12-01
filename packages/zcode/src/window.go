@@ -9,7 +9,7 @@ import (
 
 func ControlManifest() sdk.Manifest {
 	manifest := Manifest()
-	manifest.Version = "0.16.7"
+	manifest.Version = "0.16.8"
 	manifest.Providers[0].MaxConcurrency = new(3)
 	manifest.Contract.Capabilities = append(manifest.Contract.Capabilities,
 		sdk.AgentWiring, sdk.StorageSource, sdk.AgentProcess, sdk.ProviderSignIn, sdk.ProviderSavedSignIn)
@@ -43,6 +43,9 @@ func ControlManifest() sdk.Manifest {
 		ID: "execution.summary", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`), Effect: "read",
 	})
 	manifest.Actions = append(manifest.Actions,
+		sdk.ActionDescriptor{ID: "reset.policy", Effect: "write", InputSchema: json.RawMessage(`{"type":"object","properties":{"fiveHour":{"type":"object","properties":{"whenNeeded":{"type":"boolean"},"beforeExpiry":{"type":"boolean"}},"required":["whenNeeded","beforeExpiry"],"additionalProperties":false},"weekly":{"type":"object","properties":{"whenNeeded":{"type":"boolean"},"beforeExpiry":{"type":"boolean"}},"required":["whenNeeded","beforeExpiry"],"additionalProperties":false}},"required":["fiveHour","weekly"],"additionalProperties":false}`)},
+		sdk.ActionDescriptor{ID: "reset.automation-status", Effect: "read", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`)},
+		sdk.ActionDescriptor{ID: "reset.auto", Effect: "write", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`)},
 		sdk.ActionDescriptor{ID: "native.run", Effect: "write", InputSchema: json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string","maxLength":256},"commandId":{"type":"string","maxLength":256},"model":{"type":"string","maxLength":1024},"text":{"type":"string","maxLength":65536}},"required":["sessionId","commandId","model","text"],"additionalProperties":false}`)},
 		sdk.ActionDescriptor{ID: "native.stop", Effect: "write", InputSchema: json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string","maxLength":256},"commandId":{"type":"string","maxLength":256}},"required":["sessionId","commandId"],"additionalProperties":false}`)})
 	for _, value := range []struct{ id, action string }{
@@ -51,6 +54,7 @@ func ControlManifest() sdk.Manifest {
 		{"page.reset-status", "reset.status"},
 		{"page.reset-use", "reset.use"},
 		{"page.reset-summary", "reset.summary"},
+		{"page.reset-policy", "reset.policy"},
 		{"page.reset-reconcile", "reset.reconcile"},
 		{"page.reset-opportunity", "reset.opportunity"},
 		{"page.reset-opportunity-resolve", "reset.opportunity.resolve"},

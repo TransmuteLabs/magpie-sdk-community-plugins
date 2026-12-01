@@ -67,6 +67,8 @@ func TestResetControlsReconcileAcceptedUseAfterRestartWithoutReposting(t *testin
 	var uses, histories atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
+		case "/quota/zai", "/quota/bigmodel":
+			writer.WriteHeader(http.StatusNotFound)
 		case "/api/v1/oauth/profile":
 			profile(writer, request, "fixture-user")
 		case "/api/v1/coding-plan/reset/status":
@@ -124,6 +126,8 @@ func TestResetSummaryWithoutControllerIsReadOnly(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
+		case "/quota/zai", "/quota/bigmodel":
+			w.WriteHeader(http.StatusNotFound)
 		case "/api/v1/oauth/profile":
 			profile(w, r, "fixture-user")
 		case "/api/v1/coding-plan/reset/status":
@@ -151,6 +155,8 @@ func TestResetControlsKeepUnknownDebtUntilSeparateExplicitResolution(t *testing.
 			var posts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				switch request.URL.Path {
+				case "/quota/zai", "/quota/bigmodel":
+					writer.WriteHeader(http.StatusNotFound)
 				case "/api/v1/oauth/profile":
 					profile(writer, request, "fixture-user")
 				case "/api/v1/coding-plan/reset/status":

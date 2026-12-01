@@ -18,7 +18,7 @@ func TestControlVariantRequiresScopedUIWithoutChangingHeadless(t *testing.T) {
 	}
 	if control.Manifest.Contract.Version.Minor != 20 || control.Manifest.Compatibility.HostAPI != "^1.20" ||
 		control.Manifest.Window == nil || control.Manifest.Window.Metadata != "package.json" ||
-		len(control.Manifest.Bindings) != 15 || !control.Manifest.Contract.Has(sdk.AgentProcess) ||
+		len(control.Manifest.Bindings) != 16 || !control.Manifest.Contract.Has(sdk.AgentProcess) ||
 		len(control.Manifest.Processes) != 1 || len(headless.Processes) != 0 || headless.Contract.Has(sdk.AgentProcess) {
 		t.Fatal("control page has no explicit scoped UI floor or metadata")
 	}
@@ -29,7 +29,7 @@ func TestControlVariantRequiresScopedUIWithoutChangingHeadless(t *testing.T) {
 			t.Fatal("page binding escaped its fixed provider/action owner")
 		}
 		write := binding.Action == "billing.claim" || binding.Action == "billing.checkin" ||
-			binding.Action == "reset.use" || binding.Action == "reset.resolve" || binding.Action == "reset.reconcile" ||
+			binding.Action == "reset.use" || binding.Action == "reset.policy" || binding.Action == "reset.resolve" || binding.Action == "reset.reconcile" ||
 			binding.Action == "reset.opportunity" || binding.Action == "reset.opportunity.resolve" || binding.Action == "reset.ack" ||
 			binding.Action == "native.run" || binding.Action == "native.stop"
 		if (action.Effect == "write") != write {

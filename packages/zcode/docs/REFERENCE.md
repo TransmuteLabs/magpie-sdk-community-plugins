@@ -6,7 +6,7 @@ commands and layout are in [../README.md](../README.md). Source-level names
 elsewhere in the reference are relative to `src/` unless stated otherwise.
 
 External native Go module for `TransmuteLabs/magpie-sdk-plugin-protocol-zcode`.
-The ordinary **0.16.7** package includes provider, controller, owned agent
+The ordinary **0.16.8** package includes provider, controller, owned agent
 and UI in one native installation. It uses the shared SDK **1.20**
 contract and native ABI **1**, and imports only public SDK packages.
 The SDK owns registration and C glue. No community plugin or Bun worker
@@ -489,7 +489,15 @@ an authenticated recovered vendor exchange is explicitly unsupported.
 Verification-required claims are refused before a financial POST. Reset
 `used:true` alone is insufficient: newer history must confirm acceptance.
 An unacknowledged lost reset reply remains unresolved even if history
-advances. No scheduler automatically requests gifts, resets or cards.
+advances. Automatic reset spending is off by default. Each selected account can
+enable spending when needed and spending 30 minutes before expiry separately for
+each card type. A five-hour card resets the five-hour window. A weekly card resets
+both windows and is shown in the five-hour pool when there is no finite weekly
+limit. Magpie's serving gateway checks enabled accounts once a minute. It uses
+the same controller for manual and automatic spending. Existing explicit
+`dataDir` paths keep their journal. The host keeps the first reset ledger
+location across later configuration edits, including pending spends. Hosts that pass a private component data
+directory can run the reset controller without supplying `dataDir`.
 
 The archived SQLite journal, live accounts, app state and sessions are not
 automatically migrated. Before production activation, existing unresolved
@@ -637,7 +645,7 @@ The ordinary full package includes the TS/HTML/CSS Settings panel. It discovers 
 account summaries through the host, requires explicit selection and keeps
 the exact string generation. The host's fixed binding owns provider
 `zcode`; no client provider, free-form scope or credentials are accepted.
-The fifteen bindings expose execution summaries, plan/reset status,
+The sixteen bindings expose execution summaries, plan/reset status,
 explicit reset/claim/check-in and reset opportunity/history/recovery controls.
 The UI-only `execution.summary` action strips
 ticket/card values on the native side without changing headless

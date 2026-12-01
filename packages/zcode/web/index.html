@@ -37,6 +37,18 @@
         <div><dt>Пятичасовые</dt><dd id="reset-five-hour">—</dd></div>
         <div><dt>Недельные</dt><dd id="reset-week">—</dd></div>
       </dl>
+      <fieldset class="reset-policy">
+        <legend>Автоматические сбросы для выбранного счёта</legend>
+        <fieldset><legend>Пятичасовые (5h)</legend>
+          <label><input id="policy-five-needed" type="checkbox" disabled> По необходимости</label>
+          <label><input id="policy-five-expiry" type="checkbox" disabled> Перед истечением срока</label>
+        </fieldset>
+        <fieldset><legend>Недельные (WEEK)</legend>
+          <label><input id="policy-week-needed" type="checkbox" disabled> По необходимости</label>
+          <label><input id="policy-week-expiry" type="checkbox" disabled> Перед истечением срока</label>
+        </fieldset>
+        <button id="policy-save" type="button" disabled>Сохранить настройки сбросов</button>
+      </fieldset>
       <p><button id="checkin" type="button" disabled>Check-in: запросить доступные подарки</button></p>
       <div class="actions">
         <div>
