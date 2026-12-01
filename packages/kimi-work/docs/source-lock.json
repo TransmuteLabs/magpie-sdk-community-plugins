@@ -2,7 +2,7 @@
   "schema": 1,
   "plugin": {
     "id": "kimi-work",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "sdkMinimum": "1.12",
     "nativeABI": 1
   },

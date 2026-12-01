@@ -3,6 +3,7 @@ package kimiwork
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"math"
 	"net/url"
 	"slices"
@@ -107,6 +108,39 @@ func cloneValue(node any) any {
 	}
 }
 
+// decimalParts returns the signed significant digits and their power of ten.
+// It bounds the exponent before arithmetic without expanding it into zeros.
+func decimalParts(number json.Number) (string, int) {
+	raw := string(number)
+	mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(raw), "e")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := whole + fraction
+	significant := strings.TrimRight(digits, "0")
+	if significant == "" || significant == "-" {
+		return "0", 0
+	}
+	shift := 0
+	if hasExponent {
+		limit := len(raw) + 20
+		parsed, err := strconv.Atoi(exponent)
+		switch {
+		case err != nil && strings.HasPrefix(exponent, "-"):
+			shift = -limit
+		case err != nil:
+			shift = limit
+		default:
+			shift = min(limit, max(-limit, parsed))
+		}
+	}
+	shift += len(digits) - len(significant) - len(fraction)
+	magnitude, negative := strings.CutPrefix(significant, "-")
+	magnitude = strings.TrimLeft(magnitude, "0")
+	if negative {
+		return "-" + magnitude, shift
+	}
+	return magnitude, shift
+}
+
 func jsonValueType(value any) string {
 	if value == nil {
 		return "null"
@@ -122,7 +156,7 @@ func jsonValueType(value any) string {
 		}
 		return "number"
 	case json.Number:
-		if _, err := typed.Int64(); err == nil {
+		if _, shift := decimalParts(typed); shift >= 0 {
 			return "integer"
 		}
 		return "number"
@@ -363,12 +397,19 @@ func MoonshotSchema(root map[string]any) bool {
 	return changed
 }
 
+// decodeRewriteJSON preserves numeric literals and rejects trailing JSON.
+func decodeRewriteJSON(raw []byte, target any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(target) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
 func MoonshotTools(body []byte) []byte {
 	if !bytes.Contains(body, []byte(`"tools"`)) {
 		return body
 	}
 	var doc map[string]any
-	if json.Unmarshal(body, &doc) != nil || doc == nil {
+	if !decodeRewriteJSON(body, &doc) || doc == nil {
 		return body
 	}
 	tools, ok := doc["tools"].([]any)
@@ -409,7 +450,7 @@ func FastSpeed(body []byte, offered map[string]string) ([]byte, bool) {
 		return body, false
 	}
 	var doc map[string]any
-	if json.Unmarshal(body, &doc) != nil || doc == nil {
+	if !decodeRewriteJSON(body, &doc) || doc == nil {
 		return body, false
 	}
 	modelID, _ := doc["model"].(string)

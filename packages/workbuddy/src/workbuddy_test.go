@@ -818,6 +818,13 @@ func TestNativeMessagesBadSignatureAnd401ReissueAnd2MiBProbe(t *testing.T) {
 			case "/v1/messages":
 				lastAuth.Store(req.Header.Get("Authorization"))
 				attempt := msgAttempts.Add(1)
+				raw, _ := io.ReadAll(req.Body)
+				if !bytes.Contains(raw, []byte(`"const":9007199254740993`)) {
+					t.Errorf("attempt %d lost tool schema precision: %s", attempt, raw)
+				}
+				if bytes.Contains(raw, []byte(`"unsigned sentinel"`)) {
+					t.Errorf("attempt %d retained unsigned thinking: %s", attempt, raw)
+				}
 				if attempt == 1 {
 					return jsonResponse(401, map[string]any{"error": "expired"}, http.Header{
 						"WWW-Authenticate": {`Bearer realm="copilot", error="invalid_token"`},
@@ -832,7 +839,6 @@ func TestNativeMessagesBadSignatureAnd401ReissueAnd2MiBProbe(t *testing.T) {
 						},
 					}, nil), nil
 				}
-				raw, _ := io.ReadAll(req.Body)
 				if strings.Contains(string(raw), `"thinking"`) {
 					t.Errorf("expected signed thinking block stripped on retry 3, got %s", string(raw))
 				}
@@ -872,7 +878,7 @@ func TestNativeMessagesBadSignatureAnd401ReissueAnd2MiBProbe(t *testing.T) {
 	harness := newWBHarness(t, mod, nil)
 	cred := sampleOAuthCred(ProviderWorkBuddy, now.Add(time.Hour).UnixMilli())
 
-	msgBody := `{"model":"claude-4.5-sonnet","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"other-vendor-sig"},{"type":"text","text":"prev"}]},{"role":"user","content":"go"}]}`
+	msgBody := `{"model":"claude-4.5-sonnet","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"other-vendor-sig"},{"type":"thinking","thinking":"unsigned sentinel"},{"type":"text","text":"prev"}]},{"role":"user","content":"go"}],"tools":[{"name":"run","input_schema":{"type":"object","properties":{"id":{"const":9007199254740993}}}}]}`
 	frame, _ := harness.invoke(sdk.MethodProviderExecute, sdk.Scope{
 		Provider:   ProviderWorkBuddy,
 		Account:    "acct-100",
@@ -1263,5 +1269,107 @@ func TestFreeWindowLedgerEstimateAndAmbiguousRouting(t *testing.T) {
 	mismatchTrace := `{"time":"2026-11-24T14:00:00Z","order":[{"provider":"workbuddy","id":"s1","who":"acct-a"}],"tries":[{"id":"s1","model":"deepseek-v4.1-flash","status":429,"error":"will reset at 2026-11-25 14:00:00 UTC+8","rest":{"key":"workbuddy@acct-b/deepseek-v4.1-flash","by":"resets"}}]}`
 	if got := routingRefusals(cnEstimatedWindows[0], mismatchTrace); len(got) != 0 {
 		t.Fatalf("order vs rest account mismatch must be skipped, got %+v", got)
+	}
+}
+
+func TestResponseRewritesPreserveNumericLiterals(t *testing.T) {
+	names := map[string]string{"short": "original"}
+
+	t.Run("JSON tool name", func(t *testing.T) {
+		raw := []byte(`{"usage":{"total_tokens":9007199254740993},"choices":[{"message":{"tool_calls":[{"function":{"name":"short"}}]}}]}`)
+		out := renameJSONBody(raw, names)
+		if !bytes.Contains(out, []byte(`"name":"original"`)) || !bytes.Contains(out, []byte(`"total_tokens":9007199254740993`)) {
+			t.Fatalf("expected restored tool name and exact usage, got %s", out)
+		}
+	})
+
+	t.Run("SSE tool name", func(t *testing.T) {
+		line := `data: {"usage":{"total_tokens":9007199254740993},"choices":[{"delta":{"tool_calls":[{"function":{"name":"short"}}]}}]}`
+		out := renameSSELine(line, names)
+		if !strings.Contains(out, `"name":"original"`) || !strings.Contains(out, `"total_tokens":9007199254740993`) {
+			t.Fatalf("expected restored tool name and exact usage, got %s", out)
+		}
+	})
+
+	t.Run("SSE content filter", func(t *testing.T) {
+		line := `data: {"usage":{"total_tokens":9007199254740993},"choices":[{"delta":{"content":"refused"},"finish_reason":"content_filter"}]}`
+		out := stripFilterContent(line)
+		if strings.Contains(out, `"content":`) || !strings.Contains(out, `"total_tokens":9007199254740993`) {
+			t.Fatalf("expected filtered content and exact usage, got %s", out)
+		}
+	})
+}
+
+func TestRegrownPreservesEmbeddedEventNumbers(t *testing.T) {
+	raw := []byte(`{"model":"example","messages":[],"seed":9007199254740993,"extra_vars":{"growthEvent":"[{\"eventCode\":\"historical\",\"counter\":9007199254740993}]"}}`)
+	out, changed := regrown(Site{AI: true}, raw, "", "next")
+	if !changed || !bytes.Contains(out, []byte(`"id\":\"next`)) {
+		t.Fatalf("expected a new conversation event, got %s", out)
+	}
+	if !bytes.Contains(out, []byte(`"seed":9007199254740993`)) ||
+		!bytes.Contains(out, []byte(`counter\":9007199254740993`)) {
+		t.Fatalf("expected exact seed and historical counter, got %s", out)
+	}
+}
+
+func TestObjectRootPreservesNumbersInClonedBranches(t *testing.T) {
+	const number = json.Number("9007199254740993")
+	root := map[string]any{
+		"allOf": []any{map[string]any{
+			"allOf": []any{map[string]any{
+				"properties": map[string]any{
+					"id": map[string]any{"const": number},
+				},
+			}},
+		}},
+	}
+	if !objectRoot(root, root, 0) {
+		t.Fatal("expected nested allOf to be flattened")
+	}
+	properties, _ := root["properties"].(map[string]any)
+	id, _ := properties["id"].(map[string]any)
+	if got := id["const"]; got != number {
+		t.Fatalf("flattened schema lost exact const: %v (%T)", got, got)
+	}
+}
+
+func TestLegacyConversationHashWithExactDispatch(t *testing.T) {
+	raw := []byte(`{"messages":[{"role":"user","content":[{"type":"image","size":1.0,"id":9007199254740993}]}]}`)
+	var legacy, exact map[string]any
+	if json.Unmarshal(raw, &legacy) != nil || !decodeRewriteJSON(raw, &exact) {
+		t.Fatal("decode fixture")
+	}
+	owner := new(module)
+	oldHeaders, newHeaders := make(http.Header), make(http.Header)
+	owner.attendChat(oldHeaders, legacy, "", "account")
+	owner.attendChat(newHeaders, exact, "", "account")
+	for _, name := range []string{"X-Conversation-ID", "X-Conversation-Request-ID"} {
+		if oldHeaders.Get(name) == "" || oldHeaders.Get(name) != newHeaders.Get(name) {
+			t.Errorf("%s changed: %q vs %q", name, oldHeaders.Get(name), newHeaders.Get(name))
+		}
+	}
+	out, err := json.Marshal(exact)
+	if err != nil || !bytes.Contains(out, []byte(`"id":9007199254740993`)) {
+		t.Fatalf("hashing changed the dispatch body: %s (%v)", out, err)
+	}
+}
+
+func TestExactUsageAccounting(t *testing.T) {
+	raw := `{"usage":{"prompt_tokens":9007199254740993,"completion_tokens":3.0,"cache_creation_input_tokens":9007199254740993.0}}`
+	var doc map[string]any
+	if !decodeRewriteJSON([]byte(raw), &doc) {
+		t.Fatal("decode fixture")
+	}
+	for _, usage := range []*sdk.Usage{extractChatUsageObj(doc), extractUsageFromSSELine("data: "+raw, false, nil)} {
+		if usage == nil || usage.InputTokens != 9007199254740993 || usage.OutputTokens != 3 || usage.CacheWriteTokens != 9007199254740993 {
+			t.Errorf("unexpected usage: %+v", usage)
+		}
+	}
+}
+
+func TestWorkBuddyExactEnumType(t *testing.T) {
+	schema := map[string]any{"enum": []any{json.Number("9007199254740992.5")}}
+	if !fitEnum(schema) || schema["type"] != "number" {
+		t.Fatalf("fractional enum got schema %+v", schema)
 	}
 }

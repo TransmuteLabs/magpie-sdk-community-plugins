@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -109,7 +111,22 @@ func PrepareChatBody(parsed map[string]any, thinking bool, stationID string) *Pr
 		body["thinking"] = map[string]any{"type": "enabled"}
 	}
 	for _, key := range []string{"max_tokens", "max_completion_tokens"} {
-		if rawNum, ok := asFloat(body[key]); ok && rawNum > MaxOutputTokens {
+		if number, ok := body[key].(json.Number); ok {
+			limit, err := number.Float64()
+			if err != nil && !(errors.Is(err, strconv.ErrRange) && limit > 0) {
+				return nil
+			}
+			overLimit := limit > MaxOutputTokens
+			if limit == MaxOutputTokens {
+				// Float64 may round a fractional limit to the boundary.
+				digits, shift := decimalParts(number)
+				whole := len(digits) + shift
+				overLimit = shift < 0 && whole > 0 && digits[:whole] == strconv.Itoa(MaxOutputTokens)
+			}
+			if overLimit {
+				body[key] = MaxOutputTokens
+			}
+		} else if limit, ok := asFloat(body[key]); ok && limit > MaxOutputTokens {
 			body[key] = MaxOutputTokens
 		}
 	}
@@ -333,7 +350,7 @@ func RestoreToolNamesInSSELine(line string, names map[string]string) string {
 		return line
 	}
 	var obj map[string]any
-	if json.Unmarshal([]byte(payload), &obj) != nil || obj == nil {
+	if !decodeRewriteJSON([]byte(payload), &obj) || obj == nil {
 		return line
 	}
 	changed := false
@@ -376,7 +393,20 @@ func RestoreToolNamesInSSELine(line string, names map[string]string) string {
 	return "data: " + string(rewritten)
 }
 
+// decodeRewriteJSON preserves numeric literals and rejects trailing JSON.
+func decodeRewriteJSON(raw []byte, target any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(target) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
 func ParseSSEEvents(text string) []map[string]any {
+	return parseSSEEvents(text, func(raw []byte, target any) bool {
+		return json.Unmarshal(raw, target) == nil
+	})
+}
+
+func parseSSEEvents(text string, decode func([]byte, any) bool) []map[string]any {
 	var events []map[string]any
 	scanner := bufio.NewScanner(strings.NewReader(text))
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -390,7 +420,7 @@ func ParseSSEEvents(text string) []map[string]any {
 			continue
 		}
 		var parsed map[string]any
-		if json.Unmarshal([]byte(payload), &parsed) == nil && parsed != nil {
+		if decode([]byte(payload), &parsed) && parsed != nil {
 			events = append(events, parsed)
 		}
 	}
@@ -672,39 +702,92 @@ func CompletionFromChunks(events []map[string]any, names map[string]string) map[
 }
 
 func extractChatUsage(raw []byte) *sdk.Usage {
-	var doc struct {
-		Usage *struct {
-			PromptTokens        int64 `json:"prompt_tokens"`
-			CompletionTokens    int64 `json:"completion_tokens"`
-			CachedTokens        int64 `json:"cached_tokens"`
-			PromptTokensDetails *struct {
-				CachedTokens int64 `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-		} `json:"usage"`
-	}
-	if json.Unmarshal(raw, &doc) != nil || doc.Usage == nil {
+	var event map[string]any
+	if !decodeRewriteJSON(raw, &event) {
 		return nil
 	}
-	cached := doc.Usage.CachedTokens
-	if cached == 0 && doc.Usage.PromptTokensDetails != nil {
-		cached = doc.Usage.PromptTokensDetails.CachedTokens
+	return chatUsageOf(event)
+}
+
+// decimalParts returns the signed significant digits and their power of ten.
+// It bounds the exponent before arithmetic without expanding it into zeros.
+func decimalParts(number json.Number) (string, int) {
+	raw := string(number)
+	mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(raw), "e")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := whole + fraction
+	significant := strings.TrimRight(digits, "0")
+	if significant == "" || significant == "-" {
+		return "0", 0
 	}
-	return &sdk.Usage{
-		InputTokens:  doc.Usage.PromptTokens,
-		OutputTokens: doc.Usage.CompletionTokens,
-		CachedTokens: cached,
+	shift := 0
+	if hasExponent {
+		limit := len(raw) + 20
+		parsed, err := strconv.Atoi(exponent)
+		switch {
+		case err != nil && strings.HasPrefix(exponent, "-"):
+			shift = -limit
+		case err != nil:
+			shift = limit
+		default:
+			shift = min(limit, max(-limit, parsed))
+		}
 	}
+	shift += len(digits) - len(significant) - len(fraction)
+	magnitude, negative := strings.CutPrefix(significant, "-")
+	magnitude = strings.TrimLeft(magnitude, "0")
+	if negative {
+		return "-" + magnitude, shift
+	}
+	return magnitude, shift
+}
+
+func chatUsageCounter(value any) (int64, bool) {
+	if value == nil {
+		return 0, true
+	}
+	number, ok := value.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	if count, err := number.Int64(); err == nil {
+		return count, true
+	}
+	digits, shift := decimalParts(number)
+	if shift < 0 || len(strings.TrimPrefix(digits, "-"))+shift > 19 {
+		return 0, false
+	}
+	count, err := strconv.ParseInt(digits+strings.Repeat("0", shift), 10, 64)
+	return count, err == nil
+}
+
+func chatUsageOf(event map[string]any) *sdk.Usage {
+	usage, ok := event["usage"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	details, ok := usage["prompt_tokens_details"].(map[string]any)
+	if !ok && usage["prompt_tokens_details"] != nil {
+		return nil
+	}
+	input, inputOK := chatUsageCounter(usage["prompt_tokens"])
+	output, outputOK := chatUsageCounter(usage["completion_tokens"])
+	cached, cachedOK := chatUsageCounter(usage["cached_tokens"])
+	nestedCached, nestedOK := chatUsageCounter(details["cached_tokens"])
+	if !inputOK || !outputOK || !cachedOK || !nestedOK {
+		return nil
+	}
+	if cached == 0 {
+		cached = nestedCached
+	}
+	return &sdk.Usage{InputTokens: input, OutputTokens: output, CachedTokens: cached}
 }
 
 func extractSSEUsage(text string) *sdk.Usage {
 	var latest *sdk.Usage
-	for _, ev := range ParseSSEEvents(text) {
-		raw, err := json.Marshal(ev)
-		if err != nil {
-			continue
-		}
-		if u := extractChatUsage(raw); u != nil {
-			latest = u
+	for _, event := range parseSSEEvents(text, decodeRewriteJSON) {
+		if usage := chatUsageOf(event); usage != nil {
+			latest = usage
 		}
 	}
 	return latest
@@ -734,7 +817,7 @@ func asFloat(v any) (float64, bool) {
 
 func officeAceStripPrefix(raw []byte) []byte {
 	var parsed map[string]any
-	if json.Unmarshal(raw, &parsed) != nil || parsed == nil {
+	if !decodeRewriteJSON(raw, &parsed) || parsed == nil {
 		return raw
 	}
 	if m, ok := parsed["model"].(string); ok && strings.HasPrefix(m, "officeace/") {

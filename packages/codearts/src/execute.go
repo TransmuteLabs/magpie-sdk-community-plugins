@@ -208,7 +208,7 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 
 func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream *sdk.Stream, request sdk.ExecuteRequest, cred CodeArtsCredential) (any, error) {
 	var parsed map[string]any
-	if json.Unmarshal(request.Body, &parsed) != nil || parsed == nil {
+	if !decodeRewriteJSON(request.Body, &parsed) || parsed == nil {
 		return nil, invalid("CodeArts requires a JSON Chat Completions body")
 	}
 	rawModel, _ := parsed["model"].(string)
@@ -584,13 +584,13 @@ func (owner *module) deliverCodeArtsSuccess(ctx context.Context, stream *sdk.Str
 				return sdk.ExecuteResult{}, uncertain("CodeArts stream ended while folding")
 			}
 		}
-		events := ParseSSEEvents(full.String())
+		events := parseSSEEvents(full.String(), decodeRewriteJSON)
 		completion := CompletionFromChunks(events, chat.Names)
 		encoded, err := encodeJSONNoEscape(completion)
 		if err != nil {
 			return sdk.ExecuteResult{}, err
 		}
-		usage := extractChatUsage(encoded)
+		usage := chatUsageOf(completion)
 		hdr := http.Header{"Content-Type": {"application/json"}}
 		if err := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: opID}); err != nil {
 			return sdk.ExecuteResult{}, err

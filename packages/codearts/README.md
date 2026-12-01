@@ -16,7 +16,7 @@ python3 -I scripts/check.py codearts --sdk /path/to/magpie --race
 python3 -I scripts/build.py codearts --output /tmp/plugins --sdk /path/to/magpie
 ```
 
-Version `0.1.0` targets SDK API `1.22` (`provider-signin`,
+Version `0.1.1` targets SDK API `1.22` (`provider-signin`,
 `provider-saved-signin`, `request-policy`, `request-handoff`, `module-rpc`,
 native ABI `1`). The plugin persists the selected account's exhausted
 benefit pool with the current Usage revision. This lets eligible automatic

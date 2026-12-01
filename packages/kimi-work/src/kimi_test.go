@@ -276,8 +276,11 @@ func TestMoonshotToolsAndFastSpeed(t *testing.T) {
 		t.Fatalf("clean payload should stay byte-identical:\ngot:  %s\nwant: %s", out, clean)
 	}
 
-	dirty := []byte(`{"model":"k3-agent","thinking":{"type":"enabled","effort":"max"},"messages":[{"role":"assistant","content":"step","reasoning_content":"trace"}],"tools":[{"type":"function","function":{"name":"run","parameters":{"type":"object","$defs":{"Mode":{"enum":["a","b"]},"Obj":{"properties":{"x":{"type":"integer"}}}},"properties":{"mode":{"type":"string","$ref":"#/$defs/Mode"},"target":{"$ref":"#/$defs/Obj"},"choice":{"type":"string","anyOf":[{"type":"string"},{"type":"null"}]}}}}}]}`)
+	dirty := []byte(`{"model":"k3-agent","thinking":{"type":"enabled","effort":"max"},"messages":[{"role":"assistant","content":"step","reasoning_content":"trace"}],"tools":[{"type":"function","function":{"name":"run","parameters":{"type":"object","$defs":{"Mode":{"enum":["a","b"]},"Count":{"enum":[9007199254740993,1e3,1.0]},"Obj":{"properties":{"x":{"type":"integer"}}}},"properties":{"mode":{"type":"string","$ref":"#/$defs/Mode"},"target":{"$ref":"#/$defs/Obj"},"count":{"$ref":"#/$defs/Count"},"choice":{"type":"string","anyOf":[{"type":"string"},{"type":"null"}]}}}}}]}`)
 	rewritten := MoonshotTools(dirty)
+	if !bytes.Contains(rewritten, []byte(`"enum":[9007199254740993,1e3,1.0]`)) {
+		t.Errorf("schema rewrite lost numeric literals: %s", rewritten)
+	}
 	var parsed map[string]any
 	if err := json.Unmarshal(rewritten, &parsed); err != nil {
 		t.Fatal(err)
@@ -302,6 +305,9 @@ func TestMoonshotToolsAndFastSpeed(t *testing.T) {
 	if defs["Mode"].(map[string]any)["type"] != "string" {
 		t.Fatalf("expected enum target inferred type=string, got %+v", defs["Mode"])
 	}
+	if defs["Count"].(map[string]any)["type"] != "integer" {
+		t.Fatalf("expected enum target inferred type=integer, got %+v", defs["Count"])
+	}
 	if defs["Obj"].(map[string]any)["type"] != "object" {
 		t.Fatalf("expected $ref target inferred type=object, got %+v", defs["Obj"])
 	}
@@ -316,9 +322,12 @@ func TestMoonshotToolsAndFastSpeed(t *testing.T) {
 	if fb["model"] != "k3-agent" {
 		t.Fatalf("expected stripped model k3-agent, got %v", fb["model"])
 	}
-	tierBody, isTierFast := FastSpeed([]byte(`{"model":"k3-agent","service_tier":"priority","messages":[]}`), offered)
+	tierBody, isTierFast := FastSpeed([]byte(`{"model":"k3-agent","service_tier":"priority","messages":[],"seed":9007199254740993}`), offered)
 	if !isTierFast {
 		t.Fatal("expected priority tier to activate fast speed")
+	}
+	if !bytes.Contains(tierBody, []byte(`"seed":9007199254740993`)) {
+		t.Errorf("fast-tier rewrite lost seed precision: %s", tierBody)
 	}
 	_ = json.Unmarshal(tierBody, &fb)
 	if _, hasTier := fb["service_tier"]; hasTier {
@@ -589,5 +598,20 @@ func TestModelsExecuteRefusalAndUsage(t *testing.T) {
 	}
 	if awayUsage.Error == "" || len(awayUsage.Windows) != 0 {
 		t.Fatalf("expected away error, got %+v", awayUsage)
+	}
+}
+
+func TestMoonshotExactEnumType(t *testing.T) {
+	body := []byte(`{"tools":[{"type":"function","function":{"name":"run","parameters":{"type":"object","properties":{"fraction":{"enum":[9007199254740992.5]},"whole":{"enum":[1.20e1]},"tiny":{"enum":[1e-999999999999999999999]},"huge":{"enum":[1e999999999999999999999]}}}}}]}`)
+	out := MoonshotTools(body)
+	for _, field := range []string{
+		`"fraction":{"enum":[9007199254740992.5],"type":"number"}`,
+		`"whole":{"enum":[1.20e1],"type":"integer"}`,
+		`"tiny":{"enum":[1e-999999999999999999999],"type":"number"}`,
+		`"huge":{"enum":[1e999999999999999999999],"type":"integer"}`,
+	} {
+		if !bytes.Contains(out, []byte(field)) {
+			t.Errorf("missing %s in %s", field, out)
+		}
 	}
 }

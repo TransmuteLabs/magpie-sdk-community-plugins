@@ -31,7 +31,7 @@ const (
 	ModuleID          = "workbuddy"
 	ProviderWorkBuddy = "workbuddy"
 	ProviderAI        = "workbuddy-ai"
-	Version           = "0.1.1"
+	Version           = "0.1.2"
 
 	DefaultCNEndpoint = "https://copilot.tencent.com"
 	DefaultAIEndpoint = "https://www.workbuddy.ai"

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -134,6 +135,11 @@ func signatureParts(content any) []string {
 			}
 		} else if partType != "tool_result" && partType != "tool-result" {
 			encoded, _ := json.Marshal(part)
+			// Keep the legacy float projection in the identity hash only.
+			var legacy map[string]any
+			if json.Unmarshal(encoded, &legacy) == nil {
+				encoded, _ = json.Marshal(legacy)
+			}
 			sum := sha256.Sum256(encoded)
 			out = append(out, fmt.Sprintf("[%s:%s]", partType, hex.EncodeToString(sum[:])[:8]))
 		}
@@ -389,9 +395,16 @@ func unsignedOn(chat map[string]any) bool {
 	return changed
 }
 
+// decodeRewriteJSON preserves numeric literals and rejects trailing JSON.
+func decodeRewriteJSON(raw []byte, target any) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(target) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
 func withoutSignedThinking(body []byte) ([]byte, bool) {
 	var chat map[string]any
-	if json.Unmarshal(body, &chat) != nil || chat == nil {
+	if !decodeRewriteJSON(body, &chat) || chat == nil {
 		return nil, false
 	}
 	msgs, ok := chat["messages"].([]any)
@@ -776,7 +789,7 @@ func systemAsUserOn(chat map[string]any) bool {
 
 func systemAsUser(body []byte) ([]byte, bool) {
 	var chat map[string]any
-	if json.Unmarshal(body, &chat) != nil || chat == nil {
+	if !decodeRewriteJSON(body, &chat) || chat == nil {
 		return nil, false
 	}
 	if !systemAsUserOn(chat) {
@@ -845,7 +858,7 @@ func commaPausedOn(chat map[string]any, roles map[string]bool) bool {
 
 func commaPaused(body []byte, roles map[string]bool) ([]byte, bool) {
 	var chat map[string]any
-	if json.Unmarshal(body, &chat) != nil || chat == nil {
+	if !decodeRewriteJSON(body, &chat) || chat == nil {
 		return nil, false
 	}
 	if !commaPausedOn(chat, roles) {
@@ -888,7 +901,7 @@ func replyAfterToolsOn(chat map[string]any) bool {
 
 func replyAfterTools(body []byte) ([]byte, bool) {
 	var chat map[string]any
-	if json.Unmarshal(body, &chat) != nil || chat == nil {
+	if !decodeRewriteJSON(body, &chat) || chat == nil {
 		return nil, false
 	}
 	if !replyAfterToolsOn(chat) {
@@ -1203,6 +1216,39 @@ func fitSchema(node any, depth int) bool {
 	}
 }
 
+// decimalParts returns the signed significant digits and their power of ten.
+// It bounds the exponent before arithmetic without expanding it into zeros.
+func decimalParts(number json.Number) (string, int) {
+	raw := string(number)
+	mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(raw), "e")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := whole + fraction
+	significant := strings.TrimRight(digits, "0")
+	if significant == "" || significant == "-" {
+		return "0", 0
+	}
+	shift := 0
+	if hasExponent {
+		limit := len(raw) + 20
+		parsed, err := strconv.Atoi(exponent)
+		switch {
+		case err != nil && strings.HasPrefix(exponent, "-"):
+			shift = -limit
+		case err != nil:
+			shift = limit
+		default:
+			shift = min(limit, max(-limit, parsed))
+		}
+	}
+	shift += len(digits) - len(significant) - len(fraction)
+	magnitude, negative := strings.CutPrefix(significant, "-")
+	magnitude = strings.TrimLeft(magnitude, "0")
+	if negative {
+		return "-" + magnitude, shift
+	}
+	return magnitude, shift
+}
+
 func jsonValueType(val any) string {
 	if val == nil {
 		return "null"
@@ -1218,6 +1264,11 @@ func jsonValueType(val any) string {
 		return "boolean"
 	case float64:
 		if !math.IsNaN(typed) && !math.IsInf(typed, 0) && math.Trunc(typed) == typed {
+			return "integer"
+		}
+		return "number"
+	case json.Number:
+		if _, shift := decimalParts(typed); shift >= 0 {
 			return "integer"
 		}
 		return "number"
@@ -1482,7 +1533,7 @@ func deepCloneMap(src map[string]any) map[string]any {
 		return cloneMap(src)
 	}
 	var dst map[string]any
-	if json.Unmarshal(encoded, &dst) != nil {
+	if !decodeRewriteJSON(encoded, &dst) {
 		return cloneMap(src)
 	}
 	return dst
@@ -1917,7 +1968,7 @@ func withGrowth(site Site, chat map[string]any, conv, prevConv string) bool {
 	var events []any
 	if rawGE, isStr := vars["growthEvent"].(string); isStr && strings.TrimSpace(rawGE) != "" {
 		var decoded any
-		if json.Unmarshal([]byte(rawGE), &decoded) == nil {
+		if decodeRewriteJSON([]byte(rawGE), &decoded) {
 			if arr, isArr := decoded.([]any); isArr {
 				events = arr
 			} else if decoded != nil {
@@ -1969,7 +2020,7 @@ func withGrowth(site Site, chat map[string]any, conv, prevConv string) bool {
 
 func regrown(site Site, body []byte, prevConv, nextConv string) ([]byte, bool) {
 	var chat map[string]any
-	if json.Unmarshal(body, &chat) != nil || chat == nil {
+	if !decodeRewriteJSON(body, &chat) || chat == nil {
 		return nil, false
 	}
 	if !withGrowth(site, chat, nextConv, prevConv) {
@@ -2047,7 +2098,7 @@ func renameJSONBody(raw []byte, names map[string]string) []byte {
 		return raw
 	}
 	var doc map[string]any
-	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+	if !decodeRewriteJSON(raw, &doc) || doc == nil {
 		return raw
 	}
 	if !namedBack(doc, names) {
@@ -2069,7 +2120,7 @@ func renameSSELine(line string, names map[string]string) string {
 		return line
 	}
 	var doc map[string]any
-	if json.Unmarshal([]byte(match[1]), &doc) != nil || doc == nil {
+	if !decodeRewriteJSON([]byte(match[1]), &doc) || doc == nil {
 		return line
 	}
 	if !namedBack(doc, names) {
@@ -2110,7 +2161,7 @@ func parseSSEEventJSON(ev string) map[string]any {
 			continue
 		}
 		var doc map[string]any
-		if json.Unmarshal([]byte(match[1]), &doc) == nil && doc != nil {
+		if decodeRewriteJSON([]byte(match[1]), &doc) && doc != nil {
 			return doc
 		}
 	}

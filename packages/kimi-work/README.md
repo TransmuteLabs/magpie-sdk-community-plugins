@@ -16,7 +16,7 @@ python3 -I scripts/check.py kimi-work --sdk /path/to/magpie --race
 python3 -I scripts/build.py kimi-work --output /tmp/plugins --sdk /path/to/magpie
 ```
 
-Version `0.1.0` targets SDK API `1.12` (`provider-signin`,
+Version `0.1.1` targets SDK API `1.12` (`provider-signin`,
 `provider-saved-signin`, `request-policy`, native ABI `1`).
 
 See [source provenance](docs/SOURCES.md) and [source lock](docs/source-lock.json)

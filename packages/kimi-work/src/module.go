@@ -20,7 +20,7 @@ import (
 const (
 	ModuleID    = "kimi-work"
 	ProviderID  = "kimi-work"
-	Version     = "0.1.0"
+	Version     = "0.1.1"
 	DefaultBase = "https://agent-gw.kimi.com/coding/v1"
 	MemberBase  = "https://www.kimi.com/apiv2/kimi.gateway.membership.v2.MembershipService/"
 	RefreshURL  = "https://auth.kimi.com/api/account.gateway.v1.AuthService/RefreshToken"

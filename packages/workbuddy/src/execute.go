@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -256,6 +257,31 @@ func appendTail(tail []byte, chunk []byte) []byte {
 	return combined
 }
 
+// usageCounter keeps the legacy truncation of fractional counters.
+func usageCounter(value any) (int64, bool) {
+	number, ok := value.(json.Number)
+	if !ok {
+		return asInt64(value)
+	}
+	if count, err := number.Int64(); err == nil {
+		return count, true
+	}
+	digits, shift := decimalParts(number)
+	if shift < 0 {
+		end := len(digits) + shift
+		if end <= 0 || (end == 1 && digits[0] == '-') {
+			return 0, true
+		}
+		digits = digits[:end]
+		shift = 0
+	}
+	if len(strings.TrimPrefix(digits, "-"))+shift > 19 {
+		return 0, false
+	}
+	count, err := strconv.ParseInt(digits+strings.Repeat("0", shift), 10, 64)
+	return count, err == nil
+}
+
 func extractChatUsageObj(obj map[string]any) *sdk.Usage {
 	if obj == nil {
 		return nil
@@ -264,21 +290,21 @@ func extractChatUsageObj(obj map[string]any) *sdk.Usage {
 	if !ok || usageMap == nil {
 		return nil
 	}
-	promptTok, hasPrompt := asInt64(firstPresent(usageMap, "prompt_tokens", "input_tokens"))
-	compTok, hasComp := asInt64(firstPresent(usageMap, "completion_tokens", "output_tokens"))
+	promptTok, hasPrompt := usageCounter(firstPresent(usageMap, "prompt_tokens", "input_tokens"))
+	compTok, hasComp := usageCounter(firstPresent(usageMap, "completion_tokens", "output_tokens"))
 	if !hasPrompt && !hasComp {
 		return nil
 	}
 	var cachedTok int64
 	if details, ok := usageMap["prompt_tokens_details"].(map[string]any); ok {
-		if val, ok := asInt64(details["cached_tokens"]); ok {
+		if val, ok := usageCounter(details["cached_tokens"]); ok {
 			cachedTok = val
 		}
-	} else if val, ok := asInt64(usageMap["cache_read_input_tokens"]); ok {
+	} else if val, ok := usageCounter(usageMap["cache_read_input_tokens"]); ok {
 		cachedTok = val
 	}
 	var cacheWrite int64
-	if val, ok := asInt64(usageMap["cache_creation_input_tokens"]); ok {
+	if val, ok := usageCounter(usageMap["cache_creation_input_tokens"]); ok {
 		cacheWrite = val
 	}
 	return &sdk.Usage{
@@ -299,7 +325,7 @@ func extractUsageFromSSELine(line string, native bool, running *sdk.Usage) *sdk.
 		return nil
 	}
 	var doc map[string]any
-	if json.Unmarshal([]byte(payload), &doc) != nil || doc == nil {
+	if !decodeRewriteJSON([]byte(payload), &doc) || doc == nil {
 		return nil
 	}
 	if !native {
@@ -394,7 +420,7 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	var chat map[string]any
 	if len(bytes.TrimSpace(bodyBytes)) > 0 {
 		var decoded map[string]any
-		if json.Unmarshal(bodyBytes, &decoded) == nil && decoded != nil {
+		if decodeRewriteJSON(bodyBytes, &decoded) && decoded != nil {
 			chat = decoded
 		}
 	}
@@ -761,7 +787,7 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 			}
 			tailBuf = appendTail(tailBuf, rawBody)
 			var doc map[string]any
-			if json.Unmarshal(rawBody, &doc) == nil && doc != nil {
+			if decodeRewriteJSON(rawBody, &doc) && doc != nil {
 				if extracted := extractChatUsageObj(doc); extracted != nil {
 					usage = extracted
 					_ = stream.Emit(ctx, "usage", *usage)

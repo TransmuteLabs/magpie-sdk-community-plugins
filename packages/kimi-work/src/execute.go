@@ -29,7 +29,7 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		return nil, invalid("Kimi Work requires a bounded Chat Completions request")
 	}
 	var parsedBody map[string]any
-	if json.Unmarshal(request.Body, &parsedBody) != nil || parsedBody == nil {
+	if !decodeRewriteJSON(request.Body, &parsedBody) || parsedBody == nil {
 		return nil, invalid("Kimi Work requires a JSON Chat Completions body")
 	}
 	bodyModel, _ := parsedBody["model"].(string)

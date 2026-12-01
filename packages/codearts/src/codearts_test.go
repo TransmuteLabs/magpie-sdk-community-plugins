@@ -822,10 +822,18 @@ func TestCodeArtsExecuteErrorsRefreshAndFolding(t *testing.T) {
 						t.Errorf("expected refreshed AK on retry, got %s", req.Header.Get("Authorization"))
 					}
 					raw, _ := io.ReadAll(req.Body)
+					if !bytes.Contains(raw, []byte(`"const":9007199254740993`)) {
+						t.Errorf("attempt %d lost tool schema precision: %s", n, raw)
+					}
+					for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+						if !bytes.Contains(raw, []byte(fmt.Sprintf(`"%s":%d`, field, MaxOutputTokens))) {
+							t.Errorf("attempt %d did not cap %s: %s", n, field, raw)
+						}
+					}
 					if n == 2 && bytes.Contains(raw, []byte(`"thinking"`)) {
 						return makeResponse(400, `{"error":"unsupported field thinking"}`, "application/json", nil), nil
 					}
-					return makeResponse(200, "data: {\"id\":\"c2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4,\"total_tokens\":7}}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
+					return makeResponse(200, "data: {\"id\":\"c2\",\"created\":9007199254740993,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3.0,\"completion_tokens\":4,\"total_tokens\":7}}\n\ndata: [DONE]\n\n", "text/event-stream", nil), nil
 				default:
 					return makeResponse(500, `{}`, "application/json", nil), nil
 				}
@@ -840,9 +848,12 @@ func TestCodeArtsExecuteErrorsRefreshAndFolding(t *testing.T) {
 			Protocol: "chat",
 			Model:    "deepseek-v4-pro-0813",
 			Body: rawJSON(map[string]any{
-				"model":    "deepseek-v4-pro-0813",
-				"stream":   stream,
-				"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+				"model":                 "deepseek-v4-pro-0813",
+				"stream":                stream,
+				"max_tokens":            MaxOutputTokens + 1,
+				"max_completion_tokens": json.Number("1e999999999999999999999"),
+				"tools":                 json.RawMessage(`[{"type":"function","function":{"name":"run","parameters":{"const":9007199254740993}}}]`),
+				"messages":              []any{map[string]any{"role": "user", "content": "hi"}},
 			}),
 		}, &cred)
 	}
@@ -868,8 +879,14 @@ func TestCodeArtsExecuteErrorsRefreshAndFolding(t *testing.T) {
 	if fFold.Error != nil {
 		t.Fatalf("refresh+thinking retry fold failed: %v", fFold.Error)
 	}
+	if !bytes.Contains(dataFold, []byte(`"created":9007199254740993`)) {
+		t.Errorf("SSE fold lost created precision: %s", dataFold)
+	}
 	var rFold sdk.ExecuteResult
 	_ = json.Unmarshal(fFold.Result, &rFold)
+	if rFold.Usage == nil || rFold.Usage.InputTokens != 3 || rFold.Usage.OutputTokens != 4 {
+		t.Errorf("folded usage counters changed: %+v", rFold.Usage)
+	}
 	if rFold.Status != 200 || !strings.Contains(string(dataFold), `"content":"done"`) || len(fx.replaced) != 1 {
 		t.Fatalf("expected folded 200 + account replace, status=%d replaced=%d body=%s", rFold.Status, len(fx.replaced), string(dataFold))
 	}
@@ -976,6 +993,9 @@ func TestOfficeAceEndToEnd(t *testing.T) {
 						return makeResponse(401, `{"error":"invalid basic auth"}`, "application/json", nil), nil
 					}
 					raw, _ := io.ReadAll(req.Body)
+					if !bytes.Contains(raw, []byte(`"const":9007199254740993`)) {
+						t.Errorf("OfficeAce model rewrite lost tool schema precision: %s", raw)
+					}
 					if strings.Contains(string(raw), "officeace/") {
 						t.Errorf("expected officeace/ prefix stripped, got %s", string(raw))
 					}
@@ -1018,7 +1038,7 @@ func TestOfficeAceEndToEnd(t *testing.T) {
 	eFrame, data := fx.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
 		Protocol: "chat",
 		Model:    "officeace/deepseek-v3.2",
-		Body:     rawJSON(map[string]any{"model": "officeace/deepseek-v3.2", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}),
+		Body:     json.RawMessage(`{"model":"officeace/deepseek-v3.2","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"run","parameters":{"const":9007199254740993}}}]}`),
 	}, &cred)
 	if eFrame.Error != nil {
 		t.Fatalf("officeace execute failed: %v", eFrame.Error)
@@ -4005,4 +4025,87 @@ func TestCodeArtsSharedStoreNoRecordDenialC33(t *testing.T) {
 			t.Fatalf("warm A forcedPaid after prior-day denial must hand off without paid POST, err=%v res=%+v calls=%v emitted=%t", eForced.Error, forcedRes, forcedCalls, len(outForced) != 0)
 		}
 	})
+}
+
+func TestRestoreToolNamesInSSELinePreservesNumericLiterals(t *testing.T) {
+	line := `data: {"created":9007199254740993,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"short"}}]}}]}`
+	names := map[string]string{"short": "original"}
+	out := RestoreToolNamesInSSELine(line, names)
+	if !strings.Contains(out, `"name":"original"`) || !strings.Contains(out, `"created":9007199254740993`) {
+		t.Fatalf("expected restored tool name and exact timestamp, got %s", out)
+	}
+	invalid := line + " {}"
+	if out := RestoreToolNamesInSSELine(invalid, names); out != invalid {
+		t.Fatalf("expected trailing JSON to prevent a rewrite, got %s", out)
+	}
+}
+
+func TestExactChatUsageAccounting(t *testing.T) {
+	raw := `{"usage":{"prompt_tokens":9007199254740993,"completion_tokens":3.0,"prompt_tokens_details":{"cached_tokens":9007199254740993.0}}}`
+	events := parseSSEEvents("data: "+raw, decodeRewriteJSON)
+	folded := CompletionFromChunks(events, nil)
+	for _, usage := range []*sdk.Usage{extractChatUsage([]byte(raw)), extractSSEUsage("data: " + raw), chatUsageOf(folded)} {
+		if usage == nil || usage.InputTokens != 9007199254740993 || usage.OutputTokens != 3 || usage.CachedTokens != 9007199254740993 {
+			t.Errorf("unexpected usage: %+v", usage)
+		}
+	}
+}
+
+func TestPrepareChatBodyCapsOverRangeLimits(t *testing.T) {
+	for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+		t.Run(field, func(t *testing.T) {
+			for _, tc := range []struct {
+				name string
+				raw  json.Number
+				want any
+			}{
+				{"ordinary", "42", json.Number("42")},
+				{"above_cap", "65537", MaxOutputTokens},
+				{"rounds_down_to_cap", "65536.000000000001", MaxOutputTokens},
+				{"rounds_up_to_cap", "65535.999999999999", json.Number("65535.999999999999")},
+				{"exact_cap_decimal", "65536.0", json.Number("65536.0")},
+				{"positive_overflow", "1e999999999999999999999", MaxOutputTokens},
+				{"negative_overflow", "-1e999999999999999999999", nil},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					body := map[string]any{"model": "deepseek-v4-pro-0813", "messages": []any{}, field: tc.raw}
+					prepared := PrepareChatBody(body, false, "mainland")
+					if tc.want == nil {
+						if prepared != nil {
+							t.Fatal("over-range negative limit would be forwarded")
+						}
+						return
+					}
+					if prepared == nil || prepared.Body[field] != tc.want {
+						t.Fatalf("expected %v for %s, got %+v", tc.want, tc.raw, prepared)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestLateInvalidSSEUsageKeepsLastValidSample(t *testing.T) {
+	valid := `data: {"usage":{"prompt_tokens":9007199254740993,"completion_tokens":3.0}}`
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"fractional", `{"prompt_tokens":1.5,"completion_tokens":7}`},
+		{"overflow", `{"completion_tokens":9223372036854775808}`},
+		{"wrong_type", `{"cached_tokens":"10"}`},
+		{"invalid_details", `{"cached_tokens":2,"prompt_tokens_details":[]}`},
+		{"invalid_nested_count", `{"cached_tokens":2,"prompt_tokens_details":{"cached_tokens":1.5}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			late := `{"usage":` + tc.raw + `}`
+			if usage := extractChatUsage([]byte(late)); usage != nil {
+				t.Fatalf("invalid sample accepted: %+v", usage)
+			}
+			usage := extractSSEUsage(valid + "\n" + "data: " + late)
+			if usage == nil || usage.InputTokens != 9007199254740993 || usage.OutputTokens != 3 {
+				t.Fatalf("late invalid sample replaced valid usage: %+v", usage)
+			}
+		})
+	}
 }
