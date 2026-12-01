@@ -5,6 +5,11 @@ control panel and rooted CLI history. The default artifact is **0.16.5**,
 public SDK minimum **1.20**, native ABI **1**. SQLite and runtime behavior are
 preserved from the independently reviewed standalone source. The provider
 sends Messages directly to Z.AI; it does not launch ZCode Desktop or CLI.
+The SDK prepares the Messages body for the selected ZCode model, including the
+wire model used by Trial and paid lane aliases. Replayed assistant tool calls
+with repeated argument keys keep their original arguments as text inside the
+tool input object and retain the recorded tool result. Other parts of the
+request use strict JSON validation.
 
 From the monorepo root, in the isolated offline environment on regular usbox:
 

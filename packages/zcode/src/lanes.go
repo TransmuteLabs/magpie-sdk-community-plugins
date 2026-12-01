@@ -239,17 +239,11 @@ func (owner *module) executeLane(ctx context.Context, call sdk.Call, stream *sdk
 	if call.Scope.Session == "" || account.Kind != "individual" && account.Kind != "team" {
 		return nil, invalid("Native execution requires a selected paid account and an exact conversation session")
 	}
-	original, err := protocol.ReadObject(request.Body)
-	if err != nil || original["model"] != request.Model {
+	model := rawLaneModel(request.Model)
+	body, renamed, err := protocol.PrepareForModel(request.Body, request.Model, model)
+	if err == protocol.ErrSelectedModel {
 		return nil, invalid("Native Messages body must match the declared selected model alias")
 	}
-	model := rawLaneModel(request.Model)
-	original["model"] = model
-	body, err := json.Marshal(original)
-	if err != nil {
-		return nil, invalid("Invalid native Messages body")
-	}
-	body, renamed, err := protocol.Prepare(body, model)
 	if err != nil {
 		return nil, invalid("Invalid native Messages body or tool declarations")
 	}

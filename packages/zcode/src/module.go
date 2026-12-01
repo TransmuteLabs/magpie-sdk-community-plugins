@@ -379,16 +379,10 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		return nil, err
 	}
 	target, dispatch, gift := route.model, route.account, route.gift
-	input, err := protocol.ReadObject(request.Body)
-	if err != nil || input["model"] != request.Model {
-		return nil, invalid("Messages body does not match its selected model")
+	body, renamed, err := protocol.PrepareForModel(request.Body, request.Model, target)
+	if err == protocol.ErrSelectedModel {
+		return nil, invalid(err.Error())
 	}
-	input["model"] = target
-	encoded, err := json.Marshal(input)
-	if err != nil {
-		return nil, err
-	}
-	body, renamed, err := protocol.Prepare(encoded, target)
 	if err != nil {
 		return nil, invalid("Invalid Messages body or conflicting ToolSearch tool names")
 	}

@@ -340,6 +340,58 @@ func TestOrdinarySelectedPATInferenceAndBusinessErrors(t *testing.T) {
 	}
 }
 
+func TestExecuteReplaysRejectedToolArgumentsThroughNativeMessages(t *testing.T) {
+	const args = `{"plan":[{"status":"pending","status":"pending"}]}`
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			t.Error(err)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var sent struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Content []struct {
+					ID        string            `json:"id"`
+					ToolUseID string            `json:"tool_use_id"`
+					Input     map[string]string `json:"input"`
+				} `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &sent); err != nil || sent.Model != "GLM-5.3" ||
+			len(sent.Messages) != 2 || len(sent.Messages[0].Content) != 1 || len(sent.Messages[1].Content) != 1 {
+			t.Errorf("unexpected ZCode body: %s (%v)", body, err)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		call, reply := sent.Messages[0].Content[0], sent.Messages[1].Content[0]
+		if call.ID != "call_plan" || reply.ToolUseID != call.ID || len(call.Input) != 1 || call.Input["input"] != args {
+			t.Errorf("historical tool input or result changed: %v, %v", call, reply)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		io.WriteString(writer, `{"type":"message","content":[{"type":"text","text":"continued"}]}`)
+	}))
+	defer server.Close()
+	h := newHarness(t, endpointOptions(server))
+	account := fixtureCredentials("individual")
+	request := execute(`{"model":"GLM-5.3","messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"call_plan","name":"update_plan","input":` + args + `}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_plan","content":"duplicate field status"}]}
+	]}`)
+	frame, body := h.call(sdk.MethodProviderExecute, scope(account), request, raw(account))
+	if frame.Error != nil || !bytes.Contains(body, []byte(`"text":"continued"`)) || requests.Load() != 1 {
+		t.Fatalf("continued ZCode turn: error=%+v requests=%d body=%s", frame.Error, requests.Load(), body)
+	}
+	request.Model = "GLM-5.2"
+	frame, _ = h.call(sdk.MethodProviderExecute, scope(account), request, raw(account))
+	if frame.Error == nil || frame.Error.Message != "Messages body does not match its selected model" || requests.Load() != 1 {
+		t.Fatalf("model mismatch reached dispatch: error=%+v requests=%d", frame.Error, requests.Load())
+	}
+}
+
 func TestNativeAliasesForgedOptionsAndWrongAccountNeverDispatch(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))

@@ -6,12 +6,54 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unicode/utf8"
 )
 
 const MaxBody = 16 << 20
 
 var ErrInvalid = errors.New("invalid ZCode Messages body")
+var ErrSelectedModel = errors.New("Messages body does not match its selected model")
 var ErrToolCollision = errors.New("ToolSearch and ToolSearchTool cannot be exposed together on ZCode")
+
+var errRepeatedKey = errors.New("repeated JSON key")
+
+type messagesPosition uint8
+
+const (
+	strictObject messagesPosition = iota
+	messagesEnvelope
+	messagesArray
+	messageObject
+	contentArray
+	contentBlock
+	historicalInput
+)
+
+func (position messagesPosition) field(name string) messagesPosition {
+	switch {
+	case position == messagesEnvelope && name == "messages":
+		return messagesArray
+	case position == messageObject && name == "content":
+		return contentArray
+	case position == contentBlock && name == "input":
+		return historicalInput
+	default:
+		return strictObject
+	}
+}
+
+func (position messagesPosition) element() messagesPosition {
+	switch position {
+	case messagesArray:
+		return messageObject
+	case contentArray:
+		return contentBlock
+	default:
+		return strictObject
+	}
+}
+
+type repeatedToolInput string
 
 func object(value any) map[string]any {
 	result, _ := value.(map[string]any)
@@ -19,13 +61,24 @@ func object(value any) map[string]any {
 }
 
 func ReadObject(body []byte) (map[string]any, error) {
+	value, err := readObject(body, strictObject)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	return value, nil
+}
+
+func readObject(body []byte, position messagesPosition) (map[string]any, error) {
 	if len(body) == 0 || len(body) > MaxBody {
 		return nil, ErrInvalid
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
-	value, err := readValue(decoder, 0)
-	if err != nil || object(value) == nil {
+	value, err := readValue(decoder, 0, position, nil)
+	if err != nil {
+		return nil, err
+	}
+	if object(value) == nil {
 		return nil, ErrInvalid
 	}
 	if _, err := decoder.Token(); err != io.EOF {
@@ -34,9 +87,26 @@ func ReadObject(body []byte) (map[string]any, error) {
 	return object(value), nil
 }
 
-func readValue(decoder *json.Decoder, depth int) (any, error) {
+func readValue(decoder *json.Decoder, depth int, position messagesPosition, repeated *bool) (any, error) {
 	if depth > 128 {
 		return nil, ErrInvalid
+	}
+	if position == historicalInput {
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return nil, err
+		}
+		input := json.NewDecoder(bytes.NewReader(raw))
+		input.UseNumber()
+		duplicate := false
+		value, err := readValue(input, depth, strictObject, &duplicate)
+		if err != nil || !duplicate {
+			return value, err
+		}
+		if raw[0] != '{' || !utf8.Valid(raw) {
+			return nil, ErrInvalid
+		}
+		return repeatedToolInput(raw), nil
 	}
 	token, err := decoder.Token()
 	if err != nil {
@@ -56,9 +126,12 @@ func readValue(decoder *json.Decoder, depth int) (any, error) {
 				return nil, ErrInvalid
 			}
 			if _, duplicate := value[name]; duplicate {
-				return nil, ErrInvalid
+				if repeated == nil {
+					return nil, errRepeatedKey
+				}
+				*repeated = true
 			}
-			value[name], err = readValue(decoder, depth+1)
+			value[name], err = readValue(decoder, depth+1, position.field(name), repeated)
 			if err != nil {
 				return nil, err
 			}
@@ -70,8 +143,9 @@ func readValue(decoder *json.Decoder, depth int) (any, error) {
 		return value, nil
 	case '[':
 		value := []any{}
+		element := position.element()
 		for decoder.More() {
-			next, err := readValue(decoder, depth+1)
+			next, err := readValue(decoder, depth+1, element, repeated)
 			if err != nil {
 				return nil, err
 			}
@@ -88,10 +162,25 @@ func readValue(decoder *json.Decoder, depth int) (any, error) {
 }
 
 func Prepare(body []byte, model string) ([]byte, bool, error) {
-	request, err := ReadObject(body)
-	if err != nil || request["model"] != model || model == "" {
+	return PrepareForModel(body, model, model)
+}
+
+// PrepareForModel translates a Messages request to the wire ZCode accepts.
+// The host-selected model must match the incoming body before routing aliases
+// are rewritten to the model used on the upstream wire.
+func PrepareForModel(body []byte, selected, target string) ([]byte, bool, error) {
+	request, err := readObject(body, strictObject)
+	recoverHistory := err == errRepeatedKey
+	if recoverHistory {
+		request, err = readObject(body, messagesEnvelope)
+	}
+	if err != nil || target == "" {
 		return nil, false, ErrInvalid
 	}
+	if selected == "" || request["model"] != selected {
+		return nil, false, ErrSelectedModel
+	}
+	request["model"] = target
 	messages, valid := request["messages"].([]any)
 	if !valid {
 		return nil, false, ErrInvalid
@@ -107,13 +196,16 @@ func Prepare(body []byte, model string) ([]byte, bool, error) {
 		default:
 			return nil, false, ErrInvalid
 		}
+		if recoverHistory && !preserveRepeatedToolInput(value) {
+			return nil, false, ErrInvalid
+		}
 	}
 	for _, key := range []string{"thinking", "output_config"} {
 		if value := request[key]; value != nil && object(value) == nil {
 			return nil, false, ErrInvalid
 		}
 	}
-	normalizeReasoning(request, model)
+	normalizeReasoning(request, target)
 	renamed, err := searchless(request)
 	if err != nil {
 		return nil, false, err
@@ -123,6 +215,24 @@ func Prepare(body []byte, model string) ([]byte, bool, error) {
 		return nil, false, ErrInvalid
 	}
 	return prepared, renamed, err
+}
+
+func preserveRepeatedToolInput(message map[string]any) bool {
+	blocks, _ := message["content"].([]any)
+	for _, entry := range blocks {
+		block := object(entry)
+		input, recovered := block["input"].(repeatedToolInput)
+		if !recovered {
+			continue
+		}
+		if message["role"] != "assistant" || block["type"] != "tool_use" {
+			return false
+		}
+		// Preserve the rejected call's arguments as text, including every
+		// occurrence of a repeated key and its original value.
+		block["input"] = map[string]string{"input": string(input)}
+	}
+	return true
 }
 
 func prepareSystemMessage(message map[string]any) bool {

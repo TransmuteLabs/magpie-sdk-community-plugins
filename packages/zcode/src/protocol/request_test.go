@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -77,6 +78,64 @@ func TestMalformedAndMismatchedBodiesFail(t *testing.T) {
 	} {
 		if _, _, err := Prepare([]byte(body), "GLM-5.3"); err == nil {
 			t.Errorf("accepted %s", body)
+		}
+	}
+}
+
+func TestPrepareTransposesRepeatedKeysInHistoricalToolInput(t *testing.T) {
+	const args = `{"plan":[{"step":"Check","status":"pending","status":"pending"}]}`
+	const result = "failed to parse function arguments: duplicate field status"
+	body := []byte(`{"model":"GLM-5.4","messages":[
+		{"content":[{"input":` + args + `,"id":"call_plan","type":"tool_use","name":"update_plan"}],"role":"assistant"},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_plan","content":"` + result + `"}]}
+	]}`)
+	if _, err := ReadObject(body); err == nil {
+		t.Fatal("generic strict reader accepted repeated fields")
+	}
+	prepared, _, err := Prepare(body, "GLM-5.4")
+	if err != nil {
+		t.Fatalf("ZCode could not translate historical tool input: %v", err)
+	}
+	value, err := ReadObject(prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := value["messages"].([]any)
+	call := object(object(messages[0])["content"].([]any)[0])
+	reply := object(object(messages[1])["content"].([]any)[0])
+	if input := object(call["input"]); len(input) != 1 || input["input"] != args {
+		t.Fatalf("original arguments lost: %v", input)
+	}
+	if call["name"] != "update_plan" || call["id"] != "call_plan" || reply["tool_use_id"] != call["id"] || reply["content"] != result {
+		t.Fatalf("historical call or result changed: call=%v reply=%v", call, reply)
+	}
+}
+
+func TestPrepareRefusesRepeatedKeysOutsideHistoricalToolInput(t *testing.T) {
+	for _, body := range []string{
+		`{"model":"GLM-5.4","model":"GLM-5.4","messages":[]}`,
+		`{"model":"GLM-5.4","messages":[{"role":"assistant","role":"user","content":[{"type":"tool_use","input":{"x":0,"x":0}}]}]}`,
+		`{"model":"GLM-5.4","messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"x":0,"x":0},"input":{}}]}]}`,
+		`{"model":"GLM-5.4","messages":[{"role":"user","content":[{"type":"tool_use","input":{"x":0,"x":0}}]}]}`,
+		`{"model":"GLM-5.4","messages":[{"role":"assistant","content":[{"type":"text","input":{"x":0,"x":0}}]}]}`,
+		`{"model":"GLM-5.4","messages":[],"tools":[{"input_schema":{"x":0,"x":0}}]}`,
+	} {
+		if _, _, err := Prepare([]byte(body), "GLM-5.4"); err == nil {
+			t.Fatalf("accepted repeated fields outside historical tool input: %s", body)
+		}
+	}
+}
+
+func TestPrepareKeepsDepthAndByteValidationForRecoveredToolInput(t *testing.T) {
+	deep := strings.Repeat("[", 129) + "0" + strings.Repeat("]", 129)
+	for _, args := range []string{
+		`{"x":0,"x":0,"tail":` + deep + `}`,
+		`{"tail":` + deep + `,"x":0,"x":0}`,
+		`{"x":0,"x":0,"tail":"` + string([]byte{0xff}) + `"}`,
+	} {
+		body := []byte(`{"model":"GLM-5.4","messages":[{"role":"assistant","content":[{"type":"tool_use","input":` + args + `}]}]}`)
+		if _, _, err := Prepare(body, "GLM-5.4"); err == nil {
+			t.Fatal("invalid historical argument depth or encoding accepted")
 		}
 	}
 }
