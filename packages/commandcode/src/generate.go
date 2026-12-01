@@ -49,8 +49,8 @@ func GenerateBody(raw []byte, place Place) ([]byte, error) {
 				ID       string `json:"id"`
 				Type     string `json:"type"`
 				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
+					Name      string  `json:"name"`
+					Arguments *string `json:"arguments"`
 				} `json:"function"`
 			} `json:"tool_calls"`
 		} `json:"messages"`
@@ -100,6 +100,7 @@ func GenerateBody(raw []byte, place Place) ([]byte, error) {
 	var system []string
 	names := make(map[string]string)
 	resolved := make(map[string]bool)
+	var opaqueCalls []string
 	for _, message := range chat.Messages {
 		parts, err := generateParts(message.Content, message.Role == "user")
 		if err != nil {
@@ -124,9 +125,17 @@ func GenerateBody(raw []byte, place Place) ([]byte, error) {
 				if call.Type != "function" || call.ID == "" || call.Function.Name == "" || names[call.ID] != "" {
 					return nil, errors.New("native generate tool identity is invalid or duplicated")
 				}
+				if call.Function.Arguments == nil {
+					return nil, errors.New("native generate tool arguments must be a string")
+				}
+				arguments := *call.Function.Arguments
+				rawArguments := []byte(arguments)
 				var input map[string]any
-				if decode([]byte(call.Function.Arguments), &input) != nil || input == nil {
-					return nil, errors.New("native generate tool arguments must be a JSON object")
+				if decode(rawArguments, &input) != nil || input == nil || !uniqueJSONKeys(rawArguments, 10000) {
+					// Keep the original argument text only if its recorded result
+					// passes the same pairing checks as an ordinary tool result.
+					opaqueCalls = append(opaqueCalls, call.ID)
+					input = map[string]any{"input": arguments}
 				}
 				names[call.ID] = call.Function.Name
 				parts = append(parts, map[string]any{"type": "tool-call", "toolCallId": call.ID, "toolName": call.Function.Name, "input": input})
@@ -147,6 +156,11 @@ func GenerateBody(raw []byte, place Place) ([]byte, error) {
 			}}})
 		default:
 			return nil, errors.New("native generate message role is unsupported")
+		}
+	}
+	for _, id := range opaqueCalls {
+		if !resolved[id] {
+			return nil, errors.New("native generate invalid tool arguments require a matching historical result")
 		}
 	}
 	tools := make([]any, 0, len(chat.Tools))

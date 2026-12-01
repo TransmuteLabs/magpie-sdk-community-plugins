@@ -41,7 +41,7 @@
   },
   "plugin": {
     "id": "minimax",
-    "version": "0.1.3",
+    "version": "0.1.4",
     "sdkMinimum": "1.12",
     "requiredCapabilities": ["provider-signin", "provider-saved-signin"],
     "nativeABI": 1

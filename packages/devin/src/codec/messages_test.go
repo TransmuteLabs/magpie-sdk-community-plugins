@@ -282,3 +282,57 @@ func TestMessagesImagesPreserveTextImageTextOrder(t *testing.T) {
 		t.Fatal("image bytes or cache boundary were lost")
 	}
 }
+
+func TestMessagesPairedToolErrorKeepsNativeResultAndArguments(t *testing.T) {
+	const args = `{"status":"pending","status":"pending"}`
+	const prefix = `{"model":"swe-fixture","max_tokens":64,"messages":[{"role":"user","content":"plan"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"plan-1","name":"update_plan","input":` + args + `}]},
+		{"role":"user","content":[`
+	const result = `{"type":"tool_result","tool_use_id":"plan-1","content":"duplicate field status"`
+	const suffix = `]}]}`
+	for _, flag := range []string{`,"is_error":true`, `,"is_error":false`, ""} {
+		encoded, err := EncodeMessagesRequest([]byte(prefix+result+flag+"}"+suffix), "selected-key", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields, _ := readMessage(encoded.Payload, nil)
+		if len(fields[3]) != 3 {
+			t.Fatalf("unexpected native prompt count: %d", len(fields[3]))
+		}
+		assistant, _ := readMessage(fields[3][1].b, nil)
+		if assistant.number(2) != 2 || len(assistant[6]) != 1 {
+			t.Fatal("historical call lost")
+		}
+		call, _ := readMessage(assistant[6][0].b, nil)
+		reply, _ := readMessage(fields[3][2].b, nil)
+		if call.text(1) != "plan-1" || call.text(2) != "update_plan" || call.text(3) != args ||
+			reply.number(2) != 4 || reply.text(7) != call.text(1) || reply.text(3) != "duplicate field status" || len(reply[6]) != 0 {
+			t.Fatal("native call or paired result changed")
+		}
+		if flag == `,"is_error":true` {
+			if reply.number(9) != 1 {
+				t.Fatal("failed tool result lost its native error flag")
+			}
+		} else if len(reply[9]) != 0 {
+			t.Fatal("ordinary result acquired an error flag")
+		}
+	}
+	empty, err := EncodeMessagesRequest([]byte(prefix+`{"type":"tool_result","tool_use_id":"plan-1","is_error":true}`+suffix), "selected-key", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, _ := readMessage(empty.Payload, nil)
+	if len(fields[3]) != 3 {
+		t.Fatal("missing native error result")
+	}
+	reply, _ := readMessage(fields[3][2].b, nil)
+	if reply.text(3) != "" || reply.text(7) != "plan-1" || reply.number(9) != 1 {
+		t.Fatal("empty error result lost its identity or acquired synthetic content")
+	}
+	failed := result + `,"is_error":true}`
+	for _, invalid := range []string{strings.Replace(failed, "plan-1", "other", 1), failed + "," + failed} {
+		if _, err := EncodeMessagesRequest([]byte(prefix+invalid+suffix), "selected-key", nil); err == nil {
+			t.Fatal("unpaired or repeated error result accepted")
+		}
+	}
+}

@@ -4,7 +4,7 @@ The machine-readable source of truth is `source-lock.json`, schema 1.
 It pins immutable commits and artifact SHA256s, not branch names or latest
 releases. Sources are read-only evidence, not packages installed at runtime.
 
-Devin 0.8.8 uses public `provider-signin` from Magpie
+Devin 0.8.9 uses public `provider-signin` from Magpie
 `c5d5404f716b0eb2d38b3a0e43a5afd83ce0ee70`. Its community record adapter
 uses the `packages/devin/index.mjs` format from
 `836f2e4e4cd899318c422d67cc1b2b30baaf1e06` (Devin 0.1.45). That
@@ -413,7 +413,7 @@ host identities and pins exact committed descriptor hashes.
 
 | Distribution | Version / minimum SDK | Implemented surface |
 | --- | --- | --- |
-| Default / `--agent`, source `magpie-agent.json` | 0.8.8 / 1.16 with `provider-signin`, `provider-saved-signin` and `final-retry-settings` | Paired ingress/outbound/Providers sign-in/models/usage/Facts/diagnostics, agent/bootstrap, managed bundle lookup, retry settings and default-off paid account task |
+| Default / `--agent`, source `magpie-agent.json` | 0.8.9 / 1.16 with `provider-signin`, `provider-saved-signin` and `final-retry-settings` | Paired ingress/outbound/Providers sign-in/models/usage/Facts/diagnostics, agent/bootstrap, managed bundle lookup, retry settings and default-off paid account task |
 | `--paired-only`, source `magpie-plugin.json` | 0.5.1 / 1.12 with `provider-signin` and `provider-saved-signin` | Paired ingress, Chat/Messages, Providers sign-in/models/usage/Facts/diagnostics and request policy |
 | `--inbound-only` | 0.2.0 / 1.1 | Canonical Chat/model converter; no provider or account sign-in |
 

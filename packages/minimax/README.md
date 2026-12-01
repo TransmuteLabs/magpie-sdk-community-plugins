@@ -21,7 +21,7 @@ Install that directory through Magpie's SDK plugin installer. In
 also offers reauthorization and sign-out for stored accounts. Credentials
 and refresh transactions remain host-owned. See the [account contract](docs/CONTRACT.md).
 
-Version `0.1.3` requires SDK API 1.12 with `provider-signin`,
+Version `0.1.4` requires SDK API 1.12 with `provider-signin`,
 `provider-saved-signin` and native ABI 1. To migrate saved Community accounts,
 prepare each one with `magpie plugin sdk auth import minimax <provider> <saved-account-key>`.
 Then use `magpie plugin sdk auth transfer minimax <provider> <ticket>...` with

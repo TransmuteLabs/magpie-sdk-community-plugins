@@ -24,8 +24,14 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	if request.Protocol != "anthropic" && request.Protocol != "messages" || len(request.Body) > sdk.MaxNativeBodyBytes {
 		return nil, invalid("MiniMax chat requires a bounded Messages request")
 	}
-	var message map[string]any
-	if json.Unmarshal(request.Body, &message) != nil || message == nil || text(message["model"]) != request.Model || request.Model == "" {
+	// Inspect the model without interpreting numbers or other fields in
+	// the historical tool input that goes to MiniMax as received.
+	var message map[string]json.RawMessage
+	if json.Unmarshal(request.Body, &message) != nil || message == nil {
+		return nil, invalid("Invalid MiniMax Messages JSON body")
+	}
+	var model string
+	if json.Unmarshal(message["model"], &model) != nil || request.Model == "" || strings.TrimSpace(model) != request.Model {
 		return nil, invalid("Messages model must match the selected model")
 	}
 	client, err := owner.SelectedClient(ctx, call, stream, "")

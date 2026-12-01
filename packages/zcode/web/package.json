@@ -1,6 +1,6 @@
 {
   "name": "magpie-zcode-control",
-  "version": "0.16.5",
+  "version": "0.16.6",
   "private": true,
   "type": "module",
   "magpie": {

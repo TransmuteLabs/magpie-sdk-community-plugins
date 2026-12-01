@@ -29,7 +29,7 @@ magpie plugin sdk add "$DEVIN_KIT"
 magpie plugin sdk list --json
 ```
 
-Confirm `devin-inbound` `0.8.8`, then configure the Magpie chat routes
+Confirm `devin-inbound` `0.8.9`, then configure the Magpie chat routes
 you want Desktop to use. The routes can use any configured provider.
 To use Devin itself as a provider, follow the [account guide](ONBOARDING.md).
 Enter the Desktop enrollment code to authenticate to the local portal.

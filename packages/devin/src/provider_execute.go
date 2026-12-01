@@ -162,7 +162,10 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 		Model  string `json:"model"`
 		Stream bool   `json:"stream"`
 	}
-	if json.Unmarshal(request.Body, &body) != nil || body.Model != request.Model {
+	if json.Unmarshal(request.Body, &body) != nil || body.Model == "" {
+		return nil, &sdk.Error{Code: "invalid_params", Message: "Invalid Devin request body: expected a model string and optional boolean stream", Outcome: "not-started"}
+	}
+	if body.Model != request.Model {
 		return nil, &sdk.Error{Code: "invalid_params", Message: "Selected Devin model does not match the request", Outcome: "not-started"}
 	}
 	cacheTurn, err := owner.beginCacheForeground(ctx, call, stream, state, request, options)

@@ -18,7 +18,7 @@ import (
 )
 
 const ModuleID = "minimax"
-const Version = "0.1.3"
+const Version = "0.1.4"
 const China = "minimax-code"
 const Global = "minimax-code-global"
 

@@ -36,7 +36,7 @@ func responseFailure(status int, headers http.Header, body []byte, secret string
 		}
 	}
 	facts.Headers = timing
-	if len(body) > 64<<10 || !utf8.Valid(body) || !uniquePolicyJSON(body) {
+	if len(body) > 64<<10 || !utf8.Valid(body) || !uniqueJSONKeys(body, 16) {
 		return facts, false
 	}
 	var envelope map[string]json.RawMessage
@@ -92,12 +92,12 @@ func responseFailure(status int, headers http.Header, body []byte, secret string
 	return parsed, parsed.Complete
 }
 
-func uniquePolicyJSON(body []byte) bool {
+func uniqueJSONKeys(body []byte, maxDepth int) bool {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	var read func(int) bool
 	read = func(depth int) bool {
-		if depth > 16 {
+		if depth > maxDepth {
 			return false
 		}
 		token, err := decoder.Token()

@@ -165,7 +165,7 @@
   },
   "plugin": {
     "id": "protocol-commandcode",
-    "version": "0.1.8",
+    "version": "0.1.9",
     "sdkMinimum": "1.12",
     "requiredCapabilities": ["provider-signin", "provider-saved-signin"],
     "nativeABI": 1

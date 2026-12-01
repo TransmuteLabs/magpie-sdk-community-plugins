@@ -1,6 +1,7 @@
 package minimax
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -377,10 +378,11 @@ func TestCoreChatPreservesWireAndSparseUsage(test *testing.T) {
 			var now atomic.Int64
 			now.Store(1790000000000)
 			scope, credentials := coreAccount(China)
-			input := []byte(`{ "model":"MiniMax-M3", "messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"opaque","signature":"keep+exact=="},{"type":"tool_use","id":"tool-1","name":"fn","input":{"x":1}}]}], "max_tokens":42 }`)
+			input := []byte(`{ "model":"MiniMax-M3", "messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"opaque","signature":"keep+exact=="},{"type":"tool_use","id":"tool-1","name":"fn","input":{"x":1e400,"id":9007199254740993}}]}], "max_tokens":42 }`)
 			response := `{"id":"response-7","model":"MiniMax-M3","type":"message","content":[{"type":"text","text":"selected-access"}],"usage":{"input_tokens":0}}`
 			contentType := "application/json"
 			if streaming {
+				input = bytes.Replace(input, []byte(`"MiniMax-M3"`), []byte(`" MiniMax-M3 "`), 1)
 				contentType = "text/event-stream"
 				response = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"response-7\",\"usage\":{\"input_tokens\":0}}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"signature_delta\",\"signature\":\"keep+exact==\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
 			}
@@ -407,6 +409,33 @@ func TestCoreChatPreservesWireAndSparseUsage(test *testing.T) {
 			}
 			if sessions[0] == "" || sessions[0] != sessions[1] {
 				test.Fatal("missing session became random per request")
+			}
+		})
+	}
+}
+
+func TestCoreChatSeparatesInvalidBodyFromModelMismatch(test *testing.T) {
+	var now atomic.Int64
+	now.Store(1790000000000)
+	scope, credentials := coreAccount(China)
+	for _, item := range []struct{ name, model, body, want string }{
+		{"invalid JSON", "MiniMax-M3", `{"model":"MiniMax-M3","messages":[}`, "Invalid MiniMax Messages JSON body"},
+		{"null", "MiniMax-M3", `null`, "Invalid MiniMax Messages JSON body"},
+		{"wrong model", "MiniMax-M3", `{"model":"different","messages":[]}`, "Messages model must match the selected model"},
+		{"uppercase field", "MiniMax-M3", `{"MODEL":"MiniMax-M3","messages":[]}`, "Messages model must match the selected model"},
+		{"padded selected model", " MiniMax-M3 ", `{"model":" MiniMax-M3 ","messages":[]}`, "Messages model must match the selected model"},
+	} {
+		test.Run(item.name, func(test *testing.T) {
+			fixture := newCoreHarness(test, NewModule(coreOptions(&now, coreDoer(func(*http.Request) (*http.Response, error) {
+				test.Error("invalid body reached MiniMax")
+				return coreResponse(500, `{}`, "application/json"), nil
+			}))))
+			callbacks := len(fixture.callbacks)
+			frame, _ := fixture.invoke(sdk.MethodProviderExecute, scope, sdk.ExecuteRequest{
+				Model: item.model, Protocol: "anthropic", Body: []byte(item.body),
+			}, &credentials)
+			if frame.Error == nil || frame.Error.Message != item.want || len(fixture.callbacks) != callbacks {
+				test.Fatalf("invalid body or model result: %+v, callbacks=%d", frame.Error, len(fixture.callbacks))
 			}
 		})
 	}

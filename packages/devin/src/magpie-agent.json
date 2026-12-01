@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "devin-inbound",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "runtime": "native",
   "entry": "plugin.so",
   "contract": {

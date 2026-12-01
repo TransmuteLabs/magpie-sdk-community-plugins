@@ -315,8 +315,11 @@ func EncodeMessagesRequest(body []byte, key string, resolve SignatureResolver) (
 				}
 			case "tool_result":
 				id := NativeToolID(block.ToolUseID)
-				if turn.Role != "user" || !pending[id] || block.IsError != nil && *block.IsError {
-					return EncodedChat{}, errors.New("orphan, duplicate or failed Messages tool result")
+				if turn.Role != "user" || !pending[id] {
+					return EncodedChat{}, errors.New("orphan or duplicate Messages tool result")
+				}
+				if len(block.Content) == 0 && block.IsError != nil && *block.IsError {
+					block.Content = json.RawMessage(`[]`)
 				}
 				inner, err := parseMessagesBlocks(block.Content)
 				if err != nil {
@@ -375,6 +378,12 @@ func EncodeMessagesRequest(body []byte, key string, resolve SignatureResolver) (
 			}
 			if err := appendPrompt(entry, signature); err != nil {
 				return EncodedChat{}, err
+			}
+			if block.Type == "tool_result" && block.IsError != nil && *block.IsError {
+				// The Chat validation projection has no error bit. Set field 9
+				// on the paired native tool result sent to Devin.
+				last := len(prompts) - 1
+				prompts[last] = addNumber(prompts[last], 9, 1)
 			}
 			if entry.Role == "tool" && len(pending) == 0 {
 				flushNotices()

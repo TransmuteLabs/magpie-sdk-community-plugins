@@ -632,3 +632,115 @@ func TestOriginsAreAccountGenerationCallerAndModelBound(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderExecuteSeparatesInvalidBodyFromModelMismatch(t *testing.T) {
+	var dispatches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		dispatches.Add(1)
+	}))
+	defer server.Close()
+	peer, _ := providerPeer(t, server.URL)
+	selectAccount(peer, server.URL)
+	const invalidBody = "Invalid Devin request body: expected a model string and optional boolean stream"
+	for _, tc := range []struct{ body, message string }{
+		{`{"model":"fixture-model","stream":"false"}`, invalidBody},
+		{`[]`, invalidBody},
+		{`{"stream":false}`, invalidBody},
+		{`{"model":"other","stream":false}`, "Selected Devin model does not match the request"},
+	} {
+		frame, _ := peer.call(t, sdk.MethodProviderExecute, fixtureExecute([]byte(tc.body), sdk.ExecuteOptions{}))
+		if frame.Error == nil || frame.Error.Code != "invalid_params" || frame.Error.Outcome != "not-started" ||
+			frame.Error.Message != tc.message || dispatches.Load() != 0 {
+			t.Fatalf("unexpected preflight result for %s: %+v, dispatches=%d", tc.body, frame.Error, dispatches.Load())
+		}
+	}
+}
+
+func TestProviderMessagesContinuesAfterHistoricalToolError(t *testing.T) {
+	const args = `{"plan":[{"status":"pending","status":"pending"}]}`
+	const failure = "failed to parse function arguments: duplicate field status"
+	const body = `{"model":"claude-fixture","max_tokens":64,"messages":[
+		{"role":"user","content":"Plan the change"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"call_plan","name":"update_plan","input":` + args + `}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_plan","is_error":true,"content":"` + failure + `"}]}]}`
+
+	var dispatches atomic.Int32
+	captured := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != outbound.ChatPath || dispatches.Add(1) != 1 {
+			t.Errorf("unexpected native request to %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, payload, err := codec.ReadConnectFrame(r.Body, false)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		captured <- payload
+		w.Header().Set("Content-Type", "application/connect+proto")
+		w.Write(nativeFrame(0, nativeFields(nativeText(3, "continued"), nativeNumber(5, 2))))
+		w.Write(nativeFrame(2, []byte(`{}`)))
+	}))
+	defer server.Close()
+	peer, _ := providerPeer(t, server.URL)
+	selectAccount(peer, server.URL)
+	options, _ := json.Marshal(sdk.ExecuteOptions{Method: "POST", Path: "/v1/messages", CallerID: "fixture-caller"})
+	frame, events := peer.call(t, sdk.MethodProviderExecute, sdk.ExecuteRequest{
+		Protocol: "anthropic", Model: "claude-fixture", OperationID: "fixture-op", Options: options, Body: []byte(body),
+	})
+	var result sdk.ExecuteResult
+	if frame.Error != nil || json.Unmarshal(frame.Result, &result) != nil || result.Status != http.StatusOK ||
+		result.Outcome != "completed" || dispatches.Load() != 1 {
+		t.Fatalf("Messages completion: error=%+v result=%+v dispatches=%d", frame.Error, result, dispatches.Load())
+	}
+	var prompts [][]byte
+	select {
+	case payload := <-captured:
+		for _, field := range oracleFields(t, payload) {
+			if field.number == 3 {
+				prompts = append(prompts, field.value)
+			}
+		}
+	default:
+		t.Fatal("missing dispatched native request")
+	}
+	if len(prompts) != 3 {
+		t.Fatalf("expected user, historical call and result, got %d prompts", len(prompts))
+	}
+	call, err := codec.RawFields(prompts[1])
+	wantCall := nativeFields(nativeText(1, "call_plan"), nativeText(2, "update_plan"), nativeText(3, args))
+	if err != nil || !bytes.Equal(call[2], nativeNumber(2, 2)) || !bytes.Equal(call[6], nativeText(6, string(wantCall))) {
+		t.Fatal("native assistant call changed")
+	}
+	reply, err := codec.RawFields(prompts[2])
+	if err != nil || !bytes.Equal(reply[2], nativeNumber(2, 4)) || !bytes.Equal(reply[3], nativeText(3, failure)) ||
+		!bytes.Equal(reply[7], nativeText(7, "call_plan")) || !bytes.Equal(reply[9], nativeNumber(9, 1)) || len(reply[6]) != 0 {
+		t.Fatal("native tool result lost its pairing, original error text or error flag")
+	}
+
+	var content []byte
+	accepted := 0
+	for _, event := range events {
+		switch event.Event {
+		case "accepted":
+			accepted++
+		case "data":
+			var chunk []byte
+			if err := json.Unmarshal(event.Data, &chunk); err != nil {
+				t.Fatal(err)
+			}
+			content = append(content, chunk...)
+		}
+	}
+	var message struct {
+		Type    string
+		Stop    string `json:"stop_reason"`
+		Content []struct{ Type, Text string }
+	}
+	if json.Unmarshal(content, &message) != nil || accepted != 1 || message.Type != "message" || message.Stop != "end_turn" ||
+		len(message.Content) != 1 || message.Content[0].Type != "text" || message.Content[0].Text != "continued" {
+		t.Fatalf("unexpected buffered Messages response: accepted=%d body=%s", accepted, content)
+	}
+}
