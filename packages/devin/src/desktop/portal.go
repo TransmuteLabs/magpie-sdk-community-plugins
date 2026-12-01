@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -20,6 +22,8 @@ import (
 
 	codec "github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/codec"
 )
+
+type desktopAccountCatalogKey struct{}
 
 const (
 	nativePrefix  = "/_route/api_server"
@@ -32,26 +36,28 @@ const (
 )
 
 type PortalConfig struct {
-	Address    string
-	Origin     string
-	GatewayURL string
-	ClientKey  string
-	GatewayKey string
-	LoginCode  string
-	CLI        bool
-	CLIModel   string
+	Address        string
+	Origin         string
+	GatewayURL     string
+	ClientKey      string
+	GatewayKey     string
+	LoginCode      string
+	AccountCatalog bool
+	CLI            bool
+	CLIModel       string
 }
 
 type Portal struct {
-	address   string
-	localhost string
-	origin    string
-	cli       bool
-	cliModel  string
-	key       [sha256.Size]byte
-	nativeKey [sha256.Size]byte
-	native    *httputil.ReverseProxy
-	login     *enrollment
+	address        string
+	localhost      string
+	origin         string
+	accountCatalog bool
+	cli            bool
+	cliModel       string
+	key            [sha256.Size]byte
+	nativeKey      [sha256.Size]byte
+	native         *httputil.ReverseProxy
+	login          *enrollment
 }
 
 func NewPortal(config PortalConfig) (*Portal, error) {
@@ -102,6 +108,9 @@ func NewPortal(config PortalConfig) (*Portal, error) {
 				"Access-Control-Allow-Credentials", "Cache-Control", "Referrer-Policy"} {
 				response.Header.Del(name)
 			}
+			if response.StatusCode < 300 && response.Request.Context().Value(desktopAccountCatalogKey{}) == true {
+				return desktopAccountCatalogResponse(response)
+			}
 			return nil
 		},
 		ErrorHandler: func(writer http.ResponseWriter, _ *http.Request, _ error) {
@@ -112,9 +121,10 @@ func NewPortal(config PortalConfig) (*Portal, error) {
 	return &Portal{
 		address: config.Address, localhost: net.JoinHostPort("localhost", port),
 		origin: config.Origin, cli: config.CLI, cliModel: config.CLIModel, key: sha256.Sum256([]byte(config.ClientKey)),
-		nativeKey: sha256.Sum256([]byte("Basic " + config.ClientKey + "-" + config.ClientKey)),
-		native:    native,
-		login:     login,
+		accountCatalog: config.AccountCatalog,
+		nativeKey:      sha256.Sum256([]byte("Basic " + config.ClientKey + "-" + config.ClientKey)),
+		native:         native,
+		login:          login,
 	}, nil
 }
 
@@ -253,7 +263,10 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		connectError(writer, http.StatusUnauthorized, "unauthenticated")
 		return
 	}
-	if localAccount {
+	// Only the directly enrolled Desktop needs an account catalog. The CLI and
+	// the registry child discover their models through the ordinary catalog RPCs.
+	accountCatalog := status && portal.accountCatalog
+	if localAccount && !accountCatalog {
 		writer.Header().Set("Content-Type", expected)
 		if status {
 			_, _ = writer.Write(codec.DesktopLocalUserStatus())
@@ -276,7 +289,10 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	if unaryGzip {
 		native.Header.Del("Content-Encoding")
 	}
-	if streaming {
+	if accountCatalog {
+		native = native.WithContext(context.WithValue(native.Context(), desktopAccountCatalogKey{}, true))
+		path, body = codec.CascadeModelsPath, nil
+	} else if streaming {
 		path = codec.DesktopChatPath
 		native.Header.Del("Connect-Content-Encoding")
 	}
@@ -288,6 +304,30 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	native.TransferEncoding = nil
 	native.Trailer = nil
 	portal.native.ServeHTTP(writer, native)
+}
+
+func desktopAccountCatalogResponse(response *http.Response) error {
+	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode != http.StatusOK || err != nil || mediaType != "application/proto" ||
+		len(response.Header.Values("Content-Type")) != 1 || !validEncoding(response.Header, false, false) {
+		return errors.New("expected an uncompressed native model catalog")
+	}
+	const maxCatalog = 16 << 20
+	models, err := io.ReadAll(io.LimitReader(response.Body, maxCatalog+1))
+	if err != nil || len(models) > maxCatalog {
+		return errors.New("could not read bounded native model catalog")
+	}
+	status, err := codec.DesktopLocalUserStatusWithModels(models)
+	if err != nil || len(status) > maxCatalog {
+		return errors.New("could not encode bounded Desktop account catalog")
+	}
+	if err := response.Body.Close(); err != nil {
+		return err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(status))
+	response.ContentLength = int64(len(status))
+	response.Header.Set("Content-Length", strconv.Itoa(len(status)))
+	return nil
 }
 
 func localRequest(request *http.Request, address, localhost string) bool {

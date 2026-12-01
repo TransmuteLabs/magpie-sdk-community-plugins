@@ -167,11 +167,40 @@ func DesktopRequest(body []byte, framed bool) (string, []byte, error) {
 }
 
 func DesktopLocalUserStatus() []byte {
+	return desktopLocalUserStatus(nil)
+}
+
+// DesktopLocalUserStatusWithModels wraps the portal's own native model listing
+// as the account catalog read by the Desktop model picker.
+func DesktopLocalUserStatusWithModels(models []byte) ([]byte, error) {
+	list, err := readMessage(models, map[int]int{1: 2 | repeated})
+	if err != nil {
+		return nil, err
+	}
+	if len(list[1]) == 0 {
+		return DesktopLocalUserStatus(), nil
+	}
+	group := addText(nil, 1, desktopLocalName)
+	for _, row := range list[1] {
+		fields, err := projectedMessage(row.b, map[int]int{1: textField, 22: textField})
+		if err != nil || fields.text(1) == "" || fields.text(22) == "" {
+			return nil, errors.New("invalid Desktop model catalog entry")
+		}
+		group = addText(group, 2, fields.text(1))
+	}
+	sort := addBytes(addText(nil, 1, "Default"), 2, group)
+	return desktopLocalUserStatus(addBytes(models, 2, sort)), nil
+}
+
+func desktopLocalUserStatus(catalog []byte) []byte {
 	plan := addText(nil, 2, desktopLocalName)
 	plan = addNumber(plan, 11, 1)
 	user := addNumber(nil, 2, 1)
 	user = addText(user, 3, desktopLocalName)
 	user = addBytes(user, 13, addBytes(nil, 1, plan))
+	if len(catalog) > 0 {
+		user = addBytes(user, 33, catalog)
+	}
 	user = addText(user, 36, "magpie-local")
 	return addBytes(addBytes(nil, 1, user), 2, plan)
 }

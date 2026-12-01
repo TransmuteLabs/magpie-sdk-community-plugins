@@ -62,7 +62,10 @@ visible conversation and local tool results. Signed reasoning stays in
 the Devin worker and is sent only when the selected account, login
 generation, caller and model match the recorded origin.
 The portal returns empty local status notices and profile data after validating
-the Desktop credential. These requests do not reach the Magpie gateway.
+the Desktop credential. For a directly enrolled Desktop, `GetUserStatus`
+also includes the scoped Magpie catalog used by the window's model picker.
+It obtains the catalog through Magpie's ordinary models operation without
+dispatching a turn. The registry launcher and CLI retain their own catalog RPCs.
 Receipt `af61b471` verifies the ordinary install, stdin key creation
 and that scope through the standalone portal: one listed model, no
 provider dispatch for the excluded model and one successful native turn.

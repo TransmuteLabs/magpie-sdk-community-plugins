@@ -61,28 +61,35 @@ def stop_portal(process):
     require(status == 0, "portal did not stop cleanly")
 
 
-def start_portal(stack, executable, gateway):
-    with socket.socket() as probe, socket.socket() as web_probe:
-        probe.bind(("127.0.0.1", 0))
-        web_probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-        web_port = web_probe.getsockname()[1]
-    log = stack.enter_context((gateway.artifacts / "portal.log").open("w"))
-    process = subprocess.Popen([
+def start_portal(stack, executable, gateway, *, resume_port=None):
+    port, web_port = resume_port, None
+    if port is None:
+        with socket.socket() as probe, socket.socket() as web_probe:
+            probe.bind(("127.0.0.1", 0))
+            web_probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+            web_port = web_probe.getsockname()[1]
+    log_name = "portal.log" if resume_port is None else "portal-restart.log"
+    log = stack.enter_context((gateway.artifacts / log_name).open("w"))
+    command = [
         str(executable), "--listen", f"127.0.0.1:{port}",
-        "--web-listen", f"127.0.0.1:{web_port}",
         "--gateway", f"http://127.0.0.1:{gateway.port}",
-    ], cwd=gateway.home, env={
+    ]
+    env = {
         **gateway.env, "MAGPIE_DEVIN_DESKTOP_KEY": PORTAL_KEY, "MAGPIE_GATEWAY_KEY": CALLER_KEY,
-        "MAGPIE_DEVIN_DESKTOP_LOGIN_CODE": LOGIN_CODE,
-    }, stdout=log, stderr=subprocess.STDOUT)
+    }
+    env.pop("MAGPIE_DEVIN_DESKTOP_LOGIN_CODE", None)
+    if web_port is not None:
+        command += ["--web-listen", f"127.0.0.1:{web_port}"]
+        env["MAGPIE_DEVIN_DESKTOP_LOGIN_CODE"] = LOGIN_CODE
+    process = subprocess.Popen(command, cwd=gateway.home, env=env, stdout=log, stderr=subprocess.STDOUT)
     stack.callback(stop_portal, process)
     end = time.monotonic() + 10
     while time.monotonic() < end:
         require(process.poll() is None, "portal exited at startup")
         try:
             if all(request(listener, "/api/healthz", method="GET") == (200, b'"OK"\n')
-                   for listener in (port, web_port)):
+                   for listener in (port, web_port) if listener is not None):
                 return port, web_port
         except OSError:
             pass
@@ -115,14 +122,25 @@ def chat(metadata, *prompts):
     return data_frame(metadata + text_field(21, MODEL) + b"".join(text_field(3, part) for part in prompts))
 
 
-def check_local_portal(port, gateway, provider, key):
-    metadata = text_field(1, text_field(3, key))
+def check_account_catalog(port, metadata, provider):
     status, payload = request(port, PREFIX + SEAT + "GetUserStatus", metadata)
     require(status == 200, "local status unavailable")
     user, outer_plan = fields(payload)[1][0], fields(payload)[2][0]
     plan = fields(fields(fields(user)[13][0])[1][0])
     require(plan == fields(outer_plan) and plan.get(2) == [b"Magpie Local"]
             and 33 not in plan and 34 not in plan, "local status advertised cloud capabilities")
+    catalog, = fields(user)[33]
+    model, = fields(catalog)[1]
+    sort, = fields(catalog)[2]
+    group, = fields(sort)[2]
+    require(fields(model)[22] == [MODEL.encode()] and fields(group)[2] == fields(model)[1],
+            "Desktop's account catalog did not preserve the scoped model and picker label")
+    require(not provider.snapshot(), "Desktop's account catalog dispatched a chat")
+    return payload
+
+
+def check_local_portal(port, gateway, provider, key):
+    metadata = text_field(1, text_field(3, key))
 
     for surface, team_field in (("Cli", 3), ("Command", 2), ("Cascade", 7)):
         name = "Get" + surface + "ModelConfigs"
@@ -203,11 +221,20 @@ def main():
         stack.callback(gateway.close)
         gateway.configure(f"http://127.0.0.1:{provider.server_port}", expected_commit=args.host_commit)
         gateway.start()
-        port, web_port = start_portal(stack, args.portal.resolve(), gateway)
-        key = enroll(port, web_port)
+        with ExitStack() as first:
+            port, web_port = start_portal(first, args.portal.resolve(), gateway)
+            key = enroll(port, web_port)
+            metadata = text_field(1, text_field(3, key))
+            first_status = check_account_catalog(port, metadata, provider)
+        start_portal(stack, args.portal.resolve(), gateway, resume_port=port)
+        require(request(port, SEAT + "RegisterUser", text_field(1, LOGIN_CODE))[0] == 404,
+                "portal re-enabled registration on restart")
+        require(check_account_catalog(port, metadata, provider) == first_status,
+                "Desktop status changed on restart with the same keys")
         check_local_portal(port, gateway, provider, key)
         require(not proxy.requests, "fixture attempted nonlocal traffic")
     print(json.dumps({"host": args.host_commit, "local_registration_and_replay_guard": True,
+                      "account_catalog_survives_portal_restart": True,
                       "local_catalog_stream_and_client_history": True, "provider_posts": 3,
                       "disconnect_observed": True, "cloud_requests_forwarded": 0,
                       "external_proxy_requests": 0, "fixture_stopped": True}))

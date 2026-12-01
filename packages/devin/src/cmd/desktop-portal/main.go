@@ -48,9 +48,10 @@ func main() {
 	var webAddress string
 	var readyFD int
 	config := desktop.PortalConfig{
-		ClientKey:  os.Getenv("MAGPIE_DEVIN_DESKTOP_KEY"),
-		GatewayKey: os.Getenv("MAGPIE_GATEWAY_KEY"),
-		LoginCode:  os.Getenv("MAGPIE_DEVIN_DESKTOP_LOGIN_CODE"),
+		ClientKey:      os.Getenv("MAGPIE_DEVIN_DESKTOP_KEY"),
+		GatewayKey:     os.Getenv("MAGPIE_GATEWAY_KEY"),
+		LoginCode:      os.Getenv("MAGPIE_DEVIN_DESKTOP_LOGIN_CODE"),
+		AccountCatalog: true,
 	}
 	flag.StringVar(&config.Address, "listen", "127.0.0.1:3001", "numeric loopback address for the local Desktop portal")
 	flag.StringVar(&config.GatewayURL, "gateway", "", "numeric loopback HTTP address of Magpie")

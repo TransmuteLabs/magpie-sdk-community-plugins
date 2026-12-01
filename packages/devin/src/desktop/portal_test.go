@@ -127,6 +127,65 @@ func TestDesktopPortalStatusNeverEnablesCloud(t *testing.T) {
 	}
 }
 
+func TestDesktopPortalAccountCatalogUsesScopedGateway(t *testing.T) {
+	var calls atomic.Int32
+	var unavailable atomic.Bool
+	backend := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		calls.Add(1)
+		body, err := io.ReadAll(request.Body)
+		if err != nil || len(body) != 0 || request.URL.Path != codec.CascadeModelsPath ||
+			request.Header.Get("Authorization") != "Bearer "+gatewayKey || request.Header.Get("X-Api-Key") != "" {
+			t.Error("account catalog did not use the scoped gateway request")
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if unavailable.Load() {
+			writer.WriteHeader(http.StatusForbidden)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/proto")
+		_, _ = writer.Write([]byte("\x0a\x17\x0a\x05Group\xb2\x01\x0dgroup/example"))
+	}))
+	t.Cleanup(backend.Close)
+	frontend := httptest.NewUnstartedServer(nil)
+	t.Cleanup(frontend.Close)
+	portal, err := NewPortal(PortalConfig{
+		Address: frontend.Listener.Addr().String(), Origin: testOrigin, GatewayURL: backend.URL,
+		ClientKey: clientKey, GatewayKey: gatewayKey, AccountCatalog: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontend.Config.Handler = portal
+	frontend.Start()
+	send := func(key string, want int, model bool) {
+		t.Helper()
+		request := portalRequest(t, t.Context(), frontend.URL+nativePrefix+codec.UserStatus.Path(),
+			metadataMessage(key), false)
+		request.Header.Set("X-Api-Key", key)
+		response, err := frontend.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != want || bytes.Contains(body, []byte("group/example")) != model {
+			t.Fatalf("account status: HTTP %d, wanted %d; catalog present=%t; read error %v",
+				response.StatusCode, want, bytes.Contains(body, []byte("group/example")), err)
+		}
+	}
+	send("wrong-local-credential", http.StatusUnauthorized, false)
+	if calls.Load() != 0 {
+		t.Fatal("unauthenticated status fetched the gateway catalog")
+	}
+	send(clientKey, http.StatusOK, true)
+	unavailable.Store(true)
+	send(clientKey, http.StatusForbidden, false)
+	if calls.Load() != 2 {
+		t.Fatalf("gateway catalog calls: %d", calls.Load())
+	}
+}
+
 func TestDesktopPortalNativeAuthorizationAndUnaryGzip(t *testing.T) {
 	var calls atomic.Int32
 	_, frontend := testPortal(t, func(writer http.ResponseWriter, request *http.Request) {
