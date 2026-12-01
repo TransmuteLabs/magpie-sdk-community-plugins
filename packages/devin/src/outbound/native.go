@@ -83,7 +83,7 @@ func (client *Client) Native(ctx context.Context, credentials Credentials, paylo
 	var native *codec.NativeError
 	code := ""
 	if errors.As(err, &native) {
-		code = safeCode(native.Code)
+		code = SafeResponseCode(native.Code)
 	}
 	if errors.Is(err, context.Canceled) {
 		code = "canceled"

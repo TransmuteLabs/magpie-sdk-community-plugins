@@ -72,6 +72,9 @@ Phases are module-owned preflight, dispatch, stream and completion states.
 A failed raw stream also identifies where it stopped: reading the frame or
 waiting for a missing terminal, decoding the message or metrics, validating
 the sequence or terminal, handling a vendor error, or delivering the frame.
+For `native.remote_error`, the warning code is
+`devin.execute.failed.<code>`, with `unknown` for a code outside the
+provider's allowlist.
 HTTP status records the actual emitted response status or an observed
 account HTTP status. A streamed failure can retain HTTP 200.
 

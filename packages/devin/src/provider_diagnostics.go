@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/outbound"
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
@@ -25,6 +26,15 @@ func finishDiagnostic(ctx context.Context, stream *sdk.Stream, started time.Time
 		value.Level, value.Code = "warn", code+".failed"
 		if errors.Is(failure, context.Canceled) || ctx.Err() != nil {
 			value.Code = code + ".cancelled"
+		} else if phase == "native.remote_error" {
+			terminalCode := "unknown"
+			var scoped *sdk.Error
+			if errors.As(failure, &scoped) {
+				if safe := outbound.SafeResponseCode(scoped.Code); safe != "" {
+					terminalCode = safe
+				}
+			}
+			value.Code += "." + terminalCode
 		}
 	}
 	emitDiagnostic(ctx, stream, value)

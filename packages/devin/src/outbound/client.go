@@ -117,7 +117,8 @@ func (client *Client) selected(credentials Credentials) error {
 	return nil
 }
 
-func safeCode(code string) string {
+// SafeResponseCode returns a recognized vendor code or the empty string.
+func SafeResponseCode(code string) string {
 	switch code {
 	case "invalid_argument", "unauthenticated", "permission_denied", "resource_exhausted", "unavailable",
 		"deadline_exceeded", "canceled", "unimplemented", "data_loss", "internal", "failed_precondition":
@@ -167,7 +168,7 @@ func remoteFailure(operation string, status int, body []byte, outcome string, he
 	if value.Error != nil {
 		code = value.Error.Code
 	}
-	code = safeCode(code)
+	code = SafeResponseCode(code)
 	// An explicit Connect verdict can arrive inside an HTTP proxy error.
 	// Bare HTTP401 alone must not erase a different vendor code or assert
 	// that a static credential expired; the host owns unknown401 policy.
@@ -358,7 +359,7 @@ func (client *Client) complete(ctx context.Context, credentials Credentials, enc
 		var native *codec.NativeError
 		code := ""
 		if errors.As(err, &native) {
-			code = safeCode(native.Code)
+			code = SafeResponseCode(native.Code)
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			code = "deadline_exceeded"
 		} else if errors.Is(err, context.Canceled) {

@@ -98,6 +98,67 @@ func TestExecutionFactsAndCodeOnlyDiagnosticsSurviveTerminalFailure(t *testing.T
 	}
 }
 
+func TestNativeRemoteErrorDiagnosticKeepsOnlyAllowlistedCode(t *testing.T) {
+	for _, test := range []struct {
+		name, upstream, code, diagnostic string
+	}{
+		{"unavailable", "unavailable", "unavailable", "unavailable"},
+		{"unverified rate limit", "resource_exhausted", "resource_exhausted", "resource_exhausted"},
+		{"private code", "private-fixture-code", "upstream", "unknown"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			payload, err := json.Marshal(map[string]any{"error": map[string]string{
+				"code": test.upstream, "message": "private vendor details",
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, arrivals := geminiFixtureServer(t, nativeFrame(2, payload))
+			peer, store := providerPeer(t, server.URL)
+			selectAccount(peer, server.URL)
+			var final sdk.Diagnostic
+			peer.host = func(frame sdk.Frame) (any, error) {
+				if frame.Method != sdk.MethodDiagnosticEmit {
+					return store.host(frame)
+				}
+				var value sdk.Diagnostic
+				if err := json.Unmarshal(frame.Params, &value); err != nil {
+					return nil, err
+				}
+				if value.Phase == "native.remote_error" {
+					final = value
+				}
+				return sdk.DiagnosticResult{Recorded: true}, nil
+			}
+			requestPayload := nativeFields(nativeText(21, "fixture-model"),
+				nativeText(3, string(nativeFields(nativeNumber(2, 1), nativeText(3, "hello")))))
+			decodedFrame, _ := peer.call(t, sdk.MethodInboundDecode, sdk.NativeRequest{
+				ID: "devin", ResponseID: "terminal-code", Headers: chatHeaders(), Body: nativeFrame(0, requestPayload),
+			})
+			var decoded sdk.DecodedRequest
+			if decodedFrame.Error != nil || json.Unmarshal(decodedFrame.Result, &decoded) != nil {
+				t.Fatal("native request failed to decode", decodedFrame.Error)
+			}
+			defer peer.call(t, sdk.MethodInboundResponse, sdk.ResponseEvent{
+				ID: "devin", ResponseID: "terminal-code", Action: sdk.ResponseFinish,
+			})
+			request := fixtureExecute(decoded.Body, sdk.ExecuteOptions{CallerID: "caller-one", Native: decoded.Metadata})
+			result, _ := peer.call(t, sdk.MethodProviderExecute, request)
+			if result.Error == nil || result.Error.Code != test.code || result.Error.Outcome != "uncertain" {
+				t.Fatal("remote terminal changed its no-replay outcome", result.Error)
+			}
+			select {
+			case <-arrivals:
+			default:
+				t.Fatal("native request failed before reaching the fixture")
+			}
+			if final.Code != "devin.execute.failed."+test.diagnostic || final.Status != 200 || final.Level != "warn" {
+				t.Fatal("remote terminal lost its bounded diagnostic", final)
+			}
+		})
+	}
+}
+
 func TestExecutionFactsCannotLeakSelectedCredentials(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/connect+proto")
