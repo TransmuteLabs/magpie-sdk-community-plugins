@@ -61,24 +61,44 @@ func (owner *module) resetSummary(ctx context.Context, call sdk.Call, stream *sd
 	if err := decode(call.Params, &request); err != nil {
 		return nil, err
 	}
-	account, store, principal, _, err := owner.executionContext(ctx, call, stream)
+	account, err := owner.identity(call)
 	if err != nil {
 		return nil, err
 	}
 	if err := owner.resetMaterial(account); err != nil {
 		return nil, err
 	}
-	var result any
-	err = store.Locked(ctx, principal, func(transaction *controller.Transaction) error {
+	principal, _, err := owner.principal(ctx, stream, account, "")
+	if err != nil {
+		return nil, err
+	}
+	state, err := currentInstance(ctx)
+	if err != nil {
+		return nil, err
+	}
+	read := func(saved controller.Reset, writable bool) (any, error) {
 		snapshot, err := owner.readReset(ctx, stream, account)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		result = struct {
+		return struct {
 			resetControlState
-			Status map[string]any `json:"status"`
-		}{summarizeReset(transaction.Journal.Reset[call.Scope.Account]), summarizeResetStatus(snapshot)}
-		return nil
+			Writable bool           `json:"writable"`
+			Status   map[string]any `json:"status"`
+		}{summarizeReset(saved), writable, summarizeResetStatus(snapshot)}, nil
+	}
+	if state.dataDir == "" {
+		return read(controller.Reset{}, false)
+	}
+	store, err := state.controller()
+	if err != nil {
+		return nil, err
+	}
+	var result any
+	err = store.Locked(ctx, principal, func(transaction *controller.Transaction) error {
+		var err error
+		result, err = read(transaction.Journal.Reset[call.Scope.Account], true)
+		return err
 	})
 	return result, err
 }

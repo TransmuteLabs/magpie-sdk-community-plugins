@@ -115,6 +115,36 @@ func TestResetControlsReconcileAcceptedUseAfterRestartWithoutReposting(t *testin
 	}
 }
 
+func TestResetSummaryWithoutControllerIsReadOnly(t *testing.T) {
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("reset summary sent %s", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/oauth/profile":
+			profile(w, r, "fixture-user")
+		case "/api/v1/coding-plan/reset/status":
+			reads.Add(1)
+			io.WriteString(w, `{"code":0,"data":{"has_unread_history":false,"available_five_hour_resets":[{"expire_at":1900000000000,"private":"secret"}],"available_week_resets":[],"latest_five_hour_reset_history":null,"latest_week_reset_history":null}}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	account := nativeCredentials()
+	worker := newHarnessModule(t, endpointOptions(server), moduleConfig{}, NewControlModule)
+	frame, _ := worker.call(sdk.MethodModuleCall, scope(account), actionInput("reset.summary", struct{}{}), raw(account))
+	if frame.Error != nil || reads.Load() != 1 || !bytes.Contains(frame.Result, []byte(`"writable":false`)) ||
+		!bytes.Contains(frame.Result, []byte(`"available_five_hour_resets":[{"expire_at":1900000000000}]`)) ||
+		bytes.Contains(frame.Result, []byte("secret")) {
+		t.Fatalf("unconfigured reset inventory is unavailable or unsafe: %s %+v reads=%d", frame.Result, frame.Error, reads.Load())
+	}
+}
+
 func TestResetControlsKeepUnknownDebtUntilSeparateExplicitResolution(t *testing.T) {
 	for _, kind := range []string{"use", "opportunity"} {
 		t.Run(kind, func(t *testing.T) {

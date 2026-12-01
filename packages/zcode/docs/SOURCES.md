@@ -5,11 +5,14 @@ Refs name exact commits; the verification host additionally pins its
 committed tree. Source repositories remain
 read-only; no dependency installation or vendor account was used.
 
-The full 0.16.6 composition requires `provider-signin` and
+The full 0.16.7 composition requires `provider-signin` and
 `provider-saved-signin`. The latter denotes two-step saved-account preparation
 and activation through Magpie. Both compositions require API 1.20 for
 the typed rate-limit check-in result. The explicit
 0.7.8 headless composition retains its provider-only contract.
+
+Version 0.16.7 presents the two reset inventories and expiry dates in the
+Settings panel. Its read-only summary works without a controller directory.
 
 Version 0.16.6 shares one target Messages preparation step across ordinary,
 Trial and lane routes. It preserves rejected historical tool arguments as
@@ -80,7 +83,7 @@ loopback vendor and local Community fixtures.
 | Confirmed CN/Start checkpoint | `3d949ff`, headless 0.6.2 / optional UI 0.8.2, wire client 3.18.2 |
 | Accepted owned-agent checkpoint | `ffa65a5`, headless 0.6.2 / native UI and agent 0.9.0 |
 | Bounded donor-parity checkpoint | `f6c708f`, headless compatibility 0.7.0 / native UI and agent 0.10.0 |
-| Ordinary full package | 0.16.6, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
+| Ordinary full package | 0.16.7, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
 | Current provider-only package | 0.7.8, explicit `--headless`, same provider changes and public policy |
 | Runtime SDK floor | both compositions use 1.20. The full composition requires `provider-saved-signin`. Historical receipts retain their original floors. |
 | 2026-11-16 baseline regression repair host | parent immutable local candidate-05, 11001-file source SHA256 `0db2f2e148b7263e196db2e1e4f40e2fd3a4bfba31fddf842a9417e6b57f4926`; separate from earlier native/policy freezes and final combined acceptance |

@@ -20,9 +20,20 @@ class Element {
   dispatch(name) { this.handlers.get(name)?.(); }
 }
 
-function fixture(backend, confirm = () => true) {
+function summary({ five = [], week = [], writable = true, pending = false } = {}) {
+  return { writable, pending, status: {
+    available_five_hour_resets: five.map((expire_at) => ({ expire_at })),
+    available_week_resets: week.map((expire_at) => ({ expire_at })),
+  } };
+}
+
+function fixture(backend, confirm = () => true, readInventory = async () => {
+  const expires = Date.now() + 86_400_000;
+  return summary({ five: [expires], week: [expires] });
+}) {
   const elements = Object.fromEntries(
     ["account", "reload", "plan", "reset-window", "status", "output",
+      "reset-inventory-status", "reset-five-hour", "reset-week",
       "executions", "billing", "resets", "offers", "checkin", "claim", "reset",
       "reset-opportunity", "reset-reconcile", "reset-ack", "reset-resolve", "opportunity-resolve",
       "native-session", "native-command", "native-model", "native-reasoning", "native-text", "native-run", "native-stop",
@@ -32,14 +43,40 @@ function fixture(backend, confirm = () => true) {
     getElementById: (name) => elements[name],
     createElement: () => new Element(),
   };
-  return { elements, page: mountControlPage(document, backend, confirm) };
+  return { elements, page: mountControlPage(document, {
+    ...backend,
+    call: (...args) => args[0] === "page.reset-summary" ? readInventory(...args) : backend.call(...args),
+  }, confirm) };
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-function select(elements) {
+async function select(elements) {
   elements.account.value = account.id;
   elements.account.dispatch("change");
+  await tick();
 }
+
+test("a failed manual reset inventory read clears the previous result", async () => {
+  let unavailable = false;
+  const { page, elements } = fixture({
+    accounts: async () => [account],
+    call: async () => ({ plan: "previous billing result" }),
+  }, () => true, async () => {
+    if (unavailable) throw new Error("vendor unavailable");
+    return summary({ writable: false });
+  });
+  await page.ready;
+  elements.billing.dispatch("click");
+  await tick();
+  assert.match(elements.output.textContent, /previous billing result/);
+  unavailable = true;
+  elements.resets.dispatch("click");
+  await tick();
+  assert.doesNotMatch(elements.output.textContent, /previous billing result/);
+  assert.match(elements.status.textContent, /Не удалось проверить/);
+  assert.match(elements["reset-inventory-status"].textContent, /Не удалось загрузить/);
+  page.dispose();
+});
 
 test("native foreground keeps one selected command while stop bypasses its pending wait", async () => {
   const calls = [];
@@ -53,7 +90,7 @@ test("native foreground keeps one selected command while stop bypasses its pendi
     },
   });
   await page.ready;
-  select(elements);
+  await select(elements);
   elements["native-session"].value = "session-9";
   elements["native-command"].value = "cmd-ui";
   elements["native-model"].value = "native-fixture/fixture-model";
@@ -92,7 +129,7 @@ test("declined native confirmation and uncertain command never send a second inp
     call: async (...args) => { calls.push(args); throw new Error("unconfirmed"); },
   }, () => allowed);
   await page.ready;
-  select(elements);
+  await select(elements);
   for (const [name, value] of Object.entries({
     "native-session": "session-9", "native-command": "cmd-ui",
     "native-model": "fixture/model", "native-text": "once",
@@ -116,13 +153,13 @@ test("declined native confirmation and uncertain command never send a second inp
 test("page starts unselected and renders hostile-looking IDs as text", async () => {
   const calls = [];
   const { page, elements } = fixture({
-    accounts: async () => [account],
+    accounts: async () => [account, { id: "other", generation: "2" }],
     call: async (...args) => { calls.push(args); return { message: "<script>never html</script>" }; },
   });
   await page.ready;
   assert.equal(elements.claim.disabled, true);
   assert.equal(elements.account.children[1].textContent, account.id);
-  select(elements);
+  await select(elements);
   assert.equal(elements.claim.disabled, false);
   elements.executions.dispatch("click");
   assert.equal(elements.claim.disabled, true);
@@ -148,7 +185,7 @@ test("account names label the picker without changing write identity", async () 
   assert.deepEqual(elements.account.children.slice(1).map((option) => [option.value, option.textContent]), [
     [account.id, name], [legacy.id, legacy.id],
   ]);
-  select(elements);
+  await select(elements);
   elements.plan.value = "named-plan";
   elements.claim.dispatch("click");
   await tick();
@@ -167,7 +204,7 @@ test("declined financial confirmation cannot dispatch", async () => {
     accounts: async () => [account], call: async () => { calls++; return null; },
   }, (message) => { confirmations.push(message); return false; });
   await page.ready;
-  select(elements);
+  await select(elements);
   elements.plan.value = "plan-id";
   elements["reset-window"].value = "WEEK";
   elements.claim.dispatch("click");
@@ -189,7 +226,7 @@ test("uncertain write is single-flight and never automatically retried", async (
     call: (...args) => { calls.push(args); return pending; },
   });
   await page.ready;
-  select(elements);
+  await select(elements);
   elements["reset-window"].value = "FIVE_HOUR";
   elements.reset.dispatch("click");
   elements.reset.dispatch("click");
@@ -214,7 +251,7 @@ test("asynchronous page confirmation locks selection and preserves original targ
     call: async (...args) => { calls.push(args); return { outcome: "confirmed" }; },
   }, () => confirmation);
   await page.ready;
-  select(elements);
+  await select(elements);
   elements.plan.value = "plan-before-confirm";
   elements.claim.dispatch("click");
   assert.equal(elements.account.disabled, true);
@@ -238,7 +275,7 @@ test("disposing during confirmation never dispatches the financial operation", a
     accounts: async () => [account], call: async () => { calls++; return null; },
   }, () => confirmation);
   await page.ready;
-  select(elements);
+  await select(elements);
   elements.plan.value = "plan";
   elements.claim.dispatch("click");
   page.dispose();
@@ -252,9 +289,12 @@ test("reset summary and explicitly confirmed recovery use exact selected generat
   const { page, elements } = fixture({
     accounts: async () => [account],
     call: async (...args) => { calls.push(args); return { pending: true, opportunityPending: true }; },
-  }, (message) => { confirmations.push(message); return true; });
+  }, (message) => { confirmations.push(message); return true; }, async (...args) => {
+    calls.push(args);
+    return summary({ pending: true });
+  });
   await page.ready;
-  select(elements);
+  await select(elements);
   elements.resets.dispatch("click");
   await tick();
   for (const name of ["reset-opportunity", "reset-reconcile", "reset-ack", "reset-resolve", "opportunity-resolve"]) {
@@ -262,8 +302,11 @@ test("reset summary and explicitly confirmed recovery use exact selected generat
     await tick();
   }
   const selection = { account: { id: account.id, expectedGeneration: account.generation } };
-  assert.deepEqual(calls, [
-    ["page.reset-summary", {}, selection],
+  const reads = calls.filter(([name]) => name === "page.reset-summary");
+  assert.equal(reads.length, 7);
+  assert.ok(reads.every((call) => call[2].account.id === account.id));
+  assert.deepEqual(reads[0], ["page.reset-summary", {}, selection]);
+  assert.deepEqual(calls.filter(([name]) => name !== "page.reset-summary"), [
     ["page.reset-opportunity", {}, selection],
     ["page.reset-reconcile", {}, selection],
     ["page.reset-ack", {}, selection],
@@ -284,7 +327,7 @@ test("reset recovery confirmation blocks concurrent writes and disposal prevents
     call: async () => { calls++; return null; },
   }, () => new Promise(resolve => { confirm = resolve; }));
   await page.ready;
-  select(elements);
+  await select(elements);
   elements["reset-resolve"].dispatch("click");
   assert.equal(elements.account.disabled, true);
   elements["opportunity-resolve"].dispatch("click");
@@ -304,7 +347,7 @@ test("declined reset recovery and stale selected generations never dispatch", as
     call: async () => { calls++; return null; },
   }, () => false);
   await page.ready;
-  select(elements);
+  await select(elements);
   for (const name of ["reset-opportunity", "reset-reconcile", "reset-ack", "reset-resolve", "opportunity-resolve"]) {
     elements[name].dispatch("click");
     await tick();
@@ -326,7 +369,7 @@ test("invalid actions and stale generations do not silently retarget", async () 
     accounts: async () => values, call: async () => { calls++; return null; },
   });
   await page.ready;
-  select(elements);
+  await select(elements);
   elements["reset-window"].value = "DAY";
   elements.reset.dispatch("click");
   elements.plan.value = "invalid\n";
@@ -358,13 +401,13 @@ test("offers and explicit check-in retain one selected generation and confirmati
   const calls = [];
   let allow = false;
   const { page, elements } = fixture({
-    accounts: async () => [account],
+    accounts: async () => [account, { id: "other", generation: "2" }],
     call: async (...args) => { calls.push(args); return { outcome: "inactive" }; },
   }, () => allow);
   await page.ready;
   elements.checkin.dispatch("click");
   assert.equal(calls.length, 0);
-  select(elements);
+  await select(elements);
   elements.offers.dispatch("click");
   await tick();
   assert.deepEqual(calls, [["page.billing-offers", {}, {
@@ -391,7 +434,7 @@ test("unknown check-in clears authority and never repeats the write", async () =
     call: async () => { calls++; throw new Error("check-in uncertain"); },
   });
   await page.ready;
-  select(elements);
+  await select(elements);
   elements.checkin.dispatch("click");
   await tick();
   assert.equal(calls, 1);
@@ -400,5 +443,99 @@ test("unknown check-in clears authority and never repeats the write", async () =
   elements.checkin.dispatch("click");
   await tick();
   assert.equal(calls, 1);
+  page.dispose();
+});
+
+test("sole account loads unexpired reset inventory and confirmed spend refreshes it", async () => {
+  const calls = [], confirmations = [];
+  const now = Date.now();
+  let available = summary({ five: [now - 1000, now + 86_400_000, now + 172_800_000], week: [now + 300_000] });
+  const { page, elements } = fixture({
+    accounts: async () => [account],
+    call: async (...args) => {
+      calls.push(args);
+      available = summary({ five: [now + 86_400_000] });
+      return { outcome: "confirmed" };
+    },
+  }, (message) => { confirmations.push(message); return true; }, async (...args) => {
+    calls.push(args);
+    return available;
+  });
+  await page.ready;
+  assert.equal(elements.account.value, account.id);
+  assert.match(elements["reset-five-hour"].textContent, /^2\. Действуют до:\n.+\n.+$/u);
+  assert.match(elements["reset-week"].textContent, /^1\. Действуют до:\n.+$/u);
+  assert.equal(confirmations.length, 0);
+  assert.deepEqual(calls.map(([name]) => name), ["page.reset-summary"]);
+  elements["reset-window"].value = "WEEK";
+  elements["reset-window"].dispatch("change");
+  assert.equal(elements.reset.disabled, false);
+  elements.reset.dispatch("click");
+  await tick();
+  assert.deepEqual(calls.map(([name]) => name), ["page.reset-summary", "page.reset-use", "page.reset-summary"]);
+  const selection = { account: { id: account.id, expectedGeneration: account.generation } };
+  assert.deepEqual(calls[1], ["page.reset-use", { window: "WEEK" }, selection]);
+  assert.deepEqual(calls[2], ["page.reset-summary", {}, selection]);
+  assert.equal(confirmations.length, 1);
+  assert.match(confirmations[0], /недельного/u);
+  assert.match(elements["reset-five-hour"].textContent, /^1\./u);
+  assert.equal(elements["reset-week"].textContent, "0");
+  assert.equal(elements.reset.disabled, true);
+  assert.match(elements.output.textContent, /confirmed/u);
+  page.dispose();
+});
+
+test("selection refreshes inventory and spending fails closed on unavailable stock", async () => {
+  const other = { id: "other", generation: "2" };
+  const expires = Date.now() + 86_400_000;
+  const reads = [];
+  let result = summary({ writable: false, five: [expires] });
+  const { page, elements } = fixture({
+    accounts: async () => [account, other],
+    call: async () => assert.fail("spend must remain blocked"),
+  }, () => assert.fail("unavailable stock must not prompt"), async (_method, _params, scope) => {
+    reads.push(scope.account);
+    if (result instanceof Error) throw result;
+    return result;
+  });
+  await page.ready;
+  assert.deepEqual(reads, []);
+  elements["reset-window"].value = "FIVE_HOUR";
+  await select(elements);
+  assert.match(elements["reset-five-hour"].textContent, /^1\./u);
+  assert.match(elements["reset-inventory-status"].textContent, /просмотра/u);
+  assert.equal(elements.reset.disabled, true);
+  elements.reset.dispatch("click");
+
+  result = summary({ pending: true, five: [expires] });
+  elements.account.value = other.id;
+  elements.account.dispatch("change");
+  await tick();
+  assert.deepEqual(reads, [
+    { id: account.id, expectedGeneration: account.generation },
+    { id: other.id, expectedGeneration: other.generation },
+  ]);
+  assert.match(elements["reset-inventory-status"].textContent, /сверка/u);
+  assert.equal(elements.reset.disabled, true);
+  elements.reset.dispatch("click");
+
+  for (const invalid of [new Error("failed"), summary({ five: ["invalid"] })]) {
+    result = invalid;
+    elements.resets.dispatch("click");
+    await tick();
+    assert.equal(elements["reset-five-hour"].textContent, "—");
+    assert.equal(elements["reset-week"].textContent, "—");
+    assert.match(elements["reset-inventory-status"].textContent, /Не удалось/u);
+    assert.equal(elements.reset.disabled, true);
+    elements.reset.dispatch("click");
+  }
+
+  result = summary({ five: [Date.now() - 1000] });
+  elements.resets.dispatch("click");
+  await tick();
+  assert.equal(elements["reset-five-hour"].textContent, "0");
+  assert.equal(elements["reset-week"].textContent, "0");
+  assert.equal(elements.reset.disabled, true);
+  elements.reset.dispatch("click");
   page.dispose();
 });

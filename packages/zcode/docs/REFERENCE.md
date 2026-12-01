@@ -6,7 +6,7 @@ commands and layout are in [../README.md](../README.md). Source-level names
 elsewhere in the reference are relative to `src/` unless stated otherwise.
 
 External native Go module for `TransmuteLabs/magpie-sdk-plugin-protocol-zcode`.
-The ordinary **0.16.6** package includes provider, controller, owned agent
+The ordinary **0.16.7** package includes provider, controller, owned agent
 and UI in one native installation. It uses the shared SDK **1.20**
 contract and native ABI **1**, and imports only public SDK packages.
 The SDK owns registration and C glue. No community plugin or Bun worker
@@ -461,9 +461,18 @@ Control actions are declared `module-rpc` actions:
 - `billing.status`, `billing.claim`: plan baseline, verified policy,
   cross-selection fence and observation after lost replies. Observed
   entitlement does not prove this claim caused it.
-- `reset.status`, `reset.use`, `reset.opportunity`, `reset.ack`,
+- `reset.status`, `reset.summary`, `reset.use`, `reset.opportunity`, `reset.ack`,
   `reset.resolve`: exact reset windows, durable keys, high-water
   reconciliation, cooldowns and explicit uncertainty acknowledgment.
+
+Settings → Plugins → ZCode account controls shows the available five-hour
+and weekly resets with their expiry dates. It loads the only saved account
+automatically or reads the selected account when there are several. The
+redacted `reset.summary` can read with no controller directory configured,
+and reports `writable:false` in that case. Spending requires the configured
+private controller, an unexpired reset of the chosen type, the same account
+generation and explicit confirmation. The panel refreshes inventory after
+the attempt.
 
 All writes require a fresh `Scope.Operation` intent ID; retries of that
 intent retain its ID. Credentials come only from selected `Frame.Auth`.

@@ -37,6 +37,7 @@ test("actual compiled app uses an HTML dialog through the public browser bridge"
   const source = process.env.ZCODE_PAGE_BUILD_DIR;
   const ids = ["account", "reload", "plan", "reset-window", "status", "output",
     "executions", "billing", "resets", "offers", "checkin", "claim", "reset",
+    "reset-inventory-status", "reset-five-hour", "reset-week",
     "reset-opportunity", "reset-reconcile", "reset-ack", "reset-resolve", "opportunity-resolve",
     "confirm-dialog", "confirm-text", "confirm-cancel", "confirm-accept",
     "native-session", "native-command", "native-model", "native-reasoning", "native-text", "native-run", "native-stop", "native-status"];
@@ -61,6 +62,10 @@ test("actual compiled app uses an HTML dialog through the public browser bridge"
       backend: {
         accounts: async () => [{ id: "fixture", generation: "9007199254740993" }],
         call: async (...args) => {
+          if (args[0] === "page.reset-summary") {
+            return { writable: true, pending: false,
+              status: { available_five_hour_resets: [], available_week_resets: [] } };
+          }
           calls.push(args);
           if (args[0] === "page.native-run") {
             return new Promise((resolve) => { finishNative = resolve; });
@@ -77,8 +82,7 @@ test("actual compiled app uses an HTML dialog through the public browser bridge"
     assert.equal(document.documentElement.dataset.theme, "dark");
     callbacks.theme({ dark: false });
     assert.equal(document.documentElement.dataset.theme, "light");
-    elements.account.value = "fixture";
-    elements.account.dispatch("change");
+    assert.equal(elements.account.value, "fixture");
     elements.plan.value = "declared-plan";
     elements.claim.dispatch("click");
     assert.equal(elements["confirm-dialog"].open, true);

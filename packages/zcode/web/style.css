@@ -21,6 +21,11 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: .
 .hint { color: var(--muted); font-size: 13px; margin-top: 12px; }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
 .actions input, .actions select, .actions button { display: block; width: 100%; margin-bottom: 10px; }
+.reset-inventory { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 16px; }
+.reset-inventory > div { border: 1px solid var(--line); border-radius: 7px; padding: 10px 12px; }
+.reset-inventory dt { font-weight: 600; }
+.reset-inventory dd { margin: 4px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+#reset-inventory-status:empty { display: none; }
 #status { color: var(--muted); overflow-wrap: anywhere; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 440px; overflow: auto; padding: 15px; margin: 0; background: var(--bg); border-radius: 7px; font-size: 12px; }
 dialog { max-width: min(520px, calc(100% - 32px)); border: 1px solid var(--line); border-radius: 12px; padding: 24px; background: var(--panel); color: var(--ink); overflow-wrap: anywhere; }

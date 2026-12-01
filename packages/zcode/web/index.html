@@ -24,13 +24,19 @@
       <div class="row">
         <button id="executions" type="button" disabled>Исполнения</button>
         <button id="billing" type="button" disabled>Состояние планов</button>
-        <button id="resets" type="button" disabled>Доступные сбросы</button>
+        <button id="resets" type="button" disabled>Обновить сбросы</button>
         <button id="offers" type="button" disabled>Доступные предложения</button>
       </div>
     </section>
     <section aria-labelledby="actions-heading">
       <h2 id="actions-heading">Действия</h2>
       <p class="hint">Сначала проверьте состояние. Каждое действие требует подтверждения и автоматически не повторяется.</p>
+      <h3>Доступные сбросы</h3>
+      <p id="reset-inventory-status" class="hint" role="status">Выберите счёт, чтобы проверить доступные сбросы.</p>
+      <dl class="reset-inventory" aria-live="polite">
+        <div><dt>Пятичасовые</dt><dd id="reset-five-hour">—</dd></div>
+        <div><dt>Недельные</dt><dd id="reset-week">—</dd></div>
+      </dl>
       <p><button id="checkin" type="button" disabled>Check-in: запросить доступные подарки</button></p>
       <div class="actions">
         <div>
