@@ -1,6 +1,6 @@
 # Current Devin provider comparison
 
-The default native `devin-inbound` 0.8.11 package is self-contained. It
+The default native `devin-inbound` 0.8.12 package is self-contained. It
 owns account auth, catalog, quota, Chat/Messages execution, paired native
 ingress and the Devin agent/bootstrap surface. No community plugin, Bun,
 Node module or separately installed Devin CLI supplies its provider hooks.

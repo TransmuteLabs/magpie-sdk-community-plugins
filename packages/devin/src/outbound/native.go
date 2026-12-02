@@ -68,7 +68,7 @@ func (client *Client) Native(ctx context.Context, credentials Credentials, paylo
 		if errors.As(selectedTransport.Cause, &transportError) && transportError.Timeout() {
 			code = "deadline_exceeded"
 		}
-		return empty, &Error{Operation: "native", Status: nativeStatus(code), Code: code, Outcome: "uncertain", BeforeHeaders: true, cause: err}
+		return empty, &Error{Operation: "native", Status: nativeStatus(code), Code: code, Outcome: "uncertain", cause: err}
 	}
 	response.Body = &quietBody{ReadCloser: response.Body, cancel: cancelRead, timer: client.quietTimer}
 	defer response.Body.Close()

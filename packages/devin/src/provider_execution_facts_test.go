@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	codec "github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/codec"
@@ -181,18 +182,21 @@ func TestNativeRemoteErrorDiagnosticKeepsOnlyAllowlistedCode(t *testing.T) {
 	}
 }
 
-type inferenceTimeoutTransport struct{ sends atomic.Int32 }
+type failingInferenceTransport struct {
+	sends atomic.Int32
+	err   error
+}
 
-func (transport *inferenceTimeoutTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+func (transport *failingInferenceTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	transport.sends.Add(1)
 	_, _ = io.Copy(io.Discard, request.Body)
 	_ = request.Body.Close()
-	return nil, context.DeadlineExceeded
+	return nil, transport.err
 }
 
-func TestNativeInferenceTimeoutPublishesNothingAndReleasesBridge(t *testing.T) {
+func nativeTransportRequest(t *testing.T, transport *failingInferenceTransport, grant bool) (*sdkPeer, sdk.ExecuteRequest) {
+	t.Helper()
 	const origin = "http://127.0.0.1:1"
-	transport := &inferenceTimeoutTransport{}
 	module, err := NewAgent(ModuleOptions{Server: origin, HTTPFactory: func(string) (http.RoundTripper, func(), error) {
 		return transport, nil, nil
 	}})
@@ -206,17 +210,22 @@ func TestNativeInferenceTimeoutPublishesNothingAndReleasesBridge(t *testing.T) {
 	payload := nativeFields(nativeText(21, "fixture-model"),
 		nativeText(3, string(nativeFields(nativeNumber(2, 1), nativeText(3, "hello")))))
 	frame, _ := peer.call(t, sdk.MethodInboundDecode, sdk.NativeRequest{
-		ID: "devin", ResponseID: "inference-timeout", Headers: chatHeaders(), Body: nativeFrame(0, payload),
+		ID: "devin", ResponseID: t.Name(), Headers: chatHeaders(), Body: nativeFrame(0, payload),
 	})
 	var decoded sdk.DecodedRequest
 	if frame.Error != nil || json.Unmarshal(frame.Result, &decoded) != nil {
 		t.Fatal("decode paired request", frame.Error)
 	}
-	defer peer.call(t, sdk.MethodInboundResponse, sdk.ResponseEvent{
-		ID: "devin", ResponseID: "inference-timeout", Action: sdk.ResponseFinish,
+	return peer, fixtureExecute(decoded.Body, sdk.ExecuteOptions{
+		CallerID: "caller-one", Native: decoded.Metadata, InferenceHandoff: grant,
 	})
-	request := fixtureExecute(decoded.Body, sdk.ExecuteOptions{
-		CallerID: "caller-one", Native: decoded.Metadata, FreeInferenceHandoff: true,
+}
+
+func TestNativeInferenceTimeoutPublishesNothingAndReleasesBridge(t *testing.T) {
+	transport := &failingInferenceTransport{err: context.DeadlineExceeded}
+	peer, request := nativeTransportRequest(t, transport, true)
+	defer peer.call(t, sdk.MethodInboundResponse, sdk.ResponseEvent{
+		ID: "devin", ResponseID: t.Name(), Action: sdk.ResponseFinish,
 	})
 	result, events := peer.call(t, sdk.MethodProviderExecute, request)
 	if result.Error == nil || result.Error.Code != sdk.InferenceHandoffCode || result.Error.Outcome != "uncertain" ||
@@ -226,6 +235,50 @@ func TestNativeInferenceTimeoutPublishesNothingAndReleasesBridge(t *testing.T) {
 	result, events = peer.call(t, sdk.MethodProviderExecute, request)
 	if result.Error == nil || result.Error.Code != sdk.InferenceHandoffCode || len(events) != 0 || transport.sends.Load() != 2 {
 		t.Fatalf("bridge could not be reacquired: error=%v sends=%d", result.Error, transport.sends.Load())
+	}
+}
+
+func TestNativeBridgeTransportFailureKeepsConnectCode(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		err   error
+		grant bool
+		code  string
+	}{
+		{"refused_with_grant", syscall.ECONNREFUSED, true, "unavailable"},
+		{"timeout_without_grant", context.DeadlineExceeded, false, "deadline_exceeded"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &failingInferenceTransport{err: test.err}
+			peer, request := nativeTransportRequest(t, transport, test.grant)
+			result, events := peer.call(t, sdk.MethodProviderExecute, request)
+			if result.Error == nil || result.Error.Code != test.code || result.Error.Outcome != "uncertain" || transport.sends.Load() != 1 {
+				t.Fatalf("unexpected provider result: error=%v sends=%d", result.Error, transport.sends.Load())
+			}
+			wakeup := correctionData(t, events)
+			if string(wakeup) != nativeWakeup {
+				t.Fatalf("unexpected native wakeup: %q", wakeup)
+			}
+			var reply nativeResult
+			for _, event := range []sdk.ResponseEvent{
+				{Action: sdk.ResponseWrite, Body: wakeup}, {Action: sdk.ResponseFinish},
+			} {
+				event.ID, event.ResponseID = "devin", t.Name()
+				written, frames := peer.call(t, sdk.MethodInboundResponse, event)
+				if written.Error != nil {
+					t.Fatal(written.Error)
+				}
+				reply.events(t, frames)
+			}
+			reader := bytes.NewReader(reply.body)
+			flags, payload, err := codec.ReadConnectFrame(reader, false)
+			if reply.status != http.StatusOK || err != nil || flags != 2 || reader.Len() != 0 {
+				t.Fatalf("expected one Connect terminal, status=%d body=%q err=%v", reply.status, reply.body, err)
+			}
+			if failure := codec.ParseResponseFailure(payload, true); failure == nil || !failure.Complete || failure.Code != test.code {
+				t.Fatalf("expected Connect code %q, got %s", test.code, payload)
+			}
+		})
 	}
 }
 

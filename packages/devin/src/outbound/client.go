@@ -48,14 +48,13 @@ func (credentials Credentials) Due(now time.Time) bool {
 }
 
 type Error struct {
-	Operation     string
-	Status        int
-	Code          string
-	Outcome       string
-	Facts         *sdk.RequestFailureFacts
-	NoEffect      bool
-	BeforeHeaders bool
-	cause         error
+	Operation string
+	Status    int
+	Code      string
+	Outcome   string
+	Facts     *sdk.RequestFailureFacts
+	NoEffect  bool
+	cause     error
 }
 
 func (err *Error) Error() string {
@@ -330,7 +329,10 @@ func (client *Client) complete(ctx context.Context, credentials Credentials, enc
 	defer cancelRead(nil)
 	response, err := client.http.Do(request.WithContext(readCtx))
 	if err != nil {
-		return empty, &Error{Operation: "chat", Outcome: "uncertain", cause: ctx.Err()}
+		if failure := readFailure(ctx, readCtx, "chat"); failure != nil {
+			return empty, failure
+		}
+		return empty, &Error{Operation: "chat", Outcome: "uncertain", cause: err}
 	}
 	response.Body = &quietBody{ReadCloser: response.Body, cancel: cancelRead, timer: client.quietTimer}
 	defer response.Body.Close()

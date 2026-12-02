@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	codec "github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/codec"
+	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
 func TestNativeClientRequiresAcceptanceAndReplacesIncomingAuthority(t *testing.T) {
@@ -72,13 +73,15 @@ func TestNativeClientPreservesTerminalRefusalButNeverRetriesIt(t *testing.T) {
 }
 
 func TestNativeTransportFailurePreservesCauseAndResponseBoundary(t *testing.T) {
+	marked := sdk.MarkInferenceTransportTimeout(t.Context(), nil, context.DeadlineExceeded)
 	for _, test := range []struct {
 		name   string
 		err    error
 		code   string
 		marked bool
 	}{
-		{"selected transport", &TransportError{Cause: context.DeadlineExceeded}, "deadline_exceeded", true},
+		{"selected transport", &TransportError{Cause: marked}, "deadline_exceeded", true},
+		{"selected without SDK mark", &TransportError{Cause: context.DeadlineExceeded}, "deadline_exceeded", false},
 		{"host or factory", context.DeadlineExceeded, "", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -94,7 +97,8 @@ func TestNativeTransportFailurePreservesCauseAndResponseBoundary(t *testing.T) {
 					return nil
 				})
 			var failure *Error
-			if !errors.As(err, &failure) || failure.BeforeHeaders != test.marked || failure.Code != test.code ||
+			handoff := sdk.InferenceTransportHandoff(t.Context(), sdk.ExecuteOptions{InferenceHandoff: true}, err)
+			if !errors.As(err, &failure) || failure.Code != test.code || (handoff != nil) != test.marked ||
 				failure.Outcome != "uncertain" || failure.NoEffect || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("missing native transport failure facts: %+v", failure)
 			}

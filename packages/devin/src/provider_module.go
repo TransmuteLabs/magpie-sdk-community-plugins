@@ -181,7 +181,7 @@ func (transport sdkTransport) RoundTrip(request *http.Request) (*http.Response, 
 	response, err := client.RoundTrip(request)
 	if err != nil {
 		dispose()
-		return nil, &outbound.TransportError{Cause: err}
+		return nil, &outbound.TransportError{Cause: sdk.MarkInferenceTransportTimeout(request.Context(), response, err)}
 	}
 	response.Body = &sdkBody{ReadCloser: response.Body, dispose: dispose}
 	return response, nil

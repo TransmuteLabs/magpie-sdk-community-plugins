@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "id": "devin-inbound",
-  "version": "0.8.11",
+  "version": "0.8.12",
   "runtime": "native",
   "entry": "plugin.so",
   "contract": {
     "version": {"major": 1, "minor": 16},
-    "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "request-inference-handoff", "provider-signin", "provider-saved-signin", "final-retry-settings"]
+    "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy", "request-inference-transport-handoff", "provider-signin", "provider-saved-signin", "final-retry-settings"]
   },
   "compatibility": {
     "hostAPI": "^1.16",

@@ -608,7 +608,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(manifest["contract"]["capabilities"], [
             "inbound-codec", "outbound-executor", "account-auth", "model-discovery",
             "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy",
-            "request-inference-handoff", "provider-signin", "provider-saved-signin", "final-retry-settings",
+            "request-inference-transport-handoff", "provider-signin", "provider-saved-signin", "final-retry-settings",
         ])
         self.assertEqual([agent["id"] for agent in manifest["agents"]], ["devin-native"])
         self.assertEqual(manifest["providers"][0]["protocols"], ["chat", "anthropic"])
