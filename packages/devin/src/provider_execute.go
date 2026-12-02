@@ -288,7 +288,8 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 		if err != nil {
 			return nil, &sdk.Error{Code: "invalid_params", Message: "Invalid native output limit", Outcome: "not-started"}
 		}
-		nativeModel, err := owner.resolveModel(ctx, client, credentials, state, request.Model, "")
+		nativeModel, mayHandoff, err := owner.resolveModel(ctx, client, credentials, state, request.Model, "",
+			state.inferenceHandoff && options.FreeInferenceHandoff)
 		if err != nil {
 			return nil, moduleFailure(err, "not-started")
 		}
@@ -308,9 +309,15 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 			}
 		}
 		sentModel = nativeModel
-		releaseOnReturn = nil // Only a verified no-effect refusal may reopen the bridge after dispatch.
-		summary, err = owner.executeNative(ctx, call, stream, client, credentials, request, options, bridge, payload, nativeModel, writer, accept, note)
+		releaseOnReturn = nil // Reopening after dispatch requires a final refusal or a negotiated handoff.
+		summary, err = owner.executeNative(ctx, call, stream, client, credentials, request, options, bridge, payload, nativeModel, writer, accept, note, mayHandoff)
 		if err != nil {
+			var handoff *sdk.Error
+			if errors.As(err, &handoff) && handoff.Code == sdk.InferenceHandoffCode {
+				phase = "native.transport"
+				bridge.releaseClaim()
+				return nil, handoff
+			}
 			if result, final := refused(err); final {
 				bridge.releaseClaim()
 				return result, nil
@@ -503,7 +510,9 @@ const nativeWakeup = "data: {\"id\":\"devin-native\",\"choices\":[{\"index\":0,\
 
 func (owner *providerOwner) executeNative(ctx context.Context, call sdk.Call, stream *sdk.Stream, client *outbound.Client,
 	credentials outbound.Credentials, request sdk.ExecuteRequest, options sdk.ExecuteOptions, bridge *nativeBridge,
-	payload []byte, nativeModel string, writer *eventWriter, accept func(context.Context) error, note func(codec.NativeSummary) error) (codec.NativeSummary, error) {
+	payload []byte, nativeModel string, writer *eventWriter, accept func(context.Context) error, note func(codec.NativeSummary) error,
+	inferenceHandoff bool,
+) (codec.NativeSummary, error) {
 	collector := originCollector{}
 	terminal := false
 	explicitStop := false
@@ -561,8 +570,13 @@ func (owner *providerOwner) executeNative(ctx context.Context, call sdk.Call, st
 		observeNativeLimitRefusal(ctx, stream, err)
 	}
 	var refusal *outbound.Error
-	if err != nil && errors.As(err, &refusal) && refusal.NoEffect && refusal.Facts != nil && refusal.Facts.Complete && writer.status == 0 {
-		return summary, err
+	if errors.As(err, &refusal) && writer.status == 0 {
+		if inferenceHandoff && refusal.BeforeHeaders && refusal.Code == "deadline_exceeded" {
+			return summary, &sdk.Error{Code: sdk.InferenceHandoffCode, Outcome: "uncertain", Message: "Devin inference timed out before response headers"}
+		}
+		if refusal.NoEffect && refusal.Facts != nil && refusal.Facts.Complete {
+			return summary, err
+		}
 	}
 	if err != nil && !terminal && ctx.Err() == nil {
 		code := "internal"

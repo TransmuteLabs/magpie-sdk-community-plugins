@@ -334,8 +334,8 @@ class Gateway:
         if self.log:
             self.log.close()
 
-    def connect(self, path, body, *, key=CALLER_KEY, headers=None, method="POST", catalog=False):
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+    def connect(self, path, body, *, key=CALLER_KEY, headers=None, method="POST", catalog=False, timeout=10):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         request_headers = {"Content-Type": "application/proto" if catalog else "application/connect+proto",
                            "Connect-Protocol-Version": "1", "User-Agent": "magpie-devin-http-e2e"}
         if key is not None:

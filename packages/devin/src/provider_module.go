@@ -39,6 +39,7 @@ type providerState struct {
 	instance         string
 	bridges          *bridgeStore
 	agentAssignments bool
+	inferenceHandoff bool
 	cacheTasks       bool
 	richQuota        bool
 	modelSelections  modelSelectionIndex
@@ -180,7 +181,7 @@ func (transport sdkTransport) RoundTrip(request *http.Request) (*http.Response, 
 	response, err := client.RoundTrip(request)
 	if err != nil {
 		dispose()
-		return nil, err
+		return nil, &outbound.TransportError{Cause: err}
 	}
 	response.Body = &sdkBody{ReadCloser: response.Body, dispose: dispose}
 	return response, nil

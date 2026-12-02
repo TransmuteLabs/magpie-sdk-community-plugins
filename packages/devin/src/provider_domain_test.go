@@ -92,6 +92,45 @@ func TestProviderDomainCatalogProjectsFamiliesEffortsFastAliasesAndFreeScope(t *
 	}
 }
 
+func TestNativeHandoffUsesResolvedAccountModelPrice(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		catalog     []byte
+		wantModel   string
+		wantHandoff bool
+	}{
+		{name: "free native UID", catalog: domainCatalog(), wantModel: "swe-2-high", wantHandoff: true},
+		{name: "alias now points to paid UID", catalog: nativeText(1, string(nativeFields(
+			nativeText(1, "swe-2-high"), nativeText(22, "swe-2-high"), nativeNumber(18, 32768),
+			nativeText(23, string(nativeText(23, "swe-2"))),
+		))), wantModel: "swe-2-high"},
+		{name: "selected model missing"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.URL.Path != outbound.ModelsPath {
+					t.Error("model resolution reached a different operation")
+					writer.WriteHeader(http.StatusNotFound)
+					return
+				}
+				writer.Header().Set("Content-Type", "application/proto")
+				writer.Write(test.catalog)
+			}))
+			t.Cleanup(server.Close)
+			client, err := outbound.New(server.URL, server.Client(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := &providerOwner{}
+			model, handoff, err := owner.resolveModel(t.Context(), client, outbound.Credentials{Key: "test-key"},
+				&providerState{}, "swe", "", true)
+			if model != test.wantModel || handoff != test.wantHandoff || (err != nil) != (test.wantModel == "") {
+				t.Fatalf("model=%q handoff=%v err=%v", model, handoff, err)
+			}
+		})
+	}
+}
+
 func TestProviderDomainSelectionUsesCurrentAccountVariantsAndKeepsConcreteUIDs(t *testing.T) {
 	const plainTurns = `[{"role":"user","content":"hello"}]`
 	const effortTurns = `[{"role":"system","content":[],"output_config":{"effort":"max"}},

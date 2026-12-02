@@ -4,10 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 
 	codec "github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/codec"
 )
+
+// TransportError marks a failure from the selected transport, after the host
+// authorized network access and the transport was constructed.
+type TransportError struct{ Cause error }
+
+func (*TransportError) Error() string     { return "Devin HTTP transport failed" }
+func (err *TransportError) Unwrap() error { return err.Cause }
 
 func (client *Client) Native(ctx context.Context, credentials Credentials, payload []byte, model string,
 	accept func(context.Context) error, emit func(codec.NativeFrame) error,
@@ -48,7 +56,19 @@ func (client *Client) Native(ctx context.Context, credentials Credentials, paylo
 	defer cancelRead(nil)
 	response, err := client.http.Do(request.WithContext(readCtx))
 	if err != nil {
-		return empty, &Error{Operation: "native", Outcome: "uncertain", cause: ctx.Err()}
+		if failure := readFailure(ctx, readCtx, "native"); failure != nil {
+			return empty, failure
+		}
+		var selectedTransport *TransportError
+		if !errors.As(err, &selectedTransport) {
+			return empty, &Error{Operation: "native", Outcome: "uncertain", cause: err}
+		}
+		code := "unavailable"
+		var transportError net.Error
+		if errors.As(selectedTransport.Cause, &transportError) && transportError.Timeout() {
+			code = "deadline_exceeded"
+		}
+		return empty, &Error{Operation: "native", Status: nativeStatus(code), Code: code, Outcome: "uncertain", BeforeHeaders: true, cause: err}
 	}
 	response.Body = &quietBody{ReadCloser: response.Body, cancel: cancelRead, timer: client.quietTimer}
 	defer response.Body.Close()

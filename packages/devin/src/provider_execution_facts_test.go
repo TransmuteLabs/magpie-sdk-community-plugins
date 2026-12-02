@@ -2,9 +2,11 @@ package devin
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -176,6 +178,54 @@ func TestNativeRemoteErrorDiagnosticKeepsOnlyAllowlistedCode(t *testing.T) {
 				t.Fatal("remote terminal lost its sanitized refusal evidence", refusal)
 			}
 		})
+	}
+}
+
+type inferenceTimeoutTransport struct{ sends atomic.Int32 }
+
+func (transport *inferenceTimeoutTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	transport.sends.Add(1)
+	_, _ = io.Copy(io.Discard, request.Body)
+	_ = request.Body.Close()
+	return nil, context.DeadlineExceeded
+}
+
+func TestNativeInferenceTimeoutPublishesNothingAndReleasesBridge(t *testing.T) {
+	const origin = "http://127.0.0.1:1"
+	transport := &inferenceTimeoutTransport{}
+	module, err := NewAgent(ModuleOptions{Server: origin, HTTPFactory: func(string) (http.RoundTripper, func(), error) {
+		return transport, nil, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := startSDKPeer(t, module)
+	store := &stateFixture{rows: map[string]sdk.StateValue{}}
+	peer.host = store.host
+	selectAccount(peer, origin)
+	payload := nativeFields(nativeText(21, "fixture-model"),
+		nativeText(3, string(nativeFields(nativeNumber(2, 1), nativeText(3, "hello")))))
+	frame, _ := peer.call(t, sdk.MethodInboundDecode, sdk.NativeRequest{
+		ID: "devin", ResponseID: "inference-timeout", Headers: chatHeaders(), Body: nativeFrame(0, payload),
+	})
+	var decoded sdk.DecodedRequest
+	if frame.Error != nil || json.Unmarshal(frame.Result, &decoded) != nil {
+		t.Fatal("decode paired request", frame.Error)
+	}
+	defer peer.call(t, sdk.MethodInboundResponse, sdk.ResponseEvent{
+		ID: "devin", ResponseID: "inference-timeout", Action: sdk.ResponseFinish,
+	})
+	request := fixtureExecute(decoded.Body, sdk.ExecuteOptions{
+		CallerID: "caller-one", Native: decoded.Metadata, FreeInferenceHandoff: true,
+	})
+	result, events := peer.call(t, sdk.MethodProviderExecute, request)
+	if result.Error == nil || result.Error.Code != sdk.InferenceHandoffCode || result.Error.Outcome != "uncertain" ||
+		len(events) != 0 || transport.sends.Load() != 1 {
+		t.Fatalf("first attempt escaped to the caller or replayed: error=%v events=%d sends=%d", result.Error, len(events), transport.sends.Load())
+	}
+	result, events = peer.call(t, sdk.MethodProviderExecute, request)
+	if result.Error == nil || result.Error.Code != sdk.InferenceHandoffCode || len(events) != 0 || transport.sends.Load() != 2 {
+		t.Fatalf("bridge could not be reacquired: error=%v sends=%d", result.Error, transport.sends.Load())
 	}
 }
 

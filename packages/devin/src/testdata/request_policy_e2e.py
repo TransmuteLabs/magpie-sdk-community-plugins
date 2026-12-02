@@ -98,7 +98,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.sends.append({"account": key, "model": model, "at": time.monotonic()})
             scenario = self.server.scenario
             refusal = None
-            if scenario == "short-wait" or scenario in PLUGIN_RETRY_OPTIONS:
+            if scenario == "transport-timeout":
+                if key == KEYS[0]:
+                    self.connection.settimeout(45)
+                    require(self.connection.recv(1) == b"", "timed-out upstream was reused")
+                    return
+            elif scenario == "short-wait" or scenario in PLUGIN_RETRY_OPTIONS:
                 if key == KEYS[0] and count == 1:
                     refusal = end_error("resource_exhausted", FREE_MESSAGE + "1 seconds")
             elif scenario in ("request-terminal", "static-auth"):
@@ -166,6 +171,9 @@ def run(magpie, distribution, artifacts, scenario, protocol):
                 policy["maxTotalRetries"] = 1
             if scenario == "zero-budget":
                 policy["maxTotalRetries"] = 0
+            if scenario == "transport-timeout":
+                require(protocol == "native", "transport handoff requires the native bridge")
+                policy["maxElapsedMs"] = 45000
             if scenario == "short-wait" or scenario in PLUGIN_RETRY_OPTIONS:
                 policy.update(shortWaitMs=2000, maxDelayMs=2000)
             if scenario == "plugin-host-stricter":
@@ -191,6 +199,10 @@ def run(magpie, distribution, artifacts, scenario, protocol):
             order = accounts[:1] if scenario in ("short-wait", "zero-short-wait", "spent-paid", "plugin-no-sibling") else accounts
             gateway.command("provider", "set", PROVIDER, "routing=order")
             gateway.command("provider", "pool", PROVIDER, "--accounts", ",".join(item["id"] for item in order))
+            if scenario == "transport-timeout":
+                gateway.command("provider", "refresh", PROVIDER)
+                gateway.command("group", "add", "policy-timeout", "models=" + PROVIDER + "/" + FREE,
+                                "routing=order", "stays=off")
             if scenario == "spent-paid":
                 gateway.command("provider", "account-cap", PROVIDER, accounts[0]["id"], "90")
             usage = gateway.usage(accounts[0]["id"])
@@ -203,10 +215,11 @@ def run(magpie, distribution, artifacts, scenario, protocol):
             gateway.start()
 
             def ask(model=FREE):
-                full = PROVIDER + "/" + model
+                full = "group/policy-timeout" if scenario == "transport-timeout" else PROVIDER + "/" + model
                 if protocol == "native":
                     extra = number_field(20, 1)
-                    return gateway.request(SERVICE + "GetChatMessage", chat("policy current request", full, extra=extra))
+                    return gateway.request(SERVICE + "GetChatMessage", chat("policy current request", full, extra=extra),
+                                           timeout=45 if scenario == "transport-timeout" else 10)
                 path = "/v1/messages" if protocol == "anthropic" else "/v1/chat/completions"
                 body = json.dumps({"model": full, "max_tokens": 16, "messages": [{"role": "user", "content": "policy current request"}]}).encode()
                 return gateway.request(path, body, headers={"Content-Type": "application/json"})
@@ -219,7 +232,9 @@ def run(magpie, distribution, artifacts, scenario, protocol):
             labels = [item["account"] for item in sends]
             expected = list(KEYS)
             want = 200
-            if scenario in ("budget",):
+            if scenario == "transport-timeout":
+                expected = list(KEYS[:2])
+            elif scenario in ("budget",):
                 expected, want = list(KEYS[:2]), 429
             elif scenario in ("zero-budget", "zero-short-wait"):
                 expected, want = list(KEYS[:1]), 429
@@ -247,7 +262,11 @@ def run(magpie, distribution, artifacts, scenario, protocol):
             else:
                 require(status == want, "ordinary host status mismatch: " + repr((status, want, body.decode(errors="replace"))))
             require(labels == expected, "ordinary account order/root budget/replay fence mismatch: " + repr(labels))
-            require(elapsed < 8, "long reset started a blocking sleep")
+            if scenario == "transport-timeout":
+                require(elapsed >= 29 and b"error" not in body,
+                        "the client did not receive only the recovered native reply")
+            else:
+                require(elapsed < 8, "long reset started a blocking sleep")
             if scenario == "all-long":
                 require(int(headers.get("Retry-After", "0")) >= 7190, "two-hour reset was shortened in the final refusal")
             if want == 200:
@@ -271,6 +290,8 @@ def run(magpie, distribution, artifacts, scenario, protocol):
                             [(KEYS[0], FREE), (KEYS[0], OTHER_FREE)], "paid/free cap changed the actual dispatches")
             gateway.close()
             log = (artifacts / "gateway.log").read_text()
+            if scenario == "transport-timeout":
+                require('reason="unpublished-inference-timeout"' in log, "native timeout skipped the group policy")
             if protocol == "native" and scenario == "prior-output":
                 require("code=devin.execute.refusal.after_data phase=native.refusal_evidence status=200" in log,
                         "native response after output lost its no-replay diagnostic")

@@ -70,3 +70,34 @@ func TestNativeClientPreservesTerminalRefusalButNeverRetriesIt(t *testing.T) {
 		t.Fatal("terminal native refusal was lost or replayed", err)
 	}
 }
+
+func TestNativeTransportFailurePreservesCauseAndResponseBoundary(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		err    error
+		code   string
+		marked bool
+	}{
+		{"selected transport", &TransportError{Cause: context.DeadlineExceeded}, "deadline_exceeded", true},
+		{"host or factory", context.DeadlineExceeded, "", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, err := New("http://127.0.0.1:1", &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+				return nil, test.err
+			})}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Native(t.Context(), Credentials{Key: "selected"}, fieldText(21, "model"), "model",
+				func(context.Context) error { return nil }, func(codec.NativeFrame) error {
+					t.Error("transport failure published a native frame")
+					return nil
+				})
+			var failure *Error
+			if !errors.As(err, &failure) || failure.BeforeHeaders != test.marked || failure.Code != test.code ||
+				failure.Outcome != "uncertain" || failure.NoEffect || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("missing native transport failure facts: %+v", failure)
+			}
+		})
+	}
+}

@@ -50,9 +50,17 @@ Cache-task acceptance is unchanged. The host's durable dispatched/uncertain
 fence protects cancellation, crashes and lost callback acknowledgements.
 
 For native passthrough, the complete first error terminal is held until this
-decision. Only a valid final refusal releases that invocation's bridge claim
-for the host's next attempt; prior frames/output never release it. The next
-attempt still resolves selected credentials and checks signed-history origins.
+decision. A valid final refusal releases that invocation's bridge claim for
+the host's next attempt. The next attempt resolves selected credentials and
+checks signed-history origins.
+
+A timeout in the selected native HTTP transport before response headers
+releases the bridge without publishing a native terminal or SDK response
+event. When the host sets `freeInferenceHandoff`, Devin also checks any
+concrete UID resolved from an account catalog before reporting
+`inference_unpublished_timeout`. The operation stays uncertain in the
+host journal. The host can select another eligible account within the
+request budget. Each selection checks signed-history origins again.
 No successful origin receipt, paid cache successor, new tool/media operation or
 module-owned retry loop is created by a refusal.
 

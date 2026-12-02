@@ -2,6 +2,7 @@ package devin
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	codec "github.com/TransmuteLabs/magpie-sdk-plugin-protocol-devin/codec"
@@ -42,25 +43,27 @@ func (index *modelSelectionIndex) needsCatalog(model, effort string) bool {
 }
 
 func (owner *providerOwner) resolveModel(ctx context.Context, client *outbound.Client, credentials outbound.Credentials,
-	state *providerState, model, effort string) (string, error) {
+	state *providerState, model, effort string, checkedFree bool) (string, bool, error) {
 	if !state.modelSelections.needsCatalog(model, effort) {
-		return model, nil
+		return model, checkedFree, nil
 	}
 	models, err := client.Models(ctx, credentials)
 	if err != nil {
-		return "", moduleFailure(err, "not-started")
+		return "", false, moduleFailure(err, "not-started")
 	}
 	state.modelSelections.remember(codec.ProjectNativeModels(models))
 	selected, err := codec.ResolveNativeModel(models, model, effort)
 	if err != nil {
-		return "", &outbound.Error{Operation: "models", Code: "invalid_params", Outcome: "not-started"}
+		return "", false, &outbound.Error{Operation: "models", Code: "invalid_params", Outcome: "not-started"}
 	}
-	return selected, nil
+	return selected, checkedFree && slices.ContainsFunc(models, func(candidate codec.NativeModel) bool {
+		return candidate.UID == selected && candidate.Free
+	}), nil
 }
 
 func (owner *providerOwner) resolveEncodedModel(ctx context.Context, client *outbound.Client, credentials outbound.Credentials,
 	state *providerState, encoded codec.EncodedChat) (codec.EncodedChat, error) {
-	model, err := owner.resolveModel(ctx, client, credentials, state, encoded.Model, encoded.Effort)
+	model, _, err := owner.resolveModel(ctx, client, credentials, state, encoded.Model, encoded.Effort, false)
 	if err != nil {
 		return codec.EncodedChat{}, moduleFailure(err, "not-started")
 	}

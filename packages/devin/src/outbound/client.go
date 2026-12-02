@@ -48,13 +48,14 @@ func (credentials Credentials) Due(now time.Time) bool {
 }
 
 type Error struct {
-	Operation string
-	Status    int
-	Code      string
-	Outcome   string
-	Facts     *sdk.RequestFailureFacts
-	NoEffect  bool
-	cause     error
+	Operation     string
+	Status        int
+	Code          string
+	Outcome       string
+	Facts         *sdk.RequestFailureFacts
+	NoEffect      bool
+	BeforeHeaders bool
+	cause         error
 }
 
 func (err *Error) Error() string {

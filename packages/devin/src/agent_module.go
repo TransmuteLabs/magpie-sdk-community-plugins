@@ -160,6 +160,7 @@ func newAgentManifest(options ModuleOptions, manifest sdk.Manifest) (sdk.Module,
 				return sdk.ModuleReady{}, dispose, agentFailure("Missing Devin agent provider state")
 			}
 			state.agentAssignments = true
+			state.inferenceHandoff = manifest.Contract.Has(sdk.RequestInferenceHandoff)
 			state.richQuota = true
 			_, state.cacheTasks = manifest.AccountTask(ProviderID, cacheTaskID)
 		}
