@@ -8,30 +8,16 @@
 </head>
 <body>
   <main>
-    <header>
-      <p class="eyebrow">ZCode</p>
-      <h1>Управление счётом</h1>
-      <p>Проверяйте исполнения, планы и доступные сбросы выбранного счёта.</p>
-    </header>
-    <section aria-labelledby="account-heading">
-      <h2 id="account-heading">Счёт</h2>
+    <section aria-labelledby="reset-heading">
       <label for="account">Сохранённый счёт</label>
       <div class="row">
         <select id="account"><option value="">Загрузка…</option></select>
         <button id="reload" type="button">Обновить список</button>
       </div>
-      <p class="hint">Если авторизация счёта изменилась, выберите его заново.</p>
-      <div class="row">
-        <button id="executions" type="button" disabled>Исполнения</button>
-        <button id="billing" type="button" disabled>Состояние планов</button>
+      <div class="row reset-heading">
+        <h2 id="reset-heading">Доступные сбросы</h2>
         <button id="resets" type="button" disabled>Обновить сбросы</button>
-        <button id="offers" type="button" disabled>Доступные предложения</button>
       </div>
-    </section>
-    <section aria-labelledby="actions-heading">
-      <h2 id="actions-heading">Действия</h2>
-      <p class="hint">Сначала проверьте состояние. Каждое действие требует подтверждения и автоматически не повторяется.</p>
-      <h3>Доступные сбросы</h3>
       <p id="reset-inventory-status" class="hint" role="status">Выберите счёт, чтобы проверить доступные сбросы.</p>
       <dl class="reset-inventory" aria-live="polite">
         <div><dt>Пятичасовые</dt><dd id="reset-five-hour">—</dd></div>
@@ -49,9 +35,9 @@
         </fieldset>
         <button id="policy-save" type="button" disabled>Сохранить настройки сбросов</button>
       </fieldset>
-      <p><button id="checkin" type="button" disabled>Check-in: запросить доступные подарки</button></p>
-      <div class="actions">
-        <div>
+      <details>
+        <summary>Потратить сброс вручную</summary>
+        <div class="row">
           <label for="reset-window">Окно лимита</label>
           <select id="reset-window" disabled>
             <option value="FIVE_HOUR">Пятичасовое</option>
@@ -59,12 +45,7 @@
           </select>
           <button id="reset" type="button" disabled>Потратить сброс</button>
         </div>
-        <div>
-          <label for="plan">ID плана</label>
-          <input id="plan" type="text" maxlength="128" autocomplete="off" placeholder="ID из состояния планов" disabled>
-          <button id="claim" type="button" disabled>Запросить план</button>
-        </div>
-      </div>
+      </details>
       <details>
         <summary>История сбросов и неподтверждённые действия</summary>
         <p class="hint">Сверка читает историю и не тратит сброс повторно. Неизвестный результат сохраняется после перезапуска и смены авторизации. Снимайте блокировку только после проверки счёта: действие на стороне сервиса могло завершиться.</p>
@@ -79,8 +60,23 @@
         </div>
       </details>
     </section>
-    <section aria-labelledby="native-heading">
-      <h2 id="native-heading">Foreground CLI-сессия</h2>
+    <p id="status" role="status" aria-live="polite">Загрузка счетов…</p>
+    <details>
+      <summary>Планы и исполнения</summary>
+      <div class="row">
+        <button id="executions" type="button" disabled>Исполнения</button>
+        <button id="billing" type="button" disabled>Состояние планов</button>
+        <button id="offers" type="button" disabled>Доступные предложения</button>
+        <button id="checkin" type="button" disabled>Check-in: запросить доступные подарки</button>
+      </div>
+      <div class="row">
+        <label for="plan">ID плана</label>
+        <input id="plan" type="text" maxlength="128" autocomplete="off" placeholder="ID из состояния планов" disabled>
+        <button id="claim" type="button" disabled>Запросить план</button>
+      </div>
+    </details>
+    <details class="native">
+      <summary>Foreground CLI-сессия</summary>
       <p class="hint">Подключите профиль ZCode CLI и настройте рабочее пространство модуля. Запускается отдельный CLI-процесс; подключение к уже открытому desktop-сеансу не поддерживается.</p>
       <label for="native-session">Точный ID CLI-сессии</label>
       <input id="native-session" maxlength="256" autocomplete="off" disabled>
@@ -98,12 +94,11 @@
         <button id="native-stop" type="button" disabled>Остановить текущую команду</button>
       </div>
       <p id="native-status" role="status" aria-live="polite">Повторная отправка неизвестного результата заблокирована.</p>
-    </section>
-    <section aria-labelledby="result-heading">
-      <h2 id="result-heading">Результат</h2>
-      <p id="status" role="status" aria-live="polite">Загрузка счетов…</p>
+    </details>
+    <details id="result">
+      <summary>Результат</summary>
       <pre id="output" tabindex="0" aria-label="Данные выбранного счёта">Пока нет данных.</pre>
-    </section>
+    </details>
   </main>
   <dialog id="confirm-dialog" aria-labelledby="confirm-heading">
     <h2 id="confirm-heading">Подтвердите действие</h2>

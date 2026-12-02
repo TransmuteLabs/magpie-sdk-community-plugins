@@ -1,6 +1,6 @@
 {
   "name": "magpie-zcode-control",
-  "version": "0.16.8",
+  "version": "0.16.9",
   "private": true,
   "type": "module",
   "magpie": {
@@ -8,10 +8,15 @@
     "icon": "zcode",
     "panels": [
       {
-        "slot": "settings",
-        "title": "ZCode account controls",
+        "slot": "provider",
+        "providers": ["zcode"],
+        "title": "ZCode quota resets",
         "titles": {
-          "ru": "Управление счетами ZCode"
+          "de": "ZCode-Kontingent zurücksetzen",
+          "ja": "ZCode の利用枠リセット",
+          "ru": "Сбросы лимитов ZCode",
+          "zh": "ZCode 配额重置",
+          "zh-TW": "ZCode 配額重設"
         },
         "file": "web/index.html"
       }

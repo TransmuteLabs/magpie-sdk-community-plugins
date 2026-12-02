@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import hashlib
 import http.cookiejar
@@ -7,7 +8,6 @@ import os
 from pathlib import Path
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -18,7 +18,13 @@ import zipfile
 
 def main():
     source = Path(__file__).resolve().parents[1] / "src"
-    host = str(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("host", type=Path)
+    parser.add_argument("--browser", choices=("chromium", "webkit", "both"))
+    parser.add_argument("--node-path")
+    parser.add_argument("--browser-path")
+    args = parser.parse_args()
+    host = str(args.host.resolve())
     guard = threading.Lock()
     observed = {"profiles": [], "resets": 0, "claims": 0, "feeds": 0, "mints": 0,
                 "opportunities": 0, "acks": 0, "unread": True, "errors": []}
@@ -65,11 +71,12 @@ def main():
                     "action": {"type": "claim_zcode_plan", "args": {"plan_id": "checkin-plan"}},
                 }]}})
             elif self.path == "/api/v1/coding-plan/reset/status":
-                if self.headers.get("X-Bigmodel-Authorization") != "business-a":
+                expected = {"user-a": "business-a", "user-b": "business-b"}
+                if user not in expected or self.headers.get("X-Bigmodel-Authorization") != expected[user]:
                     with guard:
                         observed["errors"].append("reset selected business channel")
                 self.reply({"code": 0, "data": {
-                    "available_five_hour_resets": [{"expire_at": expiry * 1000}],
+                    "available_five_hour_resets": [{"expire_at": expiry * 1000}] if user == "user-a" else [],
                     "available_week_resets": [], "has_unread_history": observed["unread"],
                     "latest_five_hour_reset_history": None, "latest_week_reset_history": None,
                 }})
@@ -150,6 +157,14 @@ def main():
                 archive.extractall(distribution)
             manifest = json.loads((distribution / "magpie-plugin.json").read_bytes())
             assert manifest["contract"]["version"]["minor"] == 20
+            metadata = json.loads((distribution / manifest["window"]["metadata"]).read_bytes())
+            panels = metadata["magpie"]["panels"]
+            assert panels and (panels[0]["slot"], panels[0].get("providers")) == ("provider", ["zcode"]), (
+                "ZCode window:panel:0 must target the zcode provider editor", panels)
+            assert manifest["version"] == metadata["version"]
+            for action in ("reset.summary", "reset.policy", "reset.use"):
+                binding, = [b for b in manifest["bindings"] if b["id"] == "page." + action.replace(".", "-")]
+                assert (binding["from"], binding["provider"], binding["action"]) == ("window:panel:0", "zcode", action)
             fields = ",".join(name + ":" + json.dumps(origin + path) for name, path in {
                 "Zai": "/zai", "BigModel": "/bigmodel", "Start": "/start",
                 "ZaiQuota": "/quota", "BigModelQuota": "/quota", "LegacyBigModelQuota": "/quota",
@@ -242,14 +257,19 @@ def main():
                         raise AssertionError("isolated web host failed to start")
                     time.sleep(0.1)
             pages = json.loads(request("/api/plugin-panels")[0])
-            page = next(value for value in pages if value["name"] == "zcode" and value["slot"] == "settings")
+            # Synthetic SDK installation has no Community subscription ownership transfer.
+            public_id = "extension-" + hashlib.sha256(b"zcode\0zcode").hexdigest()[:24]
+            panel_key = "extension-" + b"zcode".hex() + "-0"
+            page, = [value for value in pages if value["name"] == "zcode" and value["key"] == panel_key]
+            assert (page["slot"], page.get("providers")) == ("provider", [public_id]), (
+                "host must map the SDK panel to the installed provider row", page)
             base = page["url"].removesuffix("index.html")
             for relative in ("index.html", "app.bundle.js", "app.js", "page.js", "control.js", "sdk-ui.js", "style.css"):
                 content, headers = request(base + relative)
                 if relative != "index.html":
                     assert content == (distribution / "web" / relative).read_bytes()
                 else:
-                    assert "Управление счётом".encode() in content
+                    assert b'id="reset-heading"' in content and b'id="policy-save"' in content
                     assert b'<script src="./app.bundle.js"' not in content
                     assert b"<script>globalThis.__magpieInlined=1;" in content
                     assert b'type="module"' not in content
@@ -261,7 +281,8 @@ def main():
             names = {identity: f"user-{suffix} · ZCode zai individual" for identity, suffix in zip(identities, ("a", "b"), strict=True)}
             assert all(value["name"] == names[value["id"]] and value["generation"] == "1" and
                        set(value) <= {"id", "name", "generation", "expiresAt"} for value in summaries)
-            assert not data_dir.exists(), "safe account discovery started vendor state"
+            with guard:
+                assert observed["resets"] == observed["claims"] == observed["opportunities"] == 0
 
             def call(binding, identity=identities[0], generation="1", input=None, intent="", succeeds=True):
                 return request("/api/plugin-pages/call", {
@@ -273,6 +294,29 @@ def main():
                 assert json.loads(call("page.execution-list", identity=identity)) == []
             assert set(observed["profiles"]) == {"user-a", "user-b"}
             call("page.billing-status")
+            assert public_id in {p["id"] for p in json.loads(request("/api/providers")[0])["providers"]}
+            off = {"whenNeeded": False, "beforeExpiry": False}
+            defaults = {"fiveHour": off, "weekly": off}
+            policy = {"fiveHour": {"whenNeeded": True, "beforeExpiry": False},
+                      "weekly": {"whenNeeded": False, "beforeExpiry": True}}
+            for i, identity in enumerate(identities):
+                summary = json.loads(call("page.reset-summary", identity=identity))
+                assert summary["writable"] and summary["automation"] == defaults, summary
+                assert summary["status"]["available_five_hour_resets"] == ([{"expire_at": expiry * 1000}] if i == 0 else [])
+                assert summary["status"]["available_week_resets"] == []
+            assert json.loads(call("page.reset-policy", input=policy, intent="frame:policy-a")) == policy
+            assert json.loads(call("page.reset-summary"))["automation"] == policy
+            assert json.loads(call("page.reset-summary", identity=identities[1]))["automation"] == defaults
+            if args.browser:
+                browser_env = env.copy()
+                if args.node_path:
+                    browser_env["NODE_PATH"] = args.node_path
+                if args.browser_path:
+                    browser_env["PLAYWRIGHT_BROWSERS_PATH"] = args.browser_path
+                subprocess.run(["node", str(Path(__file__).with_name("ui_provider_panel.cjs")), args.browser,
+                                web_origin, public_id, panel_key, *identities], env=browser_env, check=True, timeout=120)
+            assert json.loads(call("page.reset-policy", input=defaults, intent="frame:policy-off")) == defaults
+            assert observed["resets"] == 0
             call("page.reset-status")
             call("page.reset-use", input={"window": "FIVE_HOUR"}, intent="frame:reset-one", succeeds=False)
             for identity, input in ((identities[0], {"window": "FIVE_HOUR"}),
@@ -344,6 +388,7 @@ def main():
             print(json.dumps({
                 "passed": True, "hostSHA256": hashlib.sha256(Path(host).read_bytes()).hexdigest(),
                 "minimumHostAPI": "1.20", "actualNativePageRoutes": True,
+                "providerPanelMappingAndSelectedResetPolicy": True, "providerEditorBrowser": args.browser,
                 "checkedStaticAssets": True, "sanitizedAccountEnumeration": True,
                 "twoSelectedAccountsReachedNativeProfile": True,
                 "uncertainResetNotReplayedOrRetargeted": True, "claimDispatchedOnce": True,

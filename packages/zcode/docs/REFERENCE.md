@@ -6,7 +6,7 @@ commands and layout are in [../README.md](../README.md). Source-level names
 elsewhere in the reference are relative to `src/` unless stated otherwise.
 
 External native Go module for `TransmuteLabs/magpie-sdk-plugin-protocol-zcode`.
-The ordinary **0.16.8** package includes provider, controller, owned agent
+The ordinary **0.16.9** package includes provider, controller, owned agent
 and UI in one native installation. It uses the shared SDK **1.20**
 contract and native ABI **1**, and imports only public SDK packages.
 The SDK owns registration and C glue. No community plugin or Bun worker
@@ -33,7 +33,7 @@ The source-proven completion in [MODULE-COMPLETION-PLAN.md](history/MODULE-COMPL
 uses effective SDK model metadata for the native profile, including routing
 groups, reasoning defaults and later catalog changes. Matching generated
 fields can change; manual rules and user overrides survive repeated syncs.
-The Settings panel exposes reset journal status, history reconciliation, opportunity
+The provider panel exposes reset journal status, history reconciliation, opportunity
 requests, history acknowledgment and separately confirmed uncertainty
 recovery. Reconciliation and recovery never repeat the original vendor
 mutation. Unknown opportunity replies retain debt; only the exact official
@@ -465,7 +465,7 @@ Control actions are declared `module-rpc` actions:
   `reset.resolve`: exact reset windows, durable keys, high-water
   reconciliation, cooldowns and explicit uncertainty acknowledgment.
 
-Settings → Plugins → ZCode account controls shows the available five-hour
+Providers → ZCode native → ZCode quota resets shows the available five-hour
 and weekly resets with their expiry dates. It loads the only saved account
 automatically or reads the selected account when there are several. The
 redacted `reset.summary` can read with no controller directory configured,
@@ -639,9 +639,9 @@ model aliases and Library; no actual ZCode client startup or browser rendering
 is claimed. See [AGENT-EVIDENCE.md](history/AGENT-EVIDENCE.md) and
 [ONE-BUNDLE-AUDIT.md](ONE-BUNDLE-AUDIT.md).
 
-## Settings panel and subscription sign-in
+## Provider panel and subscription sign-in
 
-The ordinary full package includes the TS/HTML/CSS Settings panel. It discovers saved
+The ordinary full package includes the TS/HTML/CSS provider panel. It discovers saved
 account summaries through the host, requires explicit selection and keeps
 the exact string generation. The host's fixed binding owns provider
 `zcode`; no client provider, free-form scope or credentials are accepted.
@@ -659,7 +659,7 @@ reselection, late reads cannot overwrite a write, and uncertain actions
 are never automatically repeated.
 
 Configure the private `dataDir` separately before using native controls.
-Providers → Add → Subscriptions owns sign-in and selected reauthorization. Providers also owns selected sign-out. The Settings panel retains the account selector and financial, recovery and foreground controls.
+Providers → Add → Subscriptions owns sign-in and selected reauthorization. Providers also owns selected sign-out. The provider panel retains the account selector and financial, recovery and foreground controls.
 
 The full bundle requires `provider-saved-signin` for its `saved-signin`
 method. Magpie uses this method only for local saved-account import. The

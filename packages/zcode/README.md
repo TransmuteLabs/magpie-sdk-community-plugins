@@ -1,8 +1,9 @@
 # ZCode
 
-One native package with the ZCode provider, controller, agent profile, a Settings
-control panel and rooted CLI history. The default artifact is **0.16.8**,
-public SDK minimum **1.20**, native ABI **1**. SQLite and runtime behavior are
+One native package with the ZCode provider, controller, agent profile, a provider
+control panel and rooted CLI history. The default artifact is **0.16.9**,
+public SDK minimum **1.20**, native ABI **1**. Open **Providers → ZCode native**
+to see available quota resets and set automatic use for each reset type. SQLite and runtime behavior are
 preserved from the independently reviewed standalone source. The provider
 sends Messages directly to Z.AI; it does not launch ZCode Desktop or CLI.
 The SDK prepares the Messages body for the selected ZCode model, including the
@@ -52,7 +53,7 @@ Eligible saved subscriptions move through Magpie's `auth import` and
 subscriptions stay with Community until a separately authorized replacement
 is verified. A Desktop-follow record is not a standalone credential and
 cannot produce a transfer ticket.
-[Saved sign-in reference](docs/REFERENCE.md#settings-panel-and-subscription-sign-in)
+[Saved sign-in reference](docs/REFERENCE.md#provider-panel-and-subscription-sign-in)
 
 The host owns ordinary Messages transport retry admission, bounded waits and
 sibling selection. The adapter supplies actual bounded response facts and
@@ -61,7 +62,7 @@ polling and durable financial journals retain their existing owners.
 [Policy plan](docs/REQUEST-POLICY-PLAN.md) records scope and verification.
 
 The full package also adopts existing API1.10 source resume and foreground
-AgentProcess control. Its Settings panel exposes one confirmed CLI input and a matching
+AgentProcess control. Its provider panel exposes one confirmed CLI input and a matching
 stop through selected-account bindings. Workspace configuration, durable
 uncertainty and synthetic verification limits are in
 [Native foreground](docs/NATIVE-FOREGROUND.md). This starts an owned CLI child;

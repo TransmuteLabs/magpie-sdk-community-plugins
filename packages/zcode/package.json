@@ -1,6 +1,6 @@
 {
   "name": "zcode",
-  "version": "0.16.8",
+  "version": "0.16.9",
   "description": "ZCode native protocol, provider, agent, and interface",
   "private": true
 }
