@@ -1,5 +1,17 @@
 # CommandCode source provenance
 
+## December 4 upstream references
+
+Community source checkout declares `0.1.29`.
+Command Code `0.1.10` uses the official CLI `1.94.0` version header for native
+`/alpha/generate` and System One. Both npm archives match their published
+integrity. The entry point and the nine selected native wire helpers match
+`1.93.4`. The reviewed generate and System One paths retain their routes,
+request contracts and response handling. Existing loopback HTTP tests check
+the header on both paths. The source comparison does not exercise the
+published CLI or live account behavior.
+Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
+
 Command Code `0.1.8` imports the Community `0.1.24` API-key record
 (`key` and optional `metadata.userId`). Verification uses the existing
 read-only `/alpha/whoami` path. See `savedSignInReview` for the donor pin.

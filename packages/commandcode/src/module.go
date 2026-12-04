@@ -13,10 +13,10 @@ import (
 	"github.com/yetone/magpie/pkg/protocolext"
 )
 
-const Version = "0.1.9"
+const Version = "0.1.10"
 const ProviderID = "commandcode-native"
 const ModuleID = "protocol-commandcode"
-const cliVersion = "1.93.4"
+const cliVersion = "1.94.0"
 
 type Config struct {
 	APIURL           string `json:"apiURL,omitempty"`

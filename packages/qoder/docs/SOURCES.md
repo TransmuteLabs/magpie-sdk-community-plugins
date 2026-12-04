@@ -1,5 +1,10 @@
 # Qoder Package Sources
 
+## December 4 upstream references
+
+Community source checkout declares `0.2.90`.
+Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
+
 This standalone native Magpie SDK package is ported from the community OpenCode
 plugin donor without any runtime dependency on `@magpie-community/opencode-qoder-auth`:
 

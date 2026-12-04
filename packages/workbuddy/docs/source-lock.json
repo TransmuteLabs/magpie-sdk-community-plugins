@@ -1,5 +1,23 @@
 {
   "schema": 1,
+  "upstreamReferences20261204": {
+    "checkedAt": "2026-12-04",
+    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
+    "community": {
+      "repository": "https://github.com/magpie-community/plugins",
+      "ref": "refs/heads/main",
+      "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
+      "path": "packages/workbuddy",
+      "packageTree": "2cf04b8b9f55c012c651444d8b78ec396dd139f8",
+      "sourceVersion": "0.2.54",
+      "npmRelease": {
+        "package": "@magpie-community/opencode-workbuddy-auth",
+        "version": "0.2.54",
+        "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
+        "integrity": "sha512-K2a/0kKAKxI+tHcSLD3oT/oCpkGWkRe7A9diZlg2GjaWld+0wqRQx8KlCmTCuQeL6vgE0/FQoJIIW7hpdLgCPA=="
+      }
+    }
+  },
   "plugin": {
     "id": "workbuddy",
     "version": "0.1.2",

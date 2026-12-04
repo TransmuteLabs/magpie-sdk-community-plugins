@@ -1,5 +1,17 @@
 {
   "schema": 1,
+  "upstreamReferences20261204": {
+    "checkedAt": "2026-12-04",
+    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
+    "community": {
+      "repository": "https://github.com/magpie-community/plugins",
+      "ref": "refs/heads/main",
+      "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
+      "path": "packages/kimi-work",
+      "packageTree": "a4505f7b4d5ec047329d9f1b6b3f6f5fe947988f",
+      "sourceVersion": "0.1.18"
+    }
+  },
   "plugin": {
     "id": "kimi-work",
     "version": "0.1.1",

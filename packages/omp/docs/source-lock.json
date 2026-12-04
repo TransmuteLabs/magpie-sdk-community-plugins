@@ -1,5 +1,27 @@
 {
   "schema": 1,
+  "upstreamReferences20261204": {
+    "checkedAt": "2026-12-04",
+    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
+    "officialReleases": [
+      {
+        "repository": "https://github.com/can1357/oh-my-pi",
+        "tag": "v19.4.3",
+        "commit": "95ebe3e61da61c2d6e1bfaee8e95f604db5312f0"
+      },
+      {
+        "repository": "https://github.com/openai/codex",
+        "tag": "rust-v0.174.0",
+        "commit": "2d42293d1d32079068f1e4ed8aa70fdbf146ec01"
+      }
+    ],
+    "codexInfinitySource": {
+      "repository": "https://github.com/lee101/codex-infinity",
+      "ref": "refs/heads/main",
+      "commit": "d73f8f24e67b7e890aec4a1e6e5a5963101a4b25",
+      "tree": "486a31469c219e96f0b5d40b0bdc8ed82beb2f0d"
+    }
+  },
   "plugin": {"id": "omp-sessions", "version": "0.1.0", "sdkMinimum": "1.10", "nativeABI": 1},
   "codexRollbackFollowUp": {
     "source": "openai-codex",

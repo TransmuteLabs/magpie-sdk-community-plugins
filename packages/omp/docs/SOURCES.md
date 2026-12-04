@@ -1,5 +1,12 @@
 # OMP module source provenance
 
+## December 4 upstream references
+
+`can1357/oh-my-pi` published `v19.4.3` at `95ebe3e61da6`.
+`openai/codex` published `rust-v0.174.0` at `2d42293d1d32`.
+Codex Infinity `main` was `d73f8f24e67b`.
+Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
+
 Checked **2026-11-16** against the parent's fetched exact public refs using
 read-only `git show`/`git diff`, without changing donor checkouts or running a
 donor CLI. `source-lock.json` is the machine-readable companion. Local file references in the lock are relative to the package root; donor

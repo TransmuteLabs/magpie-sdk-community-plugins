@@ -1,5 +1,10 @@
 # OpenCode module source provenance
 
+## December 4 upstream references
+
+`anomalyco/opencode` published `v2.4.4` at `5b84793faccf`.
+Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
+
 OpenCode **0.8.6** uses public SDK API **1.12**, native ABI **1**, and the
 Magpie `sessions` panel slot. It retains the Providers sign-in and Sessions
 placement from 0.8.3. Zen service-key names include a short account
@@ -210,7 +215,7 @@ source or an automatic instruction to install another package.
 | Historical headless agent artifact | 0.3.0, SDK minimum 1.5 | Explicit `--compat-agent` build for compatibility/tests; not a second installation |
 | Historical provider-only artifact | 0.2.0, SDK minimum 1.3 | Archived `testdata/compat/provider-0.2.0.json`, explicit `--compat-provider`; keeps accepted four-model coverage |
 | Native vendor target | `anomalyco/opencode` `38bd73789a43bf043599d6196af96583228035d7`, package 2.3.0 | Fetched dev reference; native application schema, Console auth, history storage and literal skill/watch authority |
-| Latest stable official release | v2.3.0, `a6b15d33daf6ab7d35569f6d711fdb630b9f04e7` | Release tag is distinct from the existing post-release baseline checkout |
+| Stable official release at the previous comparison | v2.3.0, `a6b15d33daf6ab7d35569f6d711fdb630b9f04e7` | Release tag is distinct from the existing post-release baseline checkout |
 | Community behavioral donor | `magpie-community/plugins` `57d1cc6a9f49389d495ea9be8d986c70de7767bf`, `packages/zen-free` 0.1.27 | Leader-fetched reference, read-only Zen/tool/stream/environment helpers and fixtures; no runtime dependency |
 | Storage host proof source | Freeze tree `43b7e290d9c3370881780b23ad49222f5d27f44b` over `9e88f10982a1d66c1b402fba27caddda8ac4ac4e`, SDK 1.8 | Shared dirty source captured by the parent, not a storage implementation claimed at that commit |
 | Storage CLI follow-up | Four-file uncommitted overlay listed in `source-lock.json` `storageWork.hostFollowUp` | Actual root list/bind/unbind parity, scoped race4/4 and vet; separate from the original WAL/HTTP freeze and any final parent host pin |

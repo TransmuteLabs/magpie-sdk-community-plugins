@@ -1,5 +1,38 @@
 {
   "schema": 1,
+  "upstreamReferences20261204": {
+    "checkedAt": "2026-12-04",
+    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
+    "community": {
+      "repository": "https://github.com/magpie-community/plugins",
+      "ref": "refs/heads/main",
+      "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
+      "path": "packages/commandcode",
+      "packageTree": "93ea4709be010ae8bb7389ba6c037a54ff03bf1b",
+      "sourceVersion": "0.1.29",
+      "npmRelease": {
+        "package": "@magpie-community/opencode-commandcode-auth",
+        "version": "0.1.29",
+        "commit": "ce7f9626e8ee382a4ef46eb89ae11ce6e94c5398",
+        "integrity": "sha512-iw7SRQdhM9vr9MOL+qt1Alo+5ZUNlxA/urO4Uzwmaxgx0kwZaJG9SCPInxWu0Bon/brGabsOVF8C2Txl5a4E7A=="
+      }
+    },
+    "officialCLI": {
+      "registry": "https://registry.npmjs.org/command-code",
+      "version": "1.94.0",
+      "comparedVersion": "1.93.4",
+      "checkedSurfaces": ["native /alpha/generate", "System One /provider/v1/systemone"],
+      "cliVersionHeader": "1.94.0",
+      "artifactExecuted": false,
+      "archiveSHA1": "dd6c647de322d9a77ca45e2a35e3cc76a3786fc4",
+      "archiveSHA256": "3d81d2c407b81c1897e562c898cd2fb38eba4ca3c92131078348262091661005",
+      "integrity": "sha512-uIwXRKjkNoRt/zHymJ7fK9iGx/NWijfqNo/ZBIaLcFXBsHCVZu3OLYa1FxvGZ3rPonV3lpZGg51oRRuT2e7nUg==",
+      "files": {
+        "dist/cli.mjs": "d8ee4b31e7ac4cb1c60fb621420e2cb46d7c994263c2ab5e7e53ae0202200b2b",
+        "dist/index.mjs": "157feefa0140e78f060ef2c1f9c50d10de702196ea229dc73db6bbcc39a0bcbb"
+      }
+    }
+  },
   "referenceReview20261126": {
     "checkedAt": "2026-11-26",
     "communityVersion": "0.1.24",
@@ -165,7 +198,7 @@
   },
   "plugin": {
     "id": "protocol-commandcode",
-    "version": "0.1.9",
+    "version": "0.1.10",
     "sdkMinimum": "1.12",
     "requiredCapabilities": ["provider-signin", "provider-saved-signin"],
     "nativeABI": 1

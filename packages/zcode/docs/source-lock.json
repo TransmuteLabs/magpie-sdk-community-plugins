@@ -1,5 +1,42 @@
 {
   "schema": 1,
+  "upstreamReferences20261204": {
+    "checkedAt": "2026-12-04",
+    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
+    "community": {
+      "repository": "https://github.com/magpie-community/plugins",
+      "ref": "refs/heads/main",
+      "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
+      "path": "packages/zcode",
+      "packageTree": "c0dcb2a81af835d005ce4f5c7b42336d7370b906",
+      "sourceVersion": "0.1.77",
+      "npmRelease": {
+        "package": "@magpie-community/opencode-zcode-auth",
+        "version": "0.1.77",
+        "commit": "2414f1b8d32ad9bb567fbf1a8b8915e7423b2aa8",
+        "integrity": "sha512-qhIwkRG5iECuQ9Mr+9S5j0jT2eyEkbDdHkU+uGw2RLM4DKgHtbicTVAcM0OzavQzLOcFw91b6JSO85K2l2fUpw=="
+      }
+    },
+    "officialReleases": [
+      {
+        "repository": "https://github.com/zai-org/ZCode",
+        "tag": "v4.0.0",
+        "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+        "artifactBuildCommit": "6d86cdaa161f70573e88ce1ad2d15ea767167285"
+      }
+    ],
+    "officialDesktopRelease": {
+      "version": "4.1.2",
+      "installPage": "https://zcode.z.ai/en/docs/install",
+      "localMacOSApp": {
+        "CFBundleVersion": "4.1.2.11125",
+        "buildCommitId": "1452eca4",
+        "buildMetadata": "Contents/Resources/app.asar/out/metadata/build-meta.json",
+        "teamIdentifier": "8A5X4JJ39T",
+        "codeDirectorySHA256": "9b068e2882a78eb0bfe7ff29e189da2b854e549b29443304871e783acba7551f"
+      }
+    }
+  },
   "plugin": {
     "id": "zcode",
     "version": "0.16.9",

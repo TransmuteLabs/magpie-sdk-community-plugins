@@ -1,5 +1,12 @@
 # Source provenance
 
+## December 4 upstream references
+
+Community source checkout declares `0.2.12`.
+`MiniMax-AI/minimax-code` published `v0.7.2` at `c6c7f28e7392`.
+The published tag and the previous source pin have the same `packages/oauth-core` tree.
+Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
+
 MiniMax `0.1.3` imports the private OAuth record that Community `0.2.10`
 passes to Magpie: `access`, `refresh`, millisecond `expires`, `uid`, and an
 optional vendor-verified `realUserID`. A legacy `uid` can be an `account_id`

@@ -1,5 +1,13 @@
 # Source provenance and compatibility
 
+## December 4 upstream references
+
+Community source checkout declares `0.1.77`.
+The [GitHub latest release](https://github.com/zai-org/ZCode/releases/tag/v4.0.0) is `v4.0.0` at `a4b4445141eb`.
+The [official desktop install page](https://zcode.z.ai/en/docs/install) lists `4.1.2` as latest.
+The verified macOS app records build `4.1.2.11125` and the short build commit ID `1452eca4` in its bundled metadata.
+Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
+
 Machine-readable provenance is [source-lock.json](source-lock.json).
 Refs name exact commits; the verification host additionally pins its
 committed tree. Source repositories remain

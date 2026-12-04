@@ -1,5 +1,17 @@
 {
   "schema": 1,
+  "upstreamReferences20261204": {
+    "checkedAt": "2026-12-04",
+    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
+    "community": {
+      "repository": "https://github.com/magpie-community/plugins",
+      "ref": "refs/heads/main",
+      "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
+      "path": "packages/codearts",
+      "packageTree": "8c5c0b268fd648f255694efc1108d13a276c471c",
+      "sourceVersion": "0.3.33"
+    }
+  },
   "plugin": {
     "id": "codearts",
     "version": "0.1.1",

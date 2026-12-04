@@ -1,5 +1,30 @@
 {
   "schema": 1,
+  "upstreamReferences20261204": {
+    "checkedAt": "2026-12-04",
+    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
+    "community": {
+      "repository": "https://github.com/magpie-community/plugins",
+      "ref": "refs/heads/main",
+      "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
+      "path": "packages/devin",
+      "packageTree": "6d10fe77972c2ed679e9ad531186d4c13496a9ee",
+      "sourceVersion": "0.1.52",
+      "npmRelease": {
+        "package": "@magpie-community/opencode-devin-auth",
+        "version": "0.1.52",
+        "commit": "2b8f2043c0df4e0e1a82934a088968ee8d371137",
+        "integrity": "sha512-XYv9sqjDtwMTaDZth1x6GWHm6suRHv2CqMg6r+veDYHodfteiOAU0ibAIcA3vEvTHg09KySMg52fj7bCePodtA=="
+      }
+    },
+    "officialCLI": {
+      "changelog": "https://docs.devin.ai/cli/changelog/stable",
+      "version": "3000.16.16",
+      "publishedAt": "2026-12-03",
+      "previousRelease": "3000.16.11",
+      "resumeFixtureVersion": "3000.15.14"
+    }
+  },
   "standaloneCLI": {
     "version": "3000.15.14",
     "commit": "cfa79668e1a5e000e036cea74fc23449b0aedec3",

@@ -1,5 +1,10 @@
 # Source provenance
 
+## December 4 upstream references
+
+Community source checkout declares `0.3.33`.
+Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
+
 This package is a Go port of `packages/codearts` version `0.3.22` from
 `magpie-community/plugins`, pinned at local `HEAD`
 `964674642899f4827ed3d38e4a91fdc344e6448c` (incorporating verified C33 benefit

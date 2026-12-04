@@ -1,5 +1,16 @@
 {
   "schema": 1,
+  "upstreamReferences20261204": {
+    "checkedAt": "2026-12-04",
+    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
+    "officialReleases": [
+      {
+        "repository": "https://github.com/anomalyco/opencode",
+        "tag": "v2.4.4",
+        "commit": "5b84793faccfc258d866080ae3d9bdc3586c6ae9"
+      }
+    ]
+  },
   "goWorkspaceCatalog20261123": {
     "checkedAt": "2026-11-23",
     "commit": "011f9043e8a90dc9a1ac42fb1181486dd4d13b71",

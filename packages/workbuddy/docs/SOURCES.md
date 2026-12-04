@@ -1,5 +1,10 @@
 # WorkBuddy Native SDK Plugin Sources
 
+## December 4 upstream references
+
+Community source checkout declares `0.2.54`.
+Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
+
 - **Package**: `packages/workbuddy`
 - **Module ID**: `workbuddy`
 - **Providers**: `workbuddy` (China, `copilot.tencent.com`), `workbuddy-ai` (International, `www.workbuddy.ai`)

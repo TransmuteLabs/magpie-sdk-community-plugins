@@ -1,5 +1,23 @@
 {
   "schema": 1,
+  "upstreamReferences20261204": {
+    "checkedAt": "2026-12-04",
+    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
+    "community": {
+      "repository": "https://github.com/magpie-community/plugins",
+      "ref": "refs/heads/main",
+      "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
+      "path": "packages/qoder",
+      "packageTree": "9ec0b76cb2ad0c5bd30a48cb9ef7a457bf1e7fba",
+      "sourceVersion": "0.2.90",
+      "npmRelease": {
+        "package": "@magpie-community/opencode-qoder-auth",
+        "version": "0.2.90",
+        "commit": "5b0315af11f8b1ce4634af682c1ab569b7ed9621",
+        "integrity": "sha512-Uv/DbPsGZo2q9WMd7JB6na0Pljrw3GEV974toqMj47jxANLW4t27JEt9I8siEMFgECdmxQ4g1XJbjygrNq1rfQ=="
+      }
+    }
+  },
   "plugin": {
     "id": "qoder",
     "version": "0.1.0",
