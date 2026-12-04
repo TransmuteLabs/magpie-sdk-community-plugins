@@ -39,9 +39,16 @@
   },
   "plugin": {
     "id": "zcode",
-    "version": "0.16.9",
+    "version": "0.16.10",
     "sdkMinimum": "1.20",
     "nativeABI": 1
+  },
+  "startQueueDiagnostics": {
+    "repository": "https://github.com/magpie-community/plugins",
+    "commit": "34e9057c3c6c0ab44152b289364ca2e123c584f9",
+    "communityPackageVersion": "0.1.71",
+    "paths": ["packages/zcode/index.mjs", "packages/zcode/inflight.test.mjs"],
+    "applied": "Queue timeouts report reservation age, occupancy, remaining account narrowing and prior refusal on requeue."
   },
   "subscriptionsReview": {
     "communityRef": "836f2e4e4cd899318c422d67cc1b2b30baaf1e06",

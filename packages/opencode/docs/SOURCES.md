@@ -5,10 +5,16 @@
 `anomalyco/opencode` published `v2.4.4` at `5b84793faccf`.
 Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
 
-OpenCode **0.8.6** uses public SDK API **1.12**, native ABI **1**, and the
+OpenCode **0.8.7** applies the v2.4.4 inference header timeout policy
+from `7badd5f1ff81`. Go and Zen use ten minutes for models in Gemini
+or DeepSeek families and five minutes for other models. The catalog
+determines the family. The timeout covers response headers, and the
+request context still controls cancellation.
+
+OpenCode **0.8.7** uses public SDK API **1.12**, native ABI **1**, and the
 Magpie `sessions` panel slot. It retains the Providers sign-in and Sessions
 placement from 0.8.3. Zen service-key names include a short account
-fingerprint. The provider and agent protocol sources remain the same.
+fingerprint.
 `--compat-api8` builds the 0.8.1 window package at API **1.12**.
 
 ## November 23 Go workspace catalog

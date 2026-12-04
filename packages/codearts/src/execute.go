@@ -156,11 +156,15 @@ func emitJSONError(ctx context.Context, stream *sdk.Stream, opID string, status 
 	for k, v := range extra {
 		hdr.Set(k, v)
 	}
+	kind := "provider_error"
+	if code == "content_filter" {
+		kind = code
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"error": map[string]any{
 			"code":    code,
 			"message": message,
-			"type":    "provider_error",
+			"type":    kind,
 		},
 	})
 	if err := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: opID}); err != nil {
@@ -454,6 +458,11 @@ func (owner *module) executeCodeArts(ctx context.Context, call sdk.Call, stream 
 			mb := float64(len(bodyBytes)) / (1024 * 1024)
 			return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusRequestEntityTooLarge, errCode,
 				fmt.Sprintf("CodeArts 网关只接受 12 MB 以内的请求，这次请求有 %.1f MB（通常是对话里的图片）。请新开会话，或去掉较大的图片后再试", mb), nil)
+		}
+		if refusalCode := contentRefusalPattern.FindString(firstOf(errCode, errText)); refusalCode != "" {
+			message := firstOf(ErrorMessageOf(errText), "CodeArts refused the request's content")
+			return emitJSONError(ctx, stream, call.Scope.Operation, http.StatusBadRequest, "content_filter",
+				message+" ("+refusalCode+")", map[string]string{"X-Magpie-Sign-In": "kept"})
 		}
 		if resp.StatusCode == http.StatusUnauthorized || IsStaleCredential(errText) {
 			if !renewed {

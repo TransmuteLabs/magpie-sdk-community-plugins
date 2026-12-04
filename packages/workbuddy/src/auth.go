@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -833,7 +834,7 @@ func (owner *module) authStart(ctx context.Context, call sdk.Call, stream *sdk.S
 			site:     site,
 			method:   "browser",
 			state:    stateToken,
-			authURL:  parsedURL.String(),
+			pageHost: parsedURL.Host,
 			deadline: owner.nowMs() + owner.options.SignInWindow.Milliseconds(),
 		}
 		owner.mu.Unlock()
@@ -878,21 +879,44 @@ func (owner *module) authStart(ctx context.Context, call sdk.Call, stream *sdk.S
 	}
 }
 
-func (owner *module) pollOnce(ctx context.Context, stream *sdk.Stream, site Site, path string, headers map[string]string, retryCodes []int) (map[string]any, bool, error) {
-	data, err := owner.callAPI(ctx, stream, site, http.MethodGet, path, headers, nil)
-	if err != nil {
-		var wErr *wbError
-		if errors.As(err, &wErr) {
-			if slices.Contains(retryCodes, wErr.Code) || wErr.Status == http.StatusRequestTimeout || wErr.Status == http.StatusTooManyRequests {
-				return nil, true, nil
+func (owner *module) pollOnce(ctx context.Context, stream *sdk.Stream, flow *authFlow, path string, headers map[string]string, retryCodes []int) (map[string]any, bool, error) {
+	host := flow.site.Name
+	if endpoint, err := url.Parse(flow.site.Endpoint); err == nil && endpoint.Host != "" {
+		host = endpoint.Host
+	}
+	for missed := 0; ; {
+		left := time.Duration(flow.deadline-owner.nowMs()) * time.Millisecond
+		if left <= 0 && missed == 0 {
+			return nil, false, nil
+		}
+		if missed == 3 || left <= 0 {
+			return nil, false, fmt.Errorf("%s received no answer from %s on %d consecutive checks; check the connection and proxy, then sign in again", flow.site.Name, host, missed)
+		}
+		ask, cancel := context.WithTimeout(ctx, min(left, 15*time.Second))
+		data, err := owner.callAPI(ask, stream, flow.site, http.MethodGet, path, headers, nil)
+		cancel()
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		if err == nil {
+			return data, false, nil
+		}
+		var reply *wbError
+		if errors.As(err, &reply) && (slices.Contains(retryCodes, reply.Code) || reply.Status == http.StatusRequestTimeout || reply.Status == http.StatusTooManyRequests) {
+			return nil, true, nil
+		}
+		var unanswered unansweredHTTP
+		if !errors.As(err, &unanswered) {
+			return nil, false, err
+		}
+		missed++
+		if missed < 3 {
+			left = time.Duration(flow.deadline-owner.nowMs()) * time.Millisecond
+			if err := sleepCtx(ctx, min(owner.options.PollInterval, left)); err != nil {
+				return nil, false, err
 			}
 		}
-		return nil, false, err
 	}
-	if len(data) == 0 {
-		return nil, true, nil
-	}
-	return data, false, nil
 }
 
 func (owner *module) authFinish(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, error) {
@@ -921,17 +945,28 @@ func (owner *module) authFinish(ctx context.Context, call sdk.Call, stream *sdk.
 
 	switch flow.method {
 	case "browser":
-		if owner.nowMs() > flow.deadline {
+		if owner.nowMs() >= flow.deadline {
+			owner.mu.Lock()
+			checks := flow.tokenPending
+			owner.mu.Unlock()
 			deleteFlow()
+			if checks > 0 {
+				return nil, upstreamErr(fmt.Sprintf("%s answered that browser sign-in was pending (checks: %d). If the page already showed success, sign out on %s or use a private window and sign in again.", flow.site.Name, checks, flow.pageHost))
+			}
 			return nil, upstreamErr(fmt.Sprintf("%s sign-in timed out", flow.site.Name))
 		}
 		queryState := url.QueryEscape(flow.state)
-		tokenData, pending, err := owner.pollOnce(ctx, stream, flow.site, "/v2/plugin/auth/token?state="+queryState, nil, []int{11217})
+		tokenData, pending, err := owner.pollOnce(ctx, stream, flow, "/v2/plugin/auth/token?state="+queryState, nil, []int{11217})
 		if err != nil {
 			deleteFlow()
 			return nil, upstreamErr(err.Error())
 		}
 		if pending {
+			owner.mu.Lock()
+			flow.tokenPending++
+			owner.mu.Unlock()
+		}
+		if pending || len(tokenData) == 0 {
 			return sdk.AuthResult{Pending: true}, nil
 		}
 		if strField(tokenData, "accessToken") == "" {
@@ -941,11 +976,11 @@ func (owner *module) authFinish(ctx context.Context, call sdk.Call, stream *sdk.
 		acct := mergeToken(Credential{}, tokenData, owner.nowMs())
 		var who map[string]any
 		for {
-			if owner.nowMs() > flow.deadline {
+			if owner.nowMs() >= flow.deadline {
 				deleteFlow()
-				return nil, upstreamErr(fmt.Sprintf("%s sign-in timed out", flow.site.Name))
+				return nil, upstreamErr(fmt.Sprintf("%s timed out waiting for the signed-in account details", flow.site.Name))
 			}
-			gotWho, whoPending, whoErr := owner.pollOnce(ctx, stream, flow.site, "/v2/plugin/login/account?state="+queryState, map[string]string{
+			gotWho, whoPending, whoErr := owner.pollOnce(ctx, stream, flow, "/v2/plugin/login/account?state="+queryState, map[string]string{
 				"Authorization":      "Bearer " + acct.Access,
 				"X-Domain":           domainOf(flow.site, acct),
 				"X-No-User-Id":       "true",
@@ -955,7 +990,7 @@ func (owner *module) authFinish(ctx context.Context, call sdk.Call, stream *sdk.
 				deleteFlow()
 				return nil, upstreamErr(whoErr.Error())
 			}
-			if !whoPending {
+			if !whoPending && len(gotWho) != 0 {
 				who = gotWho
 				break
 			}

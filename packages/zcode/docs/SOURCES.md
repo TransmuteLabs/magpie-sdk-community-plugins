@@ -13,11 +13,18 @@ Refs name exact commits; the verification host additionally pins its
 committed tree. Source repositories remain
 read-only; no dependency installation or vendor account was used.
 
-The full 0.16.9 composition requires `provider-signin` and
+The full 0.16.10 composition requires `provider-signin` and
 `provider-saved-signin`. The latter denotes two-step saved-account preparation
 and activation through Magpie. Both compositions require API 1.20 for
 the typed rate-limit check-in result. The explicit
 0.7.8 headless composition retains its provider-only contract.
+
+Version 0.16.10 adapts the Start queue diagnostics from Community
+`34e9057c3c6c`. The account or route queue reports active slots, the age
+of the oldest slot, and the number of other waiters. A narrowed account
+also reports the active count at the earlier refusal and the time left
+on the reduced cap. A retry that times out in the queue identifies the
+earlier upstream refusals.
 
 Version 0.16.9 places the reset inventory and policies in the ZCode provider
 editor through the existing SDK provider panel slot.
@@ -95,7 +102,7 @@ loopback vendor and local Community fixtures.
 | Confirmed CN/Start checkpoint | `3d949ff`, headless 0.6.2 / optional UI 0.8.2, wire client 3.18.2 |
 | Accepted owned-agent checkpoint | `ffa65a5`, headless 0.6.2 / native UI and agent 0.9.0 |
 | Bounded donor-parity checkpoint | `f6c708f`, headless compatibility 0.7.0 / native UI and agent 0.10.0 |
-| Ordinary full package | 0.16.9, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
+| Ordinary full package | 0.16.10, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
 | Current provider-only package | 0.7.8, explicit `--headless`, same provider changes and public policy |
 | Runtime SDK floor | both compositions use 1.20. The full composition requires `provider-saved-signin`. Historical receipts retain their original floors. |
 | 2026-11-16 baseline regression repair host | parent immutable local candidate-05, 11001-file source SHA256 `0db2f2e148b7263e196db2e1e4f40e2fd3a4bfba31fddf842a9417e6b57f4926`; separate from earlier native/policy freezes and final combined acceptance |

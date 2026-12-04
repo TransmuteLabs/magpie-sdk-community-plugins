@@ -1,7 +1,7 @@
 # ZCode
 
 One native package with the ZCode provider, controller, agent profile, a provider
-control panel and rooted CLI history. The default artifact is **0.16.9**,
+control panel and rooted CLI history. The default artifact is **0.16.10**,
 public SDK minimum **1.20**, native ABI **1**. Open **Providers → ZCode native**
 to see available quota resets and set automatic use for each reset type. SQLite and runtime behavior are
 preserved from the independently reviewed standalone source. The provider

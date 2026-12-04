@@ -1080,7 +1080,7 @@ func TestCheckinOutcomesAndRuntimeDiscovery(test *testing.T) {
 	}
 
 	// Check-in outcomes across claimable, already claimed, missing runtime, and Lingma.
-	var scenario atomic.Int32
+	var scenario, planReads atomic.Int32
 	var gotMachineHeader atomic.Bool
 	var runtimeRuns atomic.Int32
 	startAt := now.Add(-2 * time.Hour).UnixMilli()
@@ -1112,8 +1112,17 @@ func TestCheckinOutcomesAndRuntimeDiscovery(test *testing.T) {
 				gotMachineHeader.Store(true)
 			}
 			switch {
+			case req.URL.Path == usagePath && scenario.Load() >= 4:
+				planReads.Add(1)
+				return testJSONResp(http.StatusOK, map[string]any{"displayMode": "qoder", "qoderUsage": map[string]string{"user_type": "personal_standard"}}, nil), nil
 			case req.Method == http.MethodGet && req.URL.Path == campaignsPath:
 				switch scenario.Load() {
+				case 4, 5:
+					start := startAt
+					if scenario.Load() == 5 {
+						start = endAt
+					}
+					return testJSONResp(http.StatusOK, map[string]any{"campaigns": []map[string]any{{"actionType": "CLAIM_BENEFIT", "claimStatus": "UNAVAILABLE", "startAt": start}}}, nil), nil
 				case 1:
 					return testJSONResp(http.StatusOK, map[string]any{
 						"campaigns": []map[string]any{
@@ -1198,6 +1207,20 @@ func TestCheckinOutcomesAndRuntimeDiscovery(test *testing.T) {
 	_ = json.Unmarshal(frameMiss.Result, &resMiss)
 	if resMiss.Outcome != "ineligible" || !strings.Contains(resMiss.Message, "QODER_RUNTIME_INFO") {
 		test.Fatalf("expected ineligible when runtime missing: %+v", resMiss)
+	}
+
+	for _, tc := range []struct {
+		scenario int32
+		want     string
+	}{{5, "failed"}, {4, "ineligible"}} {
+		scenario.Store(tc.scenario)
+		fr := invokeCheckin(ProviderQoder, &cred)
+		var result sdk.AccountCheckinResult
+		if fr.Error != nil || json.Unmarshal(fr.Result, &result) != nil || result.Outcome != tc.want ||
+			(tc.scenario == 5 && (result.Until == "" || planReads.Load() != 0)) ||
+			(tc.scenario == 4 && (result.Until != "" || planReads.Load() != 1 || !strings.Contains(result.Message, "free plan"))) {
+			test.Fatalf("campaign eligibility: %+v, error %v, plan reads %d", result, fr.Error, planReads.Load())
+		}
 	}
 
 	// 4. Lingma dedicated domain -> inactive

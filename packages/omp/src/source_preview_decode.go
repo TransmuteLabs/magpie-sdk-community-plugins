@@ -21,18 +21,19 @@ type sourceUsage struct {
 }
 
 type sourceRecord struct {
-	Type          string          `json:"type"`
-	Version       int             `json:"version"`
-	ID            string          `json:"id"`
-	Cwd           string          `json:"cwd"`
-	Title         string          `json:"title"`
-	Name          string          `json:"name"`
-	Timestamp     string          `json:"timestamp"`
-	Model         string          `json:"model"`
-	ModelID       string          `json:"modelId"`
-	ParentSession string          `json:"parentSession"`
-	Usage         *sourceUsage    `json:"usage"`
-	Message       json.RawMessage `json:"message"`
+	Type             string          `json:"type"`
+	Version          int             `json:"version"`
+	ID               string          `json:"id"`
+	Cwd              string          `json:"cwd"`
+	Title            string          `json:"title"`
+	Name             string          `json:"name"`
+	Timestamp        string          `json:"timestamp"`
+	Model            string          `json:"model"`
+	ModelID          string          `json:"modelId"`
+	InheritedThrough string          `json:"inheritedThroughEntryId"`
+	ParentSession    string          `json:"parentSession"`
+	Usage            *sourceUsage    `json:"usage"`
+	Message          json.RawMessage `json:"message"`
 }
 
 type sourceMessage struct {
@@ -75,7 +76,7 @@ func decodeSourceJSONL(ctx context.Context, body []byte, selectedID string, main
 	byID := map[string]int{}
 	var started, last time.Time
 	var header, forked, usageSeen, usageUnknown bool
-	var model, firstPrompt string
+	var model, firstPrompt, inheritedThrough string
 	var points []sdk.SessionUsagePoint
 	var total uint64
 	var parseErr error
@@ -110,7 +111,8 @@ func decodeSourceJSONL(ctx context.Context, body []byte, selectedID string, main
 			if summary.Title == "" && slot.Title != nil {
 				summary.Title = *slot.Title
 			}
-			forked = record.ParentSession != ""
+			inheritedThrough = record.InheritedThrough
+			forked = record.ParentSession != "" && inheritedThrough == ""
 			if validUUID(record.ParentSession) {
 				summary.ParentID = record.ParentSession
 			}
@@ -206,6 +208,14 @@ func decodeSourceJSONL(ctx context.Context, body []byte, selectedID string, main
 			} else if message.Usage != nil {
 				used, usedModel, work = message.Usage, model, true
 			}
+		}
+		// The reset fork copies the boundary entry itself. Its transcript and
+		// model state still participate in the selected branch.
+		if inheritedThrough != "" {
+			if entry.ID == inheritedThrough {
+				inheritedThrough = ""
+			}
+			return
 		}
 		if !work || forked && !at.IsZero() && at.Before(started) {
 			return

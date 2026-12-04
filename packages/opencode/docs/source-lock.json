@@ -260,9 +260,16 @@
   },
   "plugin": {
     "id": "opencode",
-    "version": "0.8.6",
+    "version": "0.8.7",
     "sdkMinimum": "1.12",
     "nativeABI": 1
+  },
+  "inferenceHeaderTimeoutReview": {
+    "repository": "https://github.com/anomalyco/opencode",
+    "commit": "7badd5f1ff817201dc1f46e6fe59b90d72dea32b",
+    "release": "v2.4.4",
+    "paths": ["packages/core/src/provider.ts", "packages/core/src/model-resolver.ts", "packages/core/src/aisdk.ts"],
+    "applied": "Use a catalog family to select the Go and Zen inference response header timeout."
   },
   "goQuotaRelease": {
     "pluginSourceCommit": "d68fd6bbf9aec137ea6b4a1c89acc972e5b73567",

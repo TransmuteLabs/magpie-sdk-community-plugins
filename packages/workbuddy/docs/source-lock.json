@@ -20,9 +20,16 @@
   },
   "plugin": {
     "id": "workbuddy",
-    "version": "0.1.2",
+    "version": "0.1.3",
     "sdkMinimum": "1.22",
     "nativeABI": 1
+  },
+  "browserSignInDiagnostics": {
+    "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
+    "retryBudgetCommit": "44f851e28582c136afe39fb4893243410dbf76ee",
+    "communityPackageVersion": "0.2.54",
+    "paths": ["packages/workbuddy/index.mjs", "packages/workbuddy/signin-wait.test.mjs"],
+    "applied": "Bound browser token and account polls to 15 seconds each and stop after three consecutive unanswered checks. Report explicit browser pending and delayed account details separately."
   },
   "sources": [
     {

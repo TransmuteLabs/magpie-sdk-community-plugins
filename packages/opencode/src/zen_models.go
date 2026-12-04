@@ -21,6 +21,7 @@ import (
 var zenCatalog []byte
 
 type inferenceModel struct {
+	Family         string          `json:"family"`
 	ID             string          `json:"id"`
 	Name           string          `json:"name"`
 	Type           string          `json:"type"`
@@ -247,20 +248,24 @@ func knownInferenceEfforts(efforts []string) []string {
 	return known
 }
 
-func zenDiscoverModels(body []byte, public bool) ([]sdk.Model, bool) {
+func zenDiscoverModels(body []byte, public bool) (*modelListing, bool) {
 	entries, ok := decodeInferenceList(body)
 	if !ok {
 		return nil, false
 	}
+	families := make(map[string]string)
 	ids := make([]string, 0, len(entries))
 	live := map[string]inferenceModel{}
 	for _, model := range entries {
 		ids = append(ids, model.ID)
+		if model.Family != "" || model.hasMetadata() {
+			families[model.ID] = model.Family
+		}
 		if model.hasMetadata() {
 			live[model.ID] = model
 		}
 	}
-	return zenProjectModels(ids, live, public), true
+	return &modelListing{models: zenProjectModels(ids, live, public), families: families}, true
 }
 
 func decodeInferenceList(body []byte) ([]inferenceModel, bool) {
@@ -302,8 +307,25 @@ func zenBootstrap(public bool) []sdk.Model {
 }
 
 type modelListing struct {
-	models []sdk.Model
-	at     time.Time
+	families map[string]string
+	models   []sdk.Model
+	at       time.Time
+}
+
+// Thin catalogs and offline bootstrap entries have no live family field.
+var pinnedFamilies = sync.OnceValue(func() map[string]string {
+	families := make(map[string]string)
+	for id, model := range zenMetadata() {
+		families[id] = model.Family
+	}
+	return families
+})
+
+func (listing *modelListing) family(id string) string {
+	if family, exists := listing.families[id]; exists {
+		return family
+	}
+	return pinnedFamilies()[id]
 }
 
 type zenLists struct {
@@ -324,10 +346,13 @@ func (owner *module) zenModels(ctx context.Context, call sdk.Call, stream *sdk.S
 		return nil, err
 	}
 	models, err := owner.discoverZen(ctx, call, stream, identity)
-	return sdk.ModelsResult{Models: models}, err
+	if err != nil {
+		return nil, err
+	}
+	return sdk.ModelsResult{Models: slices.Clone(models.models)}, nil
 }
 
-func (owner *module) discoverZen(ctx context.Context, call sdk.Call, stream *sdk.Stream, identity ZenCredentials) ([]sdk.Model, error) {
+func (owner *module) discoverZen(ctx context.Context, call sdk.Call, stream *sdk.Stream, identity ZenCredentials) (*modelListing, error) {
 	if identity.OAuth != nil && identity.OAuth.Due(owner.options.Now()) {
 		return nil, failure(ErrRefreshRequired, "not-started")
 	}
@@ -340,7 +365,7 @@ func (owner *module) discoverZen(ctx context.Context, call sdk.Call, stream *sdk
 	defer state.console.catalog.mu.Unlock()
 	previous, found := state.console.catalog.values[key]
 	if found && owner.options.Now().Sub(previous.at) < time.Minute {
-		return slices.Clone(previous.models), nil
+		return &previous, nil
 	}
 	client := owner.client(stream)
 	body := client.modelList(ctx, client.Endpoints.Inference+"/inference/v1/models", identity.access(), "x-opencode-org-id", identity.organization())
@@ -351,11 +376,12 @@ func (owner *module) discoverZen(ctx context.Context, call sdk.Call, stream *sdk
 		if len(state.console.catalog.values) >= 128 {
 			clear(state.console.catalog.values)
 		}
-		state.console.catalog.values[key] = modelListing{models: models, at: owner.options.Now()}
-		return slices.Clone(models), nil
+		models.at = owner.options.Now()
+		state.console.catalog.values[key] = *models
+		return models, nil
 	}
 	if found {
-		return slices.Clone(previous.models), nil
+		return &previous, nil
 	}
-	return zenBootstrap(call.Scope.Provider == ProviderZenPublic), nil
+	return &modelListing{models: zenBootstrap(call.Scope.Provider == ProviderZenPublic)}, nil
 }

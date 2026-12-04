@@ -14,9 +14,15 @@
   },
   "plugin": {
     "id": "codearts",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "sdkMinimum": "1.22",
     "nativeABI": 1
+  },
+  "contentRefusalReview": {
+    "commit": "e5618ebb6b66e36532be41baa61283fe764e242c",
+    "communityPackageVersion": "0.3.30",
+    "paths": ["packages/codearts/index.mjs", "packages/codearts/index.test.mjs"],
+    "applied": "Classify ModelArts 81011 before credential recovery and preserve the selected sign-in."
   },
   "sources": [
     {

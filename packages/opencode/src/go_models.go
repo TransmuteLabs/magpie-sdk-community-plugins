@@ -77,16 +77,19 @@ func (owner *module) goModels(ctx context.Context, call sdk.Call, stream *sdk.St
 		return nil, err
 	}
 	models, err := owner.discoverGo(ctx, call, stream, state, credentials)
-	return sdk.ModelsResult{Models: models}, err
+	if err != nil {
+		return nil, err
+	}
+	return sdk.ModelsResult{Models: models.models}, nil
 }
 
-func (owner *module) discoverGo(ctx context.Context, call sdk.Call, stream *sdk.Stream, state *instance, credentials Credentials) ([]sdk.Model, error) {
+func (owner *module) discoverGo(ctx context.Context, call sdk.Call, stream *sdk.Stream, state *instance, credentials Credentials) (*modelListing, error) {
 	entry := state.goCatalog.entry(call.Scope, credentials, true)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if listing := entry.listing.Load(); listing != nil && owner.options.Now().Sub(listing.at) < goCatalogTTL {
-		return listing.models, nil
+		return listing, nil
 	}
 	select {
 	case entry.refresh <- struct{}{}:
@@ -98,7 +101,7 @@ func (owner *module) discoverGo(ctx context.Context, call sdk.Call, stream *sdk.
 	if err != nil {
 		return nil, err
 	}
-	return listing.models, nil
+	return listing, nil
 }
 
 func (owner *module) loadGoListing(ctx context.Context, client *Client, entry *goCatalogEntry, credentials Credentials) (*modelListing, error) {
@@ -110,8 +113,8 @@ func (owner *module) loadGoListing(ctx context.Context, client *Client, entry *g
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if models, ok := goDiscoverModels(body); ok {
-		listing := &modelListing{models: models, at: owner.options.Now()}
+	if listing, ok := goDiscoverModels(body); ok {
+		listing.at = owner.options.Now()
 		entry.listing.Store(listing)
 		entry.quotaKnown, entry.quotaExcluded = false, nil
 		return listing, nil
@@ -181,7 +184,7 @@ func goQuotaExemptModels(body []byte, workspace []sdk.Model) ([]string, bool) {
 	return excluded, true
 }
 
-func goDiscoverModels(body []byte) ([]sdk.Model, bool) {
+func goDiscoverModels(body []byte) (*modelListing, bool) {
 	var providers map[string]struct {
 		ID     string                     `json:"id"`
 		Models map[string]json.RawMessage `json:"models"`
@@ -194,6 +197,7 @@ func goDiscoverModels(body []byte) ([]sdk.Model, bool) {
 			return nil, false
 		}
 	}
+	families := make(map[string]string)
 	entries := providers[ProviderGo].Models
 	pinned := Models()
 	models := make([]sdk.Model, 0, len(entries))
@@ -205,6 +209,9 @@ func goDiscoverModels(body []byte) ([]sdk.Model, bool) {
 		if retiredGLM(id) {
 			continue
 		}
+		if entry.Family != "" || entry.hasMetadata() {
+			families[id] = entry.Family
+		}
 		if entry.hasMetadata() {
 			if descriptor, ok := entry.projectLive(true, false); ok {
 				models = append(models, descriptor)
@@ -214,7 +221,7 @@ func goDiscoverModels(body []byte) ([]sdk.Model, bool) {
 		}
 	}
 	slices.SortFunc(models, func(left, right sdk.Model) int { return strings.Compare(left.ID, right.ID) })
-	return models, true
+	return &modelListing{models: models, families: families}, true
 }
 
 func supportsCatalogModel(models []sdk.Model, id, protocol string) (known, supported bool) {
@@ -225,20 +232,20 @@ func supportsCatalogModel(models []sdk.Model, id, protocol string) (known, suppo
 	return true, slices.Contains(models[index].Protocols, protocolext.Protocol(protocol))
 }
 
-func (owner *module) canExecuteGo(ctx context.Context, call sdk.Call, stream *sdk.Stream, state *instance, credentials Credentials, model, protocol string) (bool, error) {
+func (owner *module) canExecuteGo(ctx context.Context, call sdk.Call, stream *sdk.Stream, state *instance, credentials Credentials, model, protocol string) (bool, string, error) {
 	if entry := state.goCatalog.entry(call.Scope, credentials, false); entry != nil {
 		if listing := entry.listing.Load(); listing != nil {
 			_, supported := supportsCatalogModel(listing.models, model, protocol)
-			return supported, nil
+			return supported, listing.family(model), nil
 		}
 	}
 	models, err := owner.discoverGo(ctx, call, stream, state, credentials)
 	if err != nil {
 		if ctx.Err() == nil && modelSupports(model, protocol) {
-			return true, nil
+			return true, pinnedFamilies()[model], nil
 		}
-		return false, err
+		return false, "", err
 	}
-	_, supported := supportsCatalogModel(models, model, protocol)
-	return supported, nil
+	_, supported := supportsCatalogModel(models.models, model, protocol)
+	return supported, models.family(model), nil
 }

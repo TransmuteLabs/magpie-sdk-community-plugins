@@ -102,7 +102,12 @@ func GenerateBody(raw []byte, place Place) ([]byte, error) {
 	resolved := make(map[string]bool)
 	var opaqueCalls []string
 	for _, message := range chat.Messages {
-		parts, err := generateParts(message.Content, message.Role == "user")
+		content := message.Content
+		switch message.Role {
+		case "system", "developer":
+			content, _ = billingContent(content, "text")
+		}
+		parts, err := generateParts(content, message.Role == "user")
 		if err != nil {
 			return nil, err
 		}

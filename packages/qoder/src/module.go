@@ -23,7 +23,7 @@ import (
 
 const (
 	ModuleID = "qoder"
-	Version  = "0.1.0"
+	Version  = "0.1.1"
 
 	ProviderQoder              = "qoder"
 	ProviderQoderCN            = "qoder-cn"

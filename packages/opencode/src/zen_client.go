@@ -122,7 +122,7 @@ func (owner *module) executeZen(ctx context.Context, call sdk.Call, stream *sdk.
 	if err != nil {
 		return nil, notStarted(err)
 	}
-	if !slices.ContainsFunc(models, func(model sdk.Model) bool {
+	if !slices.ContainsFunc(models.models, func(model sdk.Model) bool {
 		return model.ID == request.Model && slices.ContainsFunc(model.Protocols, func(protocol protocolext.Protocol) bool { return string(protocol) == request.Protocol })
 	}) {
 		return nil, &sdk.Error{Code: "unsupported", Message: "Zen model is absent, retired, paid for public access, or uses another native protocol", Outcome: "not-started"}
@@ -167,7 +167,7 @@ func (owner *module) executeZen(ctx context.Context, call sdk.Call, stream *sdk.
 		return nil, notStarted(err)
 	}
 	req.Header = headers
-	response, err := owner.client(stream).HTTP.Do(req)
+	response, err := owner.inferenceClient(stream, models.family(request.Model)).HTTP.Do(req)
 	if err != nil {
 		if emitErr := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: call.Scope.Operation}); emitErr != nil {
 			return nil, emitErr

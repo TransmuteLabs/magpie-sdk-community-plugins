@@ -26,7 +26,7 @@ func TestCatalogFiltersGoNonChatAndNewlyDeprecatedModels(t *testing.T) {
 		t.Fatal("goDiscoverModels failed on valid 2.4.1 catalog shape")
 	}
 	var ids []string
-	for _, model := range models {
+	for _, model := range models.models {
 		ids = append(ids, model.ID)
 	}
 	want := []string{"hungerg-free", "longcat-2.5"}
@@ -48,7 +48,7 @@ func TestCatalogFiltersGoNonChatAndNewlyDeprecatedModels(t *testing.T) {
 		t.Fatal("zenDiscoverModels failed on valid 2.4.1 catalog shape")
 	}
 	ids = nil
-	for _, model := range zenModels {
+	for _, model := range zenModels.models {
 		ids = append(ids, model.ID)
 	}
 	wantZen := []string{"jev-1.14", "kimi-k3.1-pro"}

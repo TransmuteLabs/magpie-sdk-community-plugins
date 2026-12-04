@@ -23,7 +23,7 @@ const (
 	ModuleID          = "codearts"
 	CodeArtsProvider  = "codearts"
 	OfficeAceProvider = "officeace"
-	Version           = "0.1.1"
+	Version           = "0.1.2"
 
 	DefaultSnapMainland = "https://snap-access.cn-north-4.myhuaweicloud.com"
 	DefaultSnapIntl     = "https://snap-access.ap-southeast-1.myhuaweicloud.com"

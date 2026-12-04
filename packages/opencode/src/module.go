@@ -71,9 +71,6 @@ func newModule(options ModuleOptions, zen bool) sdk.Module {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
-	if options.HTTPFactory == nil {
-		options.HTTPFactory = defaultHTTP
-	}
 	owner := &module{options: options, zen: zen}
 	result := sdk.Module{
 		Manifest: Manifest(),
@@ -253,10 +250,14 @@ func (client proxyHTTP) Do(req *http.Request) (*http.Response, error) {
 }
 
 func defaultHTTP(proxy string) (Doer, func(), error) {
+	return defaultHTTPWithHeaderTimeout(proxy, 30*time.Second)
+}
+
+func defaultHTTPWithHeaderTimeout(proxy string, timeout time.Duration) (Doer, func(), error) {
 	transport := &http.Transport{
 		DialContext:       (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second,
+		ResponseHeaderTimeout: timeout, IdleConnTimeout: 30 * time.Second,
 	}
 	if proxy != "" {
 		address, err := url.Parse(proxy)
@@ -272,7 +273,24 @@ func defaultHTTP(proxy string) (Doer, func(), error) {
 }
 
 func (owner *module) client(stream *sdk.Stream) *Client {
-	return &Client{HTTP: proxyHTTP{stream: stream, factory: owner.options.HTTPFactory},
+	return owner.httpClient(stream, defaultHTTP)
+}
+
+func (owner *module) inferenceClient(stream *sdk.Stream, family string) *Client {
+	timeout := 5 * time.Minute
+	if strings.HasPrefix(family, "deepseek") || strings.HasPrefix(family, "gemini") {
+		timeout = 10 * time.Minute
+	}
+	return owner.httpClient(stream, func(proxy string) (Doer, func(), error) {
+		return defaultHTTPWithHeaderTimeout(proxy, timeout)
+	})
+}
+
+func (owner *module) httpClient(stream *sdk.Stream, factory HTTPFactory) *Client {
+	if owner.options.HTTPFactory != nil {
+		factory = owner.options.HTTPFactory
+	}
+	return &Client{HTTP: proxyHTTP{stream: stream, factory: factory},
 		Endpoints: owner.options.Endpoints, Now: owner.options.Now, Version: ClientVersion}
 }
 
@@ -569,7 +587,7 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	if err := state.headers.Stamp(headers, call.Scope.Account, options.CallerID, call.Scope.Session, project, ClientVersion, owner.options.Now()); err != nil {
 		return nil, notStarted(err)
 	}
-	supported, err := owner.canExecuteGo(ctx, call, stream, state, credentials, request.Model, request.Protocol)
+	supported, family, err := owner.canExecuteGo(ctx, call, stream, state, credentials, request.Model, request.Protocol)
 	if err != nil {
 		return nil, err
 	}
@@ -578,9 +596,9 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	}
 	var response *http.Response
 	if request.Protocol == "gemini" {
-		response, err = owner.client(stream).generateGemini(ctx, credentials, headers, request.Body, request.Model, geminiStream)
+		response, err = owner.inferenceClient(stream, family).generateGemini(ctx, credentials, headers, request.Body, request.Model, geminiStream)
 	} else {
-		response, err = owner.client(stream).Chat(ctx, credentials, headers, request.Body)
+		response, err = owner.inferenceClient(stream, family).Chat(ctx, credentials, headers, request.Body)
 	}
 	if err != nil {
 		if errors.Is(err, ErrRefreshRequired) {

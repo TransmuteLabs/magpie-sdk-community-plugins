@@ -15,6 +15,7 @@ class DefaultDistributionProvenanceTests(unittest.TestCase):
         package = Path(__file__).resolve().parents[1]
         module = package / "src"
         declaration = json.loads((module / "magpie-plugin.json").read_text())
+        metadata = json.loads((package / "package.json").read_text())
         repository_lock = (package / "docs/source-lock.json").read_bytes()
         original = json.loads(repository_lock)
         platform = json.dumps({"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOVERSION": "go1.26.8"})
@@ -41,7 +42,8 @@ class DefaultDistributionProvenanceTests(unittest.TestCase):
             lock = json.loads((destination / "source-lock.json").read_text())
             self.assertEqual(manifest["contract"], declaration["contract"])
             self.assertEqual(manifest["id"], "omp-sessions")
-            self.assertEqual(manifest["version"], "0.1.0")
+            self.assertEqual(manifest["version"], metadata["version"])
+            self.assertEqual(manifest["version"], original["plugin"]["version"])
             self.assertEqual(manifest["compatibility"]["hostAPI"], "^1.10",
                              "ordinary package omitted the full Source reader")
             self.assertEqual(lock["plugin"], {

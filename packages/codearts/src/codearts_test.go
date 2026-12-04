@@ -490,6 +490,27 @@ func TestChatPrepToolShorteningAndSSEFold(t *testing.T) {
 	}
 }
 
+func TestContentRefusalHeadUsesErrorFields(t *testing.T) {
+	const code = "InferHub.ModelArts.81011.403"
+	for _, tc := range []struct {
+		name string
+		body string
+		done bool
+		want string
+	}{
+		{"success JSON before EOF", `{"choices":[{"message":{"role":"assistant","content":"` + code + `"}}]}` + "\n", false, ""},
+		{"SSE comment before content", ": diagnostic mentions " + code + "\n\n", false, ""},
+		{"SSE nested error", `data: {"error":{"message":"` + code + `"}}` + "\n\n", false, code},
+		{"JSON message error", `{"error_msg":"` + code + `"}`, true, code},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ClassifyHead(tc.body, tc.done); got != tc.want {
+				t.Fatalf("classified head as %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSavedSignInAndRefresh(t *testing.T) {
 	now := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
 	var stsCalls atomic.Int32
@@ -813,6 +834,15 @@ func TestCodeArtsExecuteErrorsRefreshAndFolding(t *testing.T) {
 					}), nil
 				case 2:
 					return makeResponse(200, "data: {\"error_code\":\"TM.00001041\",\"error_msg\":\"session limit\"}\n\n", "text/event-stream", nil), nil
+				case 4:
+					attempt.Add(1)
+					return makeResponse(403, `{"error_code":"InferHub.ModelArts.81011.403","error_msg":"request content refused"}`, "application/json", nil), nil
+				case 5:
+					attempt.Add(1)
+					return makeResponse(403, `{"error_msg":"InferHub.ModelArts.81011.403"}`, "application/json", nil), nil
+				case 6:
+					attempt.Add(1)
+					return makeResponse(200, "data: {\"error_msg\":\"InferHub.ModelArts.81011.403\"}\n\n", "text/event-stream", nil), nil
 				case 3:
 					n := attempt.Add(1)
 					if n == 1 {
@@ -873,6 +903,31 @@ func TestCodeArtsExecuteErrorsRefreshAndFolding(t *testing.T) {
 	if rLimit.Outcome != "not-started" || rLimit.Refusal == nil || rLimit.Refusal.Facts.Code != SessionLimitError {
 		t.Fatalf("expected TM.00001041 refusal, got %+v", rLimit)
 	}
+
+	for _, tc := range []struct {
+		name string
+		mode int32
+	}{
+		{"structured HTTP refusal", 4},
+		{"message-only HTTP refusal", 5},
+		{"message-only SSE refusal", 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode.Store(tc.mode)
+			for _, streaming := range []bool{false, true} {
+				attempt.Store(0)
+				frame, body := callExec(streaming)
+				var refusal sdk.ExecuteResult
+				if frame.Error != nil || json.Unmarshal(frame.Result, &refusal) != nil || refusal.Status != 400 ||
+					refusal.Headers.Get("X-Magpie-Sign-In") != "kept" ||
+					!bytes.Contains(body, []byte(`"code":"content_filter"`)) || !bytes.Contains(body, []byte(`"type":"content_filter"`)) ||
+					!bytes.Contains(body, []byte(`InferHub.ModelArts.81011.403`)) || len(fx.replaced) != 0 || attempt.Load() != 1 {
+					t.Fatalf("stream=%v: content refusal changed sign-in or response: %+v %v %s", streaming, refusal, frame.Error, body)
+				}
+			}
+		})
+	}
+	attempt.Store(0)
 
 	mode.Store(3)
 	fFold, dataFold := callExec(false)

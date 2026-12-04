@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -122,13 +123,63 @@ func TestDonor0166RequeueFrontKeepsDeadlineAndCancellation(t *testing.T) {
 		}
 		guard.mu.Lock()
 		defer guard.mu.Unlock()
-		if lane := guard.lanes["account"]; lane.active != 0 || len(lane.waiters) != 0 {
+		if lane := guard.lanes["account"]; len(lane.held) != 0 || len(lane.waiters) != 0 {
 			t.Fatal("timed out or canceled requeue leaked a slot or waiter")
 		}
 	case failure := <-failures:
 		t.Fatal(failure)
 	case <-time.After(time.Second):
 		t.Fatal("later Start request did not acquire its turn")
+	}
+}
+
+func TestStartRequeueTimeoutDescribesActiveReservationAndNarrowing(t *testing.T) {
+	now := time.Unix(1000, 0)
+	guard := &startGuard{
+		lanes:  map[string]*startQueue{},
+		routes: map[string]*startRouteHold{},
+		now:    func() time.Time { return now },
+	}
+	for index := range 2 {
+		release, err := guard.acquire(t.Context(), "account", "route")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+		if index == 1 {
+			if !guard.sustained("account", "route") {
+				t.Fatal("two concurrent reservations did not narrow the account limit")
+			}
+			release()
+		}
+	}
+	now = now.Add(2 * time.Minute)
+
+	wants := []string{
+		"timed out while waiting to retry earlier upstream refusals",
+		"1 active, limit 1, 0 other waiting",
+		"Oldest slot held for 2m0s",
+		"after a refusal with 2 requests active, for 3m0s more",
+	}
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+	}{
+		{name: "deadline expires in queue", wait: 25 * time.Millisecond},
+		{name: "deadline already expired", wait: -time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release, err := guard.waitFor(t.Context(), "account", "route", true, time.Now().Add(tc.wait))
+			if err == nil {
+				release()
+				t.Fatal("retry acquired a reserved account slot")
+			}
+			for _, want := range wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("requeue timeout lost %q: %v", want, err)
+				}
+			}
+		})
 	}
 }
 

@@ -1,11 +1,5 @@
 # Devin source map and update guide
 
-## December 4 upstream references
-
-Community source checkout declares `0.1.52`.
-Devin's official stable CLI lists `3000.16.16`. The resume receipt used `3000.15.14`.
-Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
-
 The machine-readable source of truth is `source-lock.json`, schema 1.
 It pins immutable commits and artifact SHA256s, not branch names or latest
 releases. Sources are read-only evidence, not packages installed at runtime.

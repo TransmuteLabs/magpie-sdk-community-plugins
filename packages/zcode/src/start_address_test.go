@@ -40,6 +40,9 @@ func TestDonor0168StartAddressLimitsSixAcrossMoreThanTwoAccounts(t *testing.T) {
 		release()
 		t.Fatal("seventh Start transport acquired an already full six-request route")
 	}
+	if !strings.Contains(err.Error(), "outbound route queue timed out before dispatch (6 active, limit 6, 0 other waiting)") {
+		t.Fatalf("timeout lost shared route occupancy: %v", err)
+	}
 	for _, route := range []string{"origin-a/proxy-b", "origin-b/proxy-a"} {
 		other, err := guard.acquire(t.Context(), "seventh", route)
 		if err != nil {
@@ -60,7 +63,7 @@ func TestDonor0168StartAddressLimitsSixAcrossMoreThanTwoAccounts(t *testing.T) {
 	guard.mu.Lock()
 	defer guard.mu.Unlock()
 	for _, lane := range guard.lanes {
-		if lane.active != 0 || len(lane.waiters) != 0 {
+		if len(lane.held) != 0 || len(lane.waiters) != 0 {
 			t.Fatal("route timeout/idempotent release leaked account or route reservations")
 		}
 	}

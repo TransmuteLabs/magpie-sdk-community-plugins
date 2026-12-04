@@ -36,6 +36,26 @@ func TestGeneratePreservesReasoningToolsImagesAndRoles(t *testing.T) {
 	}
 }
 
+func TestGenerateOmitsBillingLineFromInstructionHeads(t *testing.T) {
+	raw := []byte(`{"model":"m","messages":[{"role":"system","content":"x-anthropic-billing-header: transient"},{"role":"developer","content":[{"type":"text","text":"x-anthropic-billing-header: transient\nkeep"},{"type":"text","text":"quote x-anthropic-billing-header: literal"}]},{"role":"user","content":"x-anthropic-billing-header: user text"}]}`)
+	body, err := GenerateBody(raw, Place{Directory: "/workspace"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Params struct {
+			System string
+		}
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Params.System != "keep\n\nquote x-anthropic-billing-header: literal" ||
+		!strings.Contains(string(body), "x-anthropic-billing-header: user text") {
+		t.Fatalf("unexpected instruction or user content: %s", body)
+	}
+}
+
 func TestGenerateRefusesUnsupportedOrMalformedSemantics(t *testing.T) {
 	for _, raw := range []string{
 		`{"model":"m","messages":[{"role":"alien","content":"x"}]}`,

@@ -38,17 +38,18 @@ var (
 	}
 	noThinkingLevels = map[string]bool{"none": true, "off": true, "disabled": true}
 
-	errorCodePattern    = regexp.MustCompile(`"(?:error_code|code)"\s*:\s*"((?:[A-Za-z]+\.)*[A-Za-z]*[0-9][0-9A-Za-z.]*)"`)
-	errorMsgPattern     = regexp.MustCompile(`"(?:error_msg|message)"\s*:\s*"((?:[^"\\]|\\.)*)"`)
-	staleCredPattern    = regexp.MustCompile(`(?i)APIG\.0(301|307|602)|security token has expired|verify ak sk signature fail`)
-	bodyTooLargePattern = regexp.MustCompile(`(?i)body too large`)
-	rateLimitPattern    = regexp.MustCompile(`4291|8111\d|(^|\.)429(\.|$)`)
-	clientErrPattern    = regexp.MustCompile(`(^|\.)40[0-4](\.|$)|InferHub\.400[0-9]\.`)
-	notMultimodalPat    = regexp.MustCompile(`(?i)InferHub\.001001020\.406|not multimodal`)
-	noBenefitChanPat    = regexp.MustCompile(`(?i)InferHub\.APIG\.0101\.404`)
-	noModelBenefitPat   = regexp.MustCompile(`(?i)InferHub\.400[45]\.200|benefit not found`)
-	doneLinePattern     = regexp.MustCompile(`(?m)^data:\s*\[DONE\]\s*$`)
-	oaBasicRejectPat    = regexp.MustCompile(`(?i)APIG\.1009|invalid.*(app|key|secret)|appkey|app_key`)
+	errorCodePattern      = regexp.MustCompile(`"(?:error_code|code)"\s*:\s*"((?:[A-Za-z]+\.)*[A-Za-z]*[0-9][0-9A-Za-z.]*)"`)
+	errorMsgPattern       = regexp.MustCompile(`"(?:error_msg|message)"\s*:\s*"((?:[^"\\]|\\.)*)"`)
+	staleCredPattern      = regexp.MustCompile(`(?i)APIG\.0(301|307|602)|security token has expired|verify ak sk signature fail`)
+	bodyTooLargePattern   = regexp.MustCompile(`(?i)body too large`)
+	contentRefusalPattern = regexp.MustCompile(`InferHub\.ModelArts\.81011\b(?:\.[0-9]+)*`)
+	rateLimitPattern      = regexp.MustCompile(`4291|8111\d|(^|\.)429(\.|$)`)
+	clientErrPattern      = regexp.MustCompile(`(^|\.)40[0-4](\.|$)|InferHub\.400[0-9]\.`)
+	notMultimodalPat      = regexp.MustCompile(`(?i)InferHub\.001001020\.406|not multimodal`)
+	noBenefitChanPat      = regexp.MustCompile(`(?i)InferHub\.APIG\.0101\.404`)
+	noModelBenefitPat     = regexp.MustCompile(`(?i)InferHub\.400[45]\.200|benefit not found`)
+	doneLinePattern       = regexp.MustCompile(`(?m)^data:\s*\[DONE\]\s*$`)
+	oaBasicRejectPat      = regexp.MustCompile(`(?i)APIG\.1009|invalid.*(app|key|secret)|appkey|app_key`)
 )
 
 func ReasoningLevelsOf(model string) []string {
@@ -499,28 +500,51 @@ func eventHasContent(event map[string]any) bool {
 }
 
 func ClassifyHead(text string, done bool) string {
-	for _, ev := range ParseSSEEvents(text) {
+	events := ParseSSEEvents(text)
+	for _, ev := range events {
 		if eventHasContent(ev) {
 			return "answer"
 		}
 	}
+	var doc map[string]any
 	if done {
-		var doc map[string]any
 		if json.Unmarshal([]byte(text), &doc) == nil {
 			if _, ok := doc["choices"].([]any); ok {
 				return "answer"
 			}
 		}
 	}
-	if code := ErrorCodeOf(text); code != "" {
+	code := ErrorCodeOf(text)
+	if code != "" {
 		idx := strings.Index(text, code)
 		if done || (idx >= 0 && strings.Contains(text[idx:], "\n")) {
 			return code
 		}
 		return ""
 	}
+	for _, event := range events {
+		if code := contentRefusalMessageCode(event); code != "" {
+			return code
+		}
+	}
+	if code := contentRefusalMessageCode(doc); code != "" {
+		return code
+	}
 	if done || doneLinePattern.MatchString(text) {
 		return "answer"
+	}
+	return ""
+}
+
+func contentRefusalMessageCode(doc map[string]any) string {
+	nested, _ := doc["error"].(map[string]any)
+	for _, fields := range []map[string]any{doc, nested} {
+		for _, key := range []string{"error_msg", "message"} {
+			text, _ := fields[key].(string)
+			if code := contentRefusalPattern.FindString(text); code != "" {
+				return code
+			}
+		}
 	}
 	return ""
 }

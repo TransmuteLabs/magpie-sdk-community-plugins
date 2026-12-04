@@ -5,6 +5,11 @@
 Community source checkout declares `0.2.54`.
 Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
 
+Version `0.1.3` adapts the browser sign-in diagnostics from Community
+`44f851e28582` and `c02db2a8d7f7`. Each browser poll has a 15-second limit.
+Three consecutive unanswered requests end polling. Explicit browser
+confirmation and delayed account details have separate messages.
+
 - **Package**: `packages/workbuddy`
 - **Module ID**: `workbuddy`
 - **Providers**: `workbuddy` (China, `copilot.tencent.com`), `workbuddy-ai` (International, `www.workbuddy.ai`)

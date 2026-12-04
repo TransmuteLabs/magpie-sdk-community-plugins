@@ -20,9 +20,15 @@
   },
   "plugin": {
     "id": "qoder",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "sdkMinimum": "1.12",
     "nativeABI": 1
+  },
+  "freePlanCheckInReview": {
+    "commit": "5059cc177c37e304d2691622eb04dd7cd0b5b95e",
+    "communityPackageVersion": "0.2.90",
+    "paths": ["packages/qoder/index.mjs", "packages/qoder/native-checkin.test.mjs"],
+    "applied": "An unoffered daily campaign is ineligible for a confirmed free account. A future campaign keeps its scheduled retry."
   },
   "sources": [
     {

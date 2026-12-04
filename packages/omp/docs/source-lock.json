@@ -22,7 +22,12 @@
       "tree": "486a31469c219e96f0b5d40b0bdc8ed82beb2f0d"
     }
   },
-  "plugin": {"id": "omp-sessions", "version": "0.1.0", "sdkMinimum": "1.10", "nativeABI": 1},
+  "plugin": {"id": "omp-sessions", "version": "0.1.1", "sdkMinimum": "1.10", "nativeABI": 1},
+  "resetForkUsageReview": {
+    "commit": "f33926e86bcbf1919cf4adf171e08fa6df72c886",
+    "release": "v19.4.3",
+    "behavior": "Keep inherited entries through inheritedThroughEntryId in the transcript and exclude their usage from the reset fork."
+  },
   "codexRollbackFollowUp": {
     "source": "openai-codex",
     "previousReviewedCommit": "59ac39addbbcd3499319c805a916846ca8ac5fef",

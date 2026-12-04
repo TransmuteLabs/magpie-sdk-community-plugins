@@ -525,11 +525,31 @@ func (owner *module) checkin(ctx context.Context, call sdk.Call, stream *sdk.Str
 		return sdk.AccountCheckinResult{Outcome: "inactive", Message: "no campaigns page for this account"}, nil
 	}
 
+	// A plan read can explain an unoffered campaign. Keep the original
+	// campaign result when usage is unavailable or names another plan.
+	unclaimed := func(result sdk.AccountCheckinResult) sdk.AccountCheckinResult {
+		if site.ID != ProviderQoder && site.ID != ProviderQoderCN {
+			return result
+		}
+		var env map[string]any
+		var readErr error
+		if cred.PATAuth && cred.DeviceToken == "" {
+			env, readErr = owner.fetchUsage(ctx, stream, req.Proxy, resolved, cred.Access)
+		} else {
+			env, readErr = owner.usageEnv(ctx, stream, req.Proxy, site, state, stored, cred)
+		}
+		usage, _ := env["qoderUsage"].(map[string]any)
+		if readErr == nil && rawStrField(env, "displayMode") == "qoder" && pickField(usage, "userType", "user_type") == "personal_standard" {
+			return sdk.AccountCheckinResult{Outcome: "ineligible", Message: site.Name + " does not offer daily check-in credits on this account's free plan"}
+		}
+		return result
+	}
+
 	machine, unreadErr, fatalErr := owner.campaignIdentity(ctx, state, cred.UID, spec)
 	if fatalErr != nil {
 		var missing *runtimeMissingError
 		if errors.As(fatalErr, &missing) {
-			return sdk.AccountCheckinResult{Outcome: "ineligible", Message: missing.Error()}, nil
+			return unclaimed(sdk.AccountCheckinResult{Outcome: "ineligible", Message: missing.Error()}), nil
 		}
 		return sdk.AccountCheckinResult{Outcome: "failed", Message: fatalErr.Error()}, nil
 	}
@@ -647,6 +667,7 @@ func (owner *module) checkin(ctx context.Context, call sdk.Call, stream *sdk.Str
 		if len(campaigns) > 0 {
 			var minNext int64
 			hasNext := false
+			futureStart := false
 			consider := func(ts int64, ok bool) {
 				if !ok || ts <= nowMs {
 					return
@@ -658,27 +679,32 @@ func (owner *module) checkin(ctx context.Context, call sdk.Call, stream *sdk.Str
 			}
 			for _, camp := range campaigns {
 				startMs, hasStart := atTimeMs(camp["startAt"])
+				futureStart = futureStart || hasStart && startMs > nowMs
 				consider(startMs, hasStart)
 				openMs, hasOpen := nextOpensMs(camp)
 				consider(openMs, hasOpen)
 			}
-			return sdk.AccountCheckinResult{
+			result := sdk.AccountCheckinResult{
 				Outcome: "failed",
 				Message: "campaigns: today's credits aren't offered yet",
 				Until:   askAgainUntil(minNext, hasNext),
-			}, nil
+			}
+			if futureStart {
+				return result, nil
+			}
+			return unclaimed(result), nil
 		}
 		if unreadErr != nil {
 			var missing *runtimeMissingError
 			if errors.As(unreadErr, &missing) {
-				return sdk.AccountCheckinResult{Outcome: "ineligible", Message: missing.Error()}, nil
+				return unclaimed(sdk.AccountCheckinResult{Outcome: "ineligible", Message: missing.Error()}), nil
 			}
-			return sdk.AccountCheckinResult{Outcome: "failed", Message: unreadErr.Error()}, nil
+			return unclaimed(sdk.AccountCheckinResult{Outcome: "failed", Message: unreadErr.Error()}), nil
 		}
-		return sdk.AccountCheckinResult{
+		return unclaimed(sdk.AccountCheckinResult{
 			Outcome: "inactive",
 			Message: noCampaignMessage(site.Name),
-		}, nil
+		}), nil
 	}
 
 	campID := rawStrField(claimable, "campaignId")

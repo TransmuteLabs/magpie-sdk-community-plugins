@@ -31,7 +31,7 @@ const (
 	ModuleID          = "workbuddy"
 	ProviderWorkBuddy = "workbuddy"
 	ProviderAI        = "workbuddy-ai"
-	Version           = "0.1.2"
+	Version           = "0.1.3"
 
 	DefaultCNEndpoint = "https://copilot.tencent.com"
 	DefaultAIEndpoint = "https://www.workbuddy.ai"
@@ -226,13 +226,14 @@ type modelListCache struct {
 }
 
 type authFlow struct {
-	site     Site
-	method   string
-	state    string
-	authURL  string
-	deadline int64
-	apiKey   string
-	record   string
+	site         Site
+	method       string
+	state        string
+	pageHost     string
+	tokenPending int // guarded by module.mu
+	deadline     int64
+	apiKey       string
+	record       string
 }
 
 type siteRuntimeState struct {
@@ -657,6 +658,11 @@ func (owner *module) desktopFile(site Site) string {
 	return filepath.Join(base, "Data", "Public", "auth", site.AuthID+".info")
 }
 
+// unansweredHTTP marks a transport or response-body failure after dispatch.
+type unansweredHTTP struct{ error }
+
+func (e unansweredHTTP) Unwrap() error { return e.error }
+
 func (owner *module) doHTTP(ctx context.Context, stream *sdk.Stream, req *http.Request) (*http.Response, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
@@ -676,11 +682,11 @@ func (owner *module) doHTTP(ctx context.Context, stream *sdk.Stream, req *http.R
 	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {
 		cleanup()
-		return nil, proxyURL, err
+		return nil, proxyURL, unansweredHTTP{err}
 	}
 	if resp == nil || resp.Body == nil {
 		cleanup()
-		return nil, proxyURL, errors.New("empty HTTP response")
+		return nil, proxyURL, unansweredHTTP{errors.New("empty HTTP response")}
 	}
 	resp.Body = &closingBody{ReadCloser: resp.Body, cleanup: cleanup}
 	return resp, proxyURL, nil
@@ -867,7 +873,7 @@ func (owner *module) callAPI(ctx context.Context, stream *sdk.Stream, site Site,
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return nil, err
+		return nil, unansweredHTTP{err}
 	}
 	var env map[string]any
 	_ = json.Unmarshal(raw, &env)

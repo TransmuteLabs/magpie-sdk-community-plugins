@@ -1373,3 +1373,76 @@ func TestWorkBuddyExactEnumType(t *testing.T) {
 		t.Fatalf("fractional enum got schema %+v", schema)
 	}
 }
+
+func TestBrowserPollDeadlineDiagnostics(t *testing.T) {
+	for _, mode := range []string{"pending", "empty", "network", "account", "accountNetwork"} {
+		t.Run(mode, func(t *testing.T) {
+			var clock atomic.Int64
+			var tokenCalls, accountCalls atomic.Int32
+			factory := func(string) (Doer, func(), error) {
+				return testDoer(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Path {
+					case "/v2/plugin/auth/state":
+						return jsonResponse(200, map[string]any{"data": map[string]string{"state": "private-state", "authUrl": "https://login.example/signin?private-query=yes"}}, nil), nil
+					case "/v2/plugin/auth/token":
+						tokenCalls.Add(1)
+						switch mode {
+						case "network":
+							return nil, errors.New("network is unreachable")
+						case "pending":
+							return jsonResponse(200, map[string]int{"code": 11217}, nil), nil
+						case "account", "accountNetwork":
+							return jsonResponse(200, map[string]any{"data": map[string]string{"accessToken": "fixture-access"}}, nil), nil
+						}
+						return jsonResponse(200, map[string]int{"code": 0}, nil), nil
+					case "/v2/plugin/login/account":
+						accountCalls.Add(1)
+						if mode == "accountNetwork" {
+							deadline, ok := req.Context().Deadline()
+							if !ok || time.Until(deadline) > 15*time.Second {
+								t.Error("missing per-check deadline")
+							}
+							return nil, errors.New("private-query transport failure")
+						}
+						clock.Store(2000)
+						return jsonResponse(200, map[string]int{"code": 12151}, nil), nil
+					default:
+						t.Errorf("unexpected path %s", req.URL.Path)
+						return nil, errors.New("unexpected path")
+					}
+				}), func() {}, nil
+			}
+			harness := newWBHarness(t, NewModule(ModuleOptions{Now: func() time.Time { return time.UnixMilli(clock.Load()) }, HTTPFactory: factory, SignInWindow: time.Second, PollInterval: time.Millisecond}), nil)
+			scope := sdk.Scope{Provider: ProviderWorkBuddy}
+			start, _ := harness.invoke(sdk.MethodAuthStart, scope, sdk.AuthStartRequest{Method: "browser"}, nil)
+			var started sdk.AuthStartResult
+			if start.Error != nil || json.Unmarshal(start.Result, &started) != nil {
+				t.Fatal("start failed", start.Error)
+			}
+			req := sdk.AuthFinishRequest{Continuation: started.Continuation}
+			frame, _ := harness.invoke(sdk.MethodAuthFinish, scope, req, nil)
+			if mode == "pending" || mode == "empty" {
+				var result sdk.AuthResult
+				if frame.Error != nil || json.Unmarshal(frame.Result, &result) != nil || !result.Pending {
+					t.Fatal("lost pending continuation", frame.Error)
+				}
+				clock.Store(2000)
+				frame, _ = harness.invoke(sdk.MethodAuthFinish, scope, req, nil)
+			}
+			want := map[string]string{"pending": "checks: 1", "network": "3 consecutive checks", "empty": "sign-in timed out", "account": "signed-in account details", "accountNetwork": "3 consecutive checks"}[mode]
+			wantTokens, wantAccounts := int32(1), int32(0)
+			switch mode {
+			case "network":
+				wantTokens = 3
+			case "account":
+				wantAccounts = 1
+			case "accountNetwork":
+				wantAccounts = 3
+			}
+			if frame.Error == nil || !strings.Contains(frame.Error.Message, want) || strings.Contains(frame.Error.Message, "private-query") ||
+				strings.Contains(frame.Error.Message, "private window") != (mode == "pending") || tokenCalls.Load() != wantTokens || accountCalls.Load() != wantAccounts {
+				t.Fatalf("unexpected %s result: %v, token=%d account=%d", mode, frame.Error, tokenCalls.Load(), accountCalls.Load())
+			}
+		})
+	}
+}

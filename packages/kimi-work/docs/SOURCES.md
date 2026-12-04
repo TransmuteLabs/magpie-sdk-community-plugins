@@ -1,10 +1,5 @@
 # Source provenance
 
-## December 4 upstream references
-
-Community source checkout declares `0.1.18`.
-Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
-
 This package is a Go port of `packages/kimi-work` version `0.1.17` from
 `magpie-community/plugins`, pinned at commit
 `e967ba4d946071c6c27a51cd5168b12ce832da5c` (identical package tree

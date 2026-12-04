@@ -3,6 +3,7 @@ package zcode
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -16,16 +17,16 @@ import (
 )
 
 type startWaiter struct {
-	ready   chan struct{}
-	granted bool
+	ready chan struct{}
 }
 
 type startQueue struct {
-	active      int
-	address     bool
-	limit       int
-	narrowUntil time.Time
-	waiters     []*startWaiter
+	held         map[*startWaiter]time.Time
+	address      bool
+	limit        int
+	narrowedFrom int
+	narrowUntil  time.Time
+	waiters      []*startWaiter
 }
 
 type startRouteHold struct {
@@ -58,15 +59,14 @@ func startAddressKey(route string) string {
 
 func (guard *startGuard) full(key string) bool {
 	lane := guard.lanes[key]
-	return lane != nil && (lane.active >= guard.laneLimit(lane) || len(lane.waiters) > 0)
+	return lane != nil && (len(lane.held) >= guard.laneLimit(lane) || len(lane.waiters) > 0)
 }
 
 func (guard *startGuard) next(lane *startQueue) {
-	for lane.active < guard.laneLimit(lane) && len(lane.waiters) > 0 {
+	for len(lane.held) < guard.laneLimit(lane) && len(lane.waiters) > 0 {
 		waiter := lane.waiters[0]
 		lane.waiters = lane.waiters[1:]
-		lane.active++
-		waiter.granted = true
+		lane.held[waiter] = guard.now()
 		close(waiter.ready)
 	}
 }
@@ -101,14 +101,57 @@ func startHeldError() error {
 		Message: "ZCode Start requests are held on this outbound route to avoid repeated concurrency or firewall refusals", Outcome: "not-started"}
 }
 
-type startQueueTimeout string
+type startQueueTimeout struct {
+	lane         string
+	requeued     bool
+	active       int
+	limit        int
+	waiting      int
+	oldest       time.Duration
+	narrowedFrom int
+	narrowedFor  time.Duration
+}
 
 func (timeout startQueueTimeout) Error() string {
-	return "ZCode Start " + string(timeout) + " queue timed out before dispatch"
+	message := "ZCode Start " + timeout.lane + " queue timed out before dispatch"
+	if timeout.requeued {
+		message = "ZCode Start " + timeout.lane + " queue timed out while waiting to retry earlier upstream refusals"
+	}
+	if timeout.limit > 0 {
+		message += fmt.Sprintf(" (%d active, limit %d, %d other waiting)", timeout.active, timeout.limit, timeout.waiting)
+	}
+	if timeout.oldest >= time.Second {
+		message += fmt.Sprintf(". Oldest slot held for %s", timeout.oldest.Truncate(time.Second))
+	}
+	if timeout.narrowedFor > 0 {
+		message += fmt.Sprintf(". Account limit reduced after a refusal with %d requests active, for %s more",
+			timeout.narrowedFrom, timeout.narrowedFor.Round(time.Second))
+	}
+	return message
 }
 
 func (timeout startQueueTimeout) result() sdk.ExecuteResult {
 	return sdk.HandoffExecution("start-messages", "zcode-start-queue-timeout", timeout.Error(), new(int64(5000)))
+}
+
+// The caller holds guard.mu. An already-expired request can read the
+// existing lane without creating a queue or reserving a slot.
+func (guard *startGuard) describeTimeout(timeout startQueueTimeout, lane *startQueue) startQueueTimeout {
+	if lane == nil {
+		return timeout
+	}
+	now := guard.now()
+	timeout.active = len(lane.held)
+	timeout.limit = guard.laneLimit(lane)
+	timeout.waiting = len(lane.waiters)
+	for _, acquired := range lane.held {
+		timeout.oldest = max(timeout.oldest, now.Sub(acquired))
+	}
+	if now.Before(lane.narrowUntil) && lane.narrowedFrom > 0 {
+		timeout.narrowedFrom = lane.narrowedFrom
+		timeout.narrowedFor = lane.narrowUntil.Sub(now)
+	}
+	return timeout
 }
 
 func (guard *startGuard) queueWait() time.Duration {
@@ -145,22 +188,24 @@ func (guard *startGuard) waitLane(ctx context.Context, key, route string, front 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	timeout := startQueueTimeout("account")
+	timeout := startQueueTimeout{lane: "account", requeued: front}
 	if key == startAddressKey(route) {
-		timeout = startQueueTimeout("outbound route")
-	}
-	if !time.Now().Before(until) {
-		return nil, timeout
+		timeout.lane = "outbound route"
 	}
 	guard.mu.Lock()
+	lane := guard.lanes[key]
+	if !time.Now().Before(until) {
+		timeout = guard.describeTimeout(timeout, lane)
+		guard.mu.Unlock()
+		return nil, timeout
+	}
 	if guard.held(route) {
 		guard.mu.Unlock()
 		return nil, startHeldError()
 	}
-	lane := guard.lanes[key]
 	if lane == nil {
 		for name, previous := range guard.lanes {
-			if previous.active == 0 && len(previous.waiters) == 0 && !guard.now().Before(previous.narrowUntil) {
+			if len(previous.held) == 0 && len(previous.waiters) == 0 && !guard.now().Before(previous.narrowUntil) {
 				delete(guard.lanes, name)
 			}
 		}
@@ -168,7 +213,7 @@ func (guard *startGuard) waitLane(ctx context.Context, key, route string, front 
 			guard.mu.Unlock()
 			return nil, &sdk.Error{Code: "rate_limit_error", Message: "Start account gate capacity is reached before dispatch", Outcome: "not-started"}
 		}
-		lane = &startQueue{address: key == startAddressKey(route)}
+		lane = &startQueue{address: key == startAddressKey(route), held: map[*startWaiter]time.Time{}}
 		guard.lanes[key] = lane
 	}
 	if len(lane.waiters) >= 4096 {
@@ -204,8 +249,8 @@ func (guard *startGuard) waitLane(ctx context.Context, key, route string, front 
 		waitErr = startHeldError()
 	}
 	if waitErr != nil {
-		if waiter.granted {
-			lane.active--
+		if _, held := lane.held[waiter]; held {
+			delete(lane.held, waiter)
 		} else {
 			for index, current := range lane.waiters {
 				if current == waiter {
@@ -213,6 +258,9 @@ func (guard *startGuard) waitLane(ctx context.Context, key, route string, front 
 					break
 				}
 			}
+		}
+		if waitErr == timeout {
+			waitErr = guard.describeTimeout(timeout, lane)
 		}
 		guard.next(lane)
 		guard.mu.Unlock()
@@ -224,9 +272,9 @@ func (guard *startGuard) waitLane(ctx context.Context, key, route string, front 
 		once.Do(func() {
 			guard.mu.Lock()
 			defer guard.mu.Unlock()
-			lane.active--
+			delete(lane.held, waiter)
 			guard.next(lane)
-			if lane.active == 0 && len(lane.waiters) == 0 && !guard.now().Before(lane.narrowUntil) {
+			if len(lane.held) == 0 && len(lane.waiters) == 0 && !guard.now().Before(lane.narrowUntil) {
 				delete(guard.lanes, key)
 			}
 		})
@@ -238,8 +286,10 @@ func (guard *startGuard) sustained(key, route string) bool {
 	defer guard.mu.Unlock()
 	now := guard.now()
 	lane := guard.lanes[key]
-	if lane != nil && lane.active > 1 {
-		lane.limit, lane.narrowUntil = max(1, min(guard.laneLimit(lane), lane.active-1)), now.Add(5*time.Minute)
+	if lane != nil && len(lane.held) > 1 {
+		lane.narrowedFrom = len(lane.held)
+		lane.limit = max(1, min(guard.laneLimit(lane), lane.narrowedFrom-1))
+		lane.narrowUntil = now.Add(5 * time.Minute)
 		return true
 	}
 	hold := guard.routeHold(route)

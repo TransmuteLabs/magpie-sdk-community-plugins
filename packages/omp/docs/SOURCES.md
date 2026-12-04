@@ -7,6 +7,10 @@
 Codex Infinity `main` was `d73f8f24e67b`.
 Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
 
+Version `0.1.1` reads `inheritedThroughEntryId` from OMP reset forks
+(`f33926e86bcb`). Entries through that boundary stay in the transcript.
+Usage totals start with the first entry after it.
+
 Checked **2026-11-16** against the parent's fetched exact public refs using
 read-only `git show`/`git diff`, without changing donor checkouts or running a
 donor CLI. `source-lock.json` is the machine-readable companion. Local file references in the lock are relative to the package root; donor
@@ -17,7 +21,7 @@ source or an instruction to install or update another module.
 
 | Identity | Exact revision/version | Role |
 | --- | --- | --- |
-| Full distribution | `omp-sessions` 0.1.0, minimum SDK API 1.10, native ABI 1 | All six routes, module-owned Codex lineage materialization, unchanged input planning and Source1.9 descendant acquisition |
+| Full distribution | `omp-sessions` 0.1.1, minimum SDK API 1.10, native ABI 1 | All six routes, module-owned Codex lineage materialization, reset-fork usage accounting and Source1.9 descendant acquisition |
 | Previous physical SDK1.9 candidate acceptance | Tree `36f8e629b1092b089d4d59e0f9d8473a1f602ff8`, based on `adcf4ce5edbe2fe9595c4fceb9e809c23f74d60d`, SDK 1.9 | Earlier bounded native carry, descendant Source, Source owner and CLI/package replay; exact binary/archive in `source-lock.json` `hostAcceptance`, no API1.10 or final merge/review/broad claim |
 | Previous physical host/SDK acceptance | Tree `8fe78ab9df13d733d61462eacce19bff523c1e58`, based on `c11acbc2bebec1fb213ef562900d35188cdf55fe`, SDK 1.9 | Earlier Source/Codex CarryOver and CLI/package replay, preserved in `hostAcceptanceHistory` |
 | Previous committed host/SDK acceptance | `46756a48c9c9f204a8369638dc63cbcb83d02031`, tree `db40ddbf8944b54f9f689d444644af4c3bc76881`, SDK 1.9 | Native/CLI/Source/Codex CarryOver and descendant replay; preserved in `hostAcceptanceHistory` and VERIFICATION.md |

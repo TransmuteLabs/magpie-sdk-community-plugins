@@ -5,6 +5,10 @@
 Community source checkout declares `0.2.90`.
 Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
 
+Version `0.1.1` adapts Community `5059cc177c37`. An unoffered daily
+campaign is ineligible on a confirmed free plan. A future campaign
+keeps its scheduled retry.
+
 This standalone native Magpie SDK package is ported from the community OpenCode
 plugin donor without any runtime dependency on `@magpie-community/opencode-qoder-auth`:
 

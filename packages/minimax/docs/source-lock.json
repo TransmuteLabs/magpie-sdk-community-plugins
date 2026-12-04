@@ -1,31 +1,5 @@
 {
   "schema": 1,
-  "upstreamReferences20261204": {
-    "checkedAt": "2026-12-04",
-    "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
-    "community": {
-      "repository": "https://github.com/magpie-community/plugins",
-      "ref": "refs/heads/main",
-      "commit": "c02db2a8d7f742a69d2ce567575ed998f312b57b",
-      "path": "packages/minimax",
-      "packageTree": "587fcf45b714e77aa943a70255dfa454debea49d",
-      "sourceVersion": "0.2.12",
-      "npmRelease": {
-        "package": "@magpie-community/opencode-minimax-auth",
-        "version": "0.2.12",
-        "commit": "7a1ab19e1cce84745710a6fa98f754ab77cbddaf",
-        "integrity": "sha512-Pj9b4yWZr27cJ5HVXN0dqoBACPX38Myg83FDyFi/pjlsTqz3f9gi5e4D9LxheLXTWlT6AClfAq+hRRA/lVtuRQ=="
-      }
-    },
-    "officialReleases": [
-      {
-        "repository": "https://github.com/MiniMax-AI/minimax-code",
-        "tag": "v0.7.2",
-        "commit": "c6c7f28e73921d7295b9c060dee478ced75cf438",
-        "oauthCoreTree": "44f72794f1ffa6f5f26aa62ea6c6ea3002e4f396"
-      }
-    ]
-  },
   "referenceReview20261126": {
     "checkedAt": "2026-11-26",
     "communityVersion": "0.2.10",

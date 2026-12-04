@@ -184,8 +184,11 @@ func execute(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, error
 			return nil, invalid(err.Error())
 		}
 		endpoint = "/alpha/generate"
-	} else if input.Protocol == "chat" {
-		body, err = providerBody(input.Body, input.Model)
+	} else {
+		body = stripProviderBilling(body, fields, input.Protocol)
+	}
+	if !goPlan && input.Protocol == "chat" {
+		body, err = providerBody(body, input.Model)
 		if err != nil {
 			return nil, invalid(err.Error())
 		}

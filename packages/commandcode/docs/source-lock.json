@@ -33,6 +33,13 @@
       }
     }
   },
+  "instructionBillingReview": {
+    "repository": "https://github.com/magpie-community/plugins",
+    "commit": "ce7f9626e8ee382a4ef46eb89ae11ce6e94c5398",
+    "communityPackageVersion": "0.1.29",
+    "paths": ["packages/commandcode/index.mjs", "packages/commandcode/billing-line.test.mjs"],
+    "applied": "Strip the volatile billing line from instruction heads on all supported model request paths."
+  },
   "referenceReview20261126": {
     "checkedAt": "2026-11-26",
     "communityVersion": "0.1.24",

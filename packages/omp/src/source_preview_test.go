@@ -147,6 +147,22 @@ func TestSourceUsageUnknownAndMeasuredZero(test *testing.T) {
 	}
 }
 
+func TestSourceResetForkUsageStartsAfterInheritedEntry(t *testing.T) {
+	body := sourceJournal(t,
+		message("a", "", "assistant", map[string]any{"model": "m", "content": "copied", "usage": map[string]int{"input": 12}}),
+		message("b", "a", "assistant", map[string]any{"model": "m", "content": "boundary"}),
+		message("c", "b", "assistant", map[string]any{"model": "m", "content": "local", "usage": map[string]int{"input": 3}}))
+	body = bytes.Replace(body, []byte(`"type":"session"`), []byte(`"type":"session","inheritedThroughEntryId":"b"`), 1)
+	result, err := ReadSessionSource(t.Context(), sourceRequest(t, "summary", body))
+	if err != nil || len(result.Summary.Usage) != 1 || result.Summary.Usage[0].Input != 3 {
+		t.Fatal("reset fork charged copied work or lost local usage", result.Summary, err)
+	}
+	transcript, err := ReadSessionSource(t.Context(), sourceRequest(t, "transcript", body))
+	if err != nil || len(transcript.Parts) != 3 {
+		t.Fatal("usage boundary changed fork transcript", transcript.Parts, err)
+	}
+}
+
 func TestSourceReadPreservesUnfinishedToolsAndBounds(test *testing.T) {
 	body := sourceJournal(test, message("a", "", "assistant", map[string]any{"content": []map[string]any{
 		{"type": "text", "text": strings.Repeat("я", 20)},

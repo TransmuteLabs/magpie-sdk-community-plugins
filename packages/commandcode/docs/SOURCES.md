@@ -12,6 +12,13 @@ the header on both paths. The source comparison does not exercise the
 published CLI or live account behavior.
 Exact source identities are in `upstreamReferences20261204` in `source-lock.json`.
 
+The same plugin release adapts Community `ce7f9626e8ee`. Command Code
+omits the volatile Claude Code billing line at the head of instructions
+before dispatching Chat Completions, Responses, Messages, Messages token
+counting or Go native generation. The provider API paths preserve the
+remaining instruction content and cache marks. The change keeps the
+native request's prefix stable across turns.
+
 Command Code `0.1.8` imports the Community `0.1.24` API-key record
 (`key` and optional `metadata.userId`). Verification uses the existing
 read-only `/alpha/whoami` path. See `savedSignInReview` for the donor pin.

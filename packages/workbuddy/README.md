@@ -4,6 +4,9 @@ Standalone native Magpie SDK plugin providing Tencent **WorkBuddy** (`workbuddy`
 
 ## Capabilities
 
+Version `0.1.3` distinguishes repeated browser checks without a sign-in
+confirmation from a timeout fetching the confirmed account's details.
+
 - **Providers**:
   - `workbuddy` (China): Chat Completions (`/v2/chat/completions`), native Anthropic Messages for Claude models (`/v1/messages`), daily check-in (`account.checkin`), and switches `free_only` / `hide_dsh`.
   - `workbuddy-ai` (International): Chat Completions (`/v2/chat/completions`), growth/activity telemetry (`/v2/report`), and switches `ai_free_only` / `ai_hide_dsh`.

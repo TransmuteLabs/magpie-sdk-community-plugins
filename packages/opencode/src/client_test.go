@@ -337,3 +337,40 @@ func TestDefaultHTTPDoesNotRedirectAccountCredentials(t *testing.T) {
 		t.Fatal("redirect was treated as identity success")
 	}
 }
+
+func TestInferenceResponseHeaderTimeoutUsesCatalogFamily(t *testing.T) {
+	const model = `{"id":"fixture","type":"chat","family":"deepseek-flash","limit":{"context":128,"output":16},"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}}`
+	goListing, ok := goDiscoverModels([]byte(`{"opencode-go":{"id":"opencode-go","models":{"fixture":` + model + `}}}`))
+	if !ok || len(goListing.models) != 1 {
+		t.Fatal("Go family fixture was not admitted")
+	}
+	zenListing, ok := zenDiscoverModels([]byte(`{"data":[`+strings.NewReplacer("/go/openai/", "/openai/", "deepseek-flash", "gemini-pro").Replace(model)+`]}`), false)
+	if !ok || len(zenListing.models) != 1 {
+		t.Fatal("Zen family fixture was not admitted")
+	}
+	owner := &module{}
+	for _, tc := range []struct {
+		name   string
+		client *Client
+		want   time.Duration
+	}{
+		{"go-live", owner.inferenceClient(nil, goListing.family("fixture")), 10 * time.Minute},
+		{"zen-live", owner.inferenceClient(nil, zenListing.family("fixture")), 10 * time.Minute},
+		{"thin", owner.inferenceClient(nil, (&modelListing{}).family("deepseek-v4.1-flash")), 10 * time.Minute},
+		{"unknown", owner.inferenceClient(nil, goListing.family("deepseek-unlisted")), 5 * time.Minute},
+		{"other", owner.inferenceClient(nil, "claude"), 5 * time.Minute},
+		{"control", owner.client(nil), 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doer, cleanup, err := tc.client.HTTP.(proxyHTTP).factory("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			httpClient := doer.(*http.Client)
+			if transport := httpClient.Transport.(*http.Transport); transport.ResponseHeaderTimeout != tc.want || httpClient.Timeout != 0 {
+				t.Fatalf("header timeout %s, entire request timeout %s", transport.ResponseHeaderTimeout, httpClient.Timeout)
+			}
+		})
+	}
+}
