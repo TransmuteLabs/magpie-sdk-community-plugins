@@ -59,6 +59,51 @@ func TestOutboundRequestPreservesCanonicalSemantics(t *testing.T) {
 	}
 }
 
+func TestOutboundChatPreservesTextAfterUserImages(t *testing.T) {
+	body := []byte(`{"model":"swe-2-1","stream":true,"store":false,"messages":[
+		{"role":"user","cache_control":{"type":"ephemeral"},"content":[
+			{"type":"text","text":"before"},
+			{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}},
+			{"type":"image_url","image_url":{"url":"data:image/png;base64,AQ=="}},
+			{"type":"text","text":"between"},
+			{"type":"image_url","image_url":{"url":"data:image/png;base64,Ag=="}},
+			{"type":"text","text":"after"}]},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"read","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"call-1","content":"result"}]}`)
+	encoded, err := EncodeChatRequest(body, "fixture-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, err := readMessage(encoded.Payload, nil)
+	if err != nil || len(fields[3]) != 5 {
+		t.Fatalf("expected three user prompts and the unchanged tool exchange: %v", err)
+	}
+	for index, want := range []struct {
+		text   string
+		images []string
+	}{
+		{"before", []string{"AA==", "AQ=="}},
+		{"between", []string{"Ag=="}},
+		{"after", nil},
+	} {
+		prompt, err := readMessage(fields[3][index].b, chatPromptSchema)
+		if err != nil || prompt.number(2) != 1 || prompt.text(3) != want.text || len(prompt[10]) != len(want.images) ||
+			(len(prompt[8]) != 0) != (index == 2) {
+			t.Fatalf("user prompt %d lost its role, order, content or cache boundary: %v", index, err)
+		}
+		for imageIndex, wantImage := range want.images {
+			image, err := readMessage(prompt[10][imageIndex].b, nil)
+			if err != nil || image.text(1) != wantImage {
+				t.Fatalf("user prompt %d image %d changed: %v", index, imageIndex, err)
+			}
+		}
+	}
+	result, err := decodePrompt(fields[3][4].b)
+	if err != nil || result["role"] != "tool" || result["tool_call_id"] != "call-1" || result["content"] != "result" {
+		t.Fatalf("tool result changed: %v", err)
+	}
+}
+
 func TestOutboundRefusesLossyCanonicalInputs(t *testing.T) {
 	for name, body := range map[string]string{
 		"unknown control":     `{"model":"swe","messages":[{"role":"user","content":"x"}],"response_format":{"type":"json_object"}}`,
@@ -66,7 +111,7 @@ func TestOutboundRefusesLossyCanonicalInputs(t *testing.T) {
 		"missing tool result": `{"model":"swe","messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}]}`,
 		"orphan result":       `{"model":"swe","messages":[{"role":"tool","tool_call_id":"c","content":"x"}]}`,
 		"remote image":        `{"model":"swe","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/a.png"}}]}]}`,
-		"ordered content":     `{"model":"swe","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}},{"type":"text","text":"after"}]}]}`,
+		"ordered tool result": `{"model":"swe","messages":[{"role":"user","content":"inspect"},{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}},{"type":"text","text":"after"}]}]}`,
 		"late system":         `{"model":"swe","messages":[{"role":"user","content":"x"},{"role":"system","content":"late"}]}`,
 		"sampling":            `{"model":"swe","messages":[{"role":"user","content":"x"}],"top_p":2}`,
 		"two completions":     `{"model":"swe","messages":[{"role":"user","content":"x"}],"n":2}`,

@@ -92,3 +92,47 @@ func normalizeOutboundTurns(messages []outboundMessage, model string) ([]outboun
 	}
 	return result, nil
 }
+
+// A native prompt stores text before its images. Consecutive user prompts
+// preserve the original order when another text block follows an image.
+// Run after restoring deferred tool images so their original result stays whole.
+func splitOutboundUserPrompts(messages []outboundMessage) ([]outboundMessage, error) {
+	result := make([]outboundMessage, 0, len(messages))
+	for _, entry := range messages {
+		var parts []json.RawMessage
+		if entry.Role != "user" || json.Unmarshal(entry.Content, &parts) != nil {
+			result = append(result, entry)
+			continue
+		}
+		start, hasImage := 0, false
+		for index, part := range parts {
+			var block struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(part, &block); err != nil {
+				return nil, errors.New("invalid canonical user content part")
+			}
+			if block.Type == "text" && block.Text != "" && hasImage {
+				prompt := entry
+				content, err := json.Marshal(parts[start:index])
+				if err != nil {
+					return nil, errors.New("invalid canonical user content")
+				}
+				prompt.Content, prompt.Cache = content, nil
+				result = append(result, prompt)
+				start, hasImage = index, false
+			}
+			hasImage = hasImage || block.Type == "image_url"
+		}
+		if start != 0 {
+			content, err := json.Marshal(parts[start:])
+			if err != nil {
+				return nil, errors.New("invalid canonical user content")
+			}
+			entry.Content = content
+		}
+		result = append(result, entry)
+	}
+	return result, nil
+}

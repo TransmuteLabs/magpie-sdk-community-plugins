@@ -164,6 +164,10 @@ func EncodeChatRequest(body []byte, key string, resolvers ...SignatureResolver) 
 	if err != nil {
 		return EncodedChat{}, err
 	}
+	messages, err = splitOutboundUserPrompts(messages)
+	if err != nil {
+		return EncodedChat{}, err
+	}
 	payload := addText(nil, 21, request.Model)
 	var prompts [][]byte
 	signed := false
