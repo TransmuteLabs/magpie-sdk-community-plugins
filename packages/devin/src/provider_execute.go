@@ -161,6 +161,7 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 	var body struct {
 		Model  string `json:"model"`
 		Stream bool   `json:"stream"`
+		Effort string `json:"reasoning_effort"`
 	}
 	if json.Unmarshal(request.Body, &body) != nil || body.Model == "" {
 		return nil, &sdk.Error{Code: "invalid_params", Message: "Invalid Devin request body: expected a model string and optional boolean stream", Outcome: "not-started"}
@@ -298,7 +299,7 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 		if err != nil {
 			return nil, &sdk.Error{Code: "invalid_params", Message: "Invalid native output limit", Outcome: "not-started"}
 		}
-		nativeModel, err := owner.resolveModel(ctx, client, credentials, state, request.Model, "")
+		nativeModel, err := owner.resolveModel(ctx, client, credentials, state, request.Model, body.Effort)
 		if err != nil {
 			return nil, moduleFailure(err, "not-started")
 		}

@@ -225,6 +225,65 @@ func TestProviderDomainSelectionUsesCurrentAccountVariantsAndKeepsConcreteUIDs(t
 	}
 }
 
+func TestPairedNativeUsesHostSelectedEffort(t *testing.T) {
+	dispatched := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case outbound.ModelsPath:
+			w.Header().Set("Content-Type", "application/proto")
+			w.Write(domainCatalog())
+		case outbound.ChatPath:
+			_, payload, err := codec.ReadConnectFrame(r.Body, false)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			fields, err := codec.RawFields(payload)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			dispatched <- string(fields[21])
+			w.Header().Set("Content-Type", "application/connect+proto")
+			w.Write(nativeFrame(2, []byte(`{"error":{"code":"resource_exhausted"}}`)))
+		default:
+			t.Errorf("unexpected operation %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	peer, _ := providerPeer(t, server.URL)
+	selectAccount(peer, server.URL)
+	const model = "claude-opus-5"
+	payload := nativeFields(nativeText(21, model),
+		nativeText(3, string(nativeFields(nativeNumber(2, 1), nativeText(3, "hello")))))
+	result, _ := peer.call(t, sdk.MethodInboundDecode, sdk.NativeRequest{ID: "devin", ResponseID: "effort",
+		Headers: chatHeaders(), Body: nativeFrame(0, payload)})
+	var decoded sdk.DecodedRequest
+	if result.Error != nil || json.Unmarshal(result.Result, &decoded) != nil {
+		t.Fatalf("inbound decode: %+v", result.Error)
+	}
+	defer peer.call(t, sdk.MethodInboundResponse, sdk.ResponseEvent{ID: "devin", ResponseID: "effort", Action: "finish"})
+	body := []byte(`{"model":"claude-opus-5","messages":[{"role":"user","content":"hello"}],"stream":true,"reasoning_effort":"xhigh"}`)
+	request := fixtureExecute(body, sdk.ExecuteOptions{CallerID: "domain-caller", Native: decoded.Metadata})
+	request.Model = model
+	result, _ = peer.call(t, sdk.MethodProviderExecute, request)
+	if result.Error == nil || result.Error.Outcome != "uncertain" {
+		t.Fatalf("expected the fixture's terminal refusal: %+v", result.Error)
+	}
+	select {
+	case got := <-dispatched:
+		want := string(nativeText(21, "claude-opus-5-xhigh"))
+		if got != want {
+			t.Fatalf("paired native execution selected %x, want %x", got, want)
+		}
+	default:
+		t.Fatal("native request did not reach the fixture")
+	}
+}
+
 func TestProviderDomainAPI9QuotaKeepsNumericAmountsBalanceSpansAndPlanEnd(t *testing.T) {
 	for _, consumed := range []string{`"0"`, `"1.5"`, `null`} {
 		t.Run(consumed, func(t *testing.T) {

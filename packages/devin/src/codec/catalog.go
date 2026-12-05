@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -397,6 +398,7 @@ func encodeCatalog(body []byte, kind CatalogKind) ([]byte, error) {
 		id, label, description string
 		window, output         int32
 		images                 bool
+		efforts                []string
 	}
 	var entries []catalogModel
 	var labels map[string]int
@@ -445,11 +447,32 @@ func encodeCatalog(body []byte, kind CatalogKind) ([]byte, error) {
 		if kind == ModelStatuses {
 			continue
 		}
-		entries = append(entries, catalogModel{
+		entry := catalogModel{
 			id: id, label: label, description: description,
 			window: window, output: output, images: images,
-		})
+		}
+		if kind == CliModels || kind == CliModelsSite {
+			if raw, ok := model["reasoning_levels"]; ok && json.Unmarshal(raw, &entry.efforts) != nil {
+				return nil, errors.New("invalid canonical model reasoning levels")
+			}
+		}
+		entries = append(entries, entry)
 		labels[label]++
+	}
+	// Keep a real catalog ID ahead of any spelling derived from an effort.
+	// Magpie takes this suffix as an explicit effort on the base model.
+	for _, entry := range entries {
+		for _, effort := range entry.efforts {
+			id := entry.id + ":" + effort
+			if !slices.Contains(effortOrder, effort) || len(id) > 256 || seen[id] {
+				continue
+			}
+			variant := entry
+			variant.id, variant.label, variant.efforts = id, entry.label+" ("+effort+")", nil
+			entries = append(entries, variant)
+			seen[id] = true
+			labels[variant.label]++
+		}
 	}
 	var native []byte
 	for _, entry := range entries {

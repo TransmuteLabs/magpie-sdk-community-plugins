@@ -176,6 +176,36 @@ func TestCLILaunchRejectsExternalOverrides(t *testing.T) {
 	}
 }
 
+func TestCLILaunchKeepsExplicitInProcessMode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("XDG_DATA_HOME", home)
+	t.Setenv("DEVIN_API_KEY", "gateway-fixture-key")
+	t.Setenv("WINDSURF_API_SERVER_URL", "http://127.0.0.1:3425")
+	executable := filepath.Join(home, "devin", "cli", "_versions", "current", "bin", "devin")
+	if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const child = `#!/bin/sh
+[ "$1" = --config ] && [ -r "$2" ] &&
+[ "$3" = --process-model ] && [ "$4" = in-process ] &&
+[ "$5" = -p ] && [ "$6" = -- ] && [ "$7" = --process-model=daemon ] &&
+[ "$#" = 7 ]
+`
+	if err := os.WriteFile(executable, []byte(child), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"-p", "--process-model", "in-process", "--", "--process-model=daemon"},
+		{"--process-model=in-process", "-p", "--", "--process-model=daemon"},
+	} {
+		if err := runCLI(t.Context(), args); err != nil {
+			t.Errorf("%v: equivalent process mode did not launch: %v", args, err)
+		}
+	}
+}
+
 func TestCLIModelIgnoresPromptArguments(t *testing.T) {
 	for _, tt := range []struct {
 		name string

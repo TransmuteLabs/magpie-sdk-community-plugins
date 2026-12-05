@@ -184,6 +184,36 @@ func TestCatalogDecodeRefusals(t *testing.T) {
 	}
 }
 
+func TestCLICatalogKeepsAdvertisedEfforts(t *testing.T) {
+	const catalog = `{"object":"list","data":[
+		{"object":"model","id":"provider/opus","display_name":"Opus","reasoning_levels":["medium","high","high","unknown"]},
+		{"object":"model","id":"provider/opus:medium","display_name":"Existing medium"}
+	]}`
+	for _, kind := range []CatalogKind{CliModels, CliModelsSite, CascadeModels} {
+		t.Run(string(kind), func(t *testing.T) {
+			payload, err := encodeCatalog([]byte(catalog), kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			models, err := DecodeNativeModels(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"provider/opus", "provider/opus:medium"}
+			if kind != CascadeModels {
+				want = append(want, "provider/opus:high")
+			}
+			var ids []string
+			for _, model := range models {
+				ids = append(ids, model.UID)
+			}
+			if !reflect.DeepEqual(ids, want) {
+				t.Fatalf("catalog model IDs = %v, want %v", ids, want)
+			}
+		})
+	}
+}
+
 func TestCatalogReplyRecoveredDescriptorGolden(t *testing.T) {
 	expected, err := hex.DecodeString("0a2c0a054c6162656c2000280190018001b2010867726f75702f6f6bba01082080016820c80100da01046e6f7465")
 	if err != nil {

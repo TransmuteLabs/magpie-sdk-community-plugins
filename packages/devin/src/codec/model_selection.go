@@ -232,6 +232,10 @@ func isClaudeModel(id string) bool {
 }
 
 func ResolveNativeModel(models []NativeModel, id, effort string) (string, error) {
+	effort, err := normalizeEffort(effort)
+	if err != nil {
+		return "", err
+	}
 	families := nativeFamilies(models)
 	for _, family := range families {
 		for _, name := range familyNames(family) {

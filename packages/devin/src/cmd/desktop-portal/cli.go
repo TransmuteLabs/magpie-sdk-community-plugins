@@ -53,6 +53,7 @@ func runCLI(ctx context.Context, args []string) error {
 	if gateway.Hostname() == "localhost" {
 		gateway.Host = net.JoinHostPort("127.0.0.1", gateway.Port())
 	}
+	args = withoutExplicitInProcess(args)
 	if err := validateCLIArgs(args); err != nil {
 		return err
 	}
@@ -115,6 +116,25 @@ func runCLI(ctx context.Context, args []string) error {
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = 5 * time.Second
 	return command.Run()
+}
+
+func withoutExplicitInProcess(args []string) []string {
+	var forwarded []string
+	for index := 0; index < len(args); index++ {
+		switch args[index] {
+		case "--":
+			return append(forwarded, args[index:]...)
+		case "--process-model=in-process":
+			continue
+		case "--process-model":
+			if index+1 < len(args) && args[index+1] == "in-process" {
+				index++
+				continue
+			}
+		}
+		forwarded = append(forwarded, args[index])
+	}
+	return forwarded
 }
 
 func validateCLIArgs(args []string) error {
