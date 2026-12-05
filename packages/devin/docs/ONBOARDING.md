@@ -1,6 +1,6 @@
 # Devin accounts in Providers
 
-The complete 0.8.13 and paired 0.5.1 packages register Devin in **Providers →
+The complete 0.8.14 and paired 0.5.1 packages register Devin in **Providers →
 Add → Subscriptions** using the SDK `provider-signin` capability. Both
 variants also require the host's `provider-saved-signin` capability for the
 import below. The complete package registers the `devin-native` profile in
@@ -161,3 +161,35 @@ follow-CLI refresh refuses a key from another organization without changing
 the stored generation or the credential used by inference, then advances
 only the selected generation for a verified replacement. The fixtures use
 a local mock, and live Devin sign-in remains unverified.
+
+## Stock Devin CLI rollout
+
+The ordinary complete 0.8.14 package on Linux and macOS requires SDK 1.26
+and uses the stock `devin-native` profile. Darwin arm64 also retains the
+separate Desktop integration. Use `--legacy-cli-profile` with the package
+builder to reproduce the 0.8.13 launcher composition in local fixtures.
+The paired-only and inbound-only distributions retain their own contracts.
+
+Install the Magpie host with SDK 1.26 first and verify that it can still
+connect and disconnect the installed legacy package. Cover both the shell
+launcher and the packaged Darwin CLI launcher. If legacy ownership is
+active, disconnect with the recorded legacy package and descriptor before
+installing or connecting the replacement. Keep the legacy package available
+for this transition and retain those runtime cases in the release gate.
+
+Gate the candidate against the stock CLI using saved credentials only.
+Verify chat and catalog RPCs, headless startup without `--model`, an
+existing-session resume, model routing, and byte-and-mode restoration on
+disconnect. Also verify archiving a custom organization profile, refusal
+after either file drifts, and FollowCLI refresh against the official
+archived identity. The stock portal puts the selected route first when it
+appears in the scoped catalog. Ordinary chat retains the active UID sent
+by the CLI. Verify headless startup with multiple listed routes and resume
+an existing session immediately after replacing its credentials endpoint,
+without a prior `devin models` command. Record the active UID separately
+from historical model IDs and verify the original session ID and history.
+
+Publish the ordinary replacement only after the SDK 1.26 host is available.
+An older host can use the exact `devin-inbound-v0.8.13` pin. For rollback,
+disconnect the stock binding on the 1.26 host before reinstalling the legacy
+package or downgrading the host.

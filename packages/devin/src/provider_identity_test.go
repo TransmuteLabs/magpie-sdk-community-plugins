@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -403,5 +404,119 @@ func TestProviderCLICredentialsFlatFormat(t *testing.T) {
 		if _, accepted := parseCLICredentials(malformed); accepted {
 			t.Fatal("ambiguous or malformed CLI file was accepted")
 		}
+	}
+}
+
+func TestFollowCLIArchiveRequiresActiveStockProfile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stock CLI profile uses the default Unix data root")
+	}
+	marked, err := cliProfileCredentials(cliProfileTestEndpoint, cliProfileTestKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const archived = "windsurf_api_key = \"synthetic-archived-key\"\n"
+	for _, tc := range []struct {
+		name, stock, archive, override, want string
+		stockMode, archiveMode               os.FileMode
+		symlink                              bool
+	}{
+		{"active", string(marked), archived, "", "synthetic-archived-key", 0o600, 0o600, false},
+		{"missing stock", "", archived, "", "", 0, 0o600, false},
+		{"malformed stock", "invalid", archived, "", "", 0o600, 0o600, false},
+		{"other stock origin", archived + "api_server_url = 'https://other.example.invalid'\n", archived, "", "", 0o600, 0o600, false},
+		{"mismatched native URLs", strings.Replace(string(marked), "devin_api_url", "other_api_url", 1), archived, "", "", 0o600, 0o600, false},
+		{"ordinary stock", "windsurf_api_key = 'synthetic-live-key'\n", archived, "", "synthetic-live-key", 0o600, 0o600, false},
+		{"ordinary stock env mismatch", archived, archived, cliProfileTestEndpoint, "", 0o600, 0o600, false},
+		{"marked stock env mismatch", string(marked), archived, cliProfileTestEndpoint, "", 0o600, 0o600, false},
+		{"public stock", string(marked), archived, "", "", 0o644, 0o600, false},
+		{"public archive", string(marked), archived, "", "", 0o600, 0o644, false},
+		{"other archive origin", string(marked), archived + "api_server_url = 'https://org.example.invalid'\n", "", "", 0o600, 0o600, false},
+		{"symlink archive", string(marked), archived, "", "", 0o600, 0o600, true},
+		{"oversized archive", string(marked), strings.Repeat("x", cliCredentialsMax+1), "", "", 0o600, 0o600, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_DATA_HOME", "")
+			t.Setenv("WINDSURF_API_SERVER_URL", tc.override)
+			stock := filepath.Join(home, cliProfileCredentialPath)
+			archive := filepath.Join(home, cliProfileArchivePath)
+			if err := os.MkdirAll(filepath.Dir(stock), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.stockMode != 0 {
+				if err := os.WriteFile(stock, []byte(tc.stock), tc.stockMode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(stock, tc.stockMode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := archive
+			if tc.symlink {
+				file += ".fixture"
+				if err := os.Symlink(file, archive); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(file, []byte(tc.archive), tc.archiveMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(file, tc.archiveMode); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readCLICredentials(outbound.DefaultServer)
+			if (err == nil) != (tc.want != "") || got.Key != tc.want {
+				t.Errorf("credential selection did not match the expected result (error: %v)", err)
+			}
+		})
+	}
+}
+
+func TestFollowCLIArchiveWithExplicitXDGDataHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stock CLI profile uses the default Unix data root")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("WINDSURF_API_SERVER_URL", "")
+	marked, err := cliProfileCredentials(cliProfileTestEndpoint, cliProfileTestKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "synthetic-archived-key"
+	stockRoot := filepath.Join(home, ".local", "share")
+	otherRoot := filepath.Join(home, "other")
+	for _, root := range []string{stockRoot, otherRoot} {
+		if err := os.MkdirAll(filepath.Join(root, "devin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, cliCredentialsFile), marked, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, cliCredentialsArchive), []byte("windsurf_api_key = '"+key+"'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := filepath.Join(home, "alias")
+	if err := os.Symlink(stockRoot, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, root string
+		want       bool
+	}{
+		{"explicit default", stockRoot, true},
+		{"alias of default", alias, true},
+		{"different directory", otherRoot, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_DATA_HOME", tc.root)
+			got, err := readCLICredentials(outbound.DefaultServer)
+			if tc.want && (err != nil || got.Key != key) || !tc.want && (err == nil || got.Key != "") {
+				t.Errorf("credential selection did not match the expected result (error: %v)", err)
+			}
+		})
 	}
 }

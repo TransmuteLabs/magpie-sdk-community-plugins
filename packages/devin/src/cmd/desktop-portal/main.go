@@ -17,6 +17,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--magpie-mode" && os.Args[2] == "cli-service" {
+		if err := runCLIService(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--magpie-mode" && os.Args[2] == "desktop-signin-recover" {
 		data, err := desktopSignInDataHome()
 		if err == nil {

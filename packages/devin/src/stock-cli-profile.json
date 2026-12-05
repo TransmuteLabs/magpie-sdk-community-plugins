@@ -1,0 +1,46 @@
+{
+  "version": "0.8.14",
+  "api": 26,
+  "agent": {
+    "id": "devin-native",
+    "name": "Devin CLI",
+    "bin": "devin",
+    "profile": {"target": "devin"},
+    "ua": ["devin-cli/"],
+    "fields": [{"key": "model", "label": "Model"}],
+    "configFiles": [".local/share/devin/credentials.toml", ".local/share/devin/.magpie-cli-credentials.toml"],
+    "portal": {
+      "service": "devin-cli-portal",
+      "endpoint": "native",
+      "configureAction": "devin-cli-portal.configure",
+      "keyPrefix": "sk-magpie-devin-cli-"
+    }
+  },
+  "service": {
+    "id": "devin-cli-portal",
+    "runtime": "exec",
+    "entry": "desktop-portal",
+    "args": ["--magpie-mode", "cli-service"],
+    "contract": {"id": "devin-cli-portal", "version": 1},
+    "methods": ["devin-cli-portal.configure"],
+    "start": "lazy",
+    "ready": {"timeoutMs": 10000, "httpEndpoints": ["native"]}
+  },
+  "action": {
+    "id": "devin-cli-portal.configure",
+    "component": "devin-cli-portal",
+    "effect": "read",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gateway", "gatewayKey", "portalKey", "model", "revision"],
+      "properties": {
+        "gateway": {"type": "string"},
+        "gatewayKey": {"type": "string"},
+        "portalKey": {"type": "string"},
+        "model": {"type": "string"},
+        "revision": {"type": "string"}
+      }
+    }
+  }
+}

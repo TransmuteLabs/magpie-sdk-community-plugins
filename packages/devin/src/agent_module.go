@@ -41,6 +41,8 @@ type agentOptions struct {
 	Gateway        string                   `json:"gateway"`
 	Key            string                   `json:"key"`
 	Launcher       string                   `json:"launcher,omitempty"`
+	PortalEndpoint string                   `json:"portalEndpoint,omitempty"`
+	PortalKey      string                   `json:"portalKey,omitempty"`
 	OwnedFiles     []sdk.ActionSettingFile  `json:"ownedFiles,omitempty"`
 	Models         json.RawMessage          `json:"models"`
 	Field          string                   `json:"field,omitempty"`
@@ -116,11 +118,6 @@ func newAgentManifest(options ModuleOptions, manifest sdk.Manifest) (sdk.Module,
 	module.Manifest = manifest
 	module.Handlers[sdk.MethodAgentInspect] = owner.inspect
 	module.Handlers[sdk.MethodAgentPlan] = owner.plan
-	for _, kind := range []codec.AccountKind{codec.UserStatus, codec.TeamSettings, codec.ManagedPlugins,
-		codec.ManagedPluginBundle, codec.ModelAssignment} {
-		module.Inbounds = append(module.Inbounds, codec.AccountAdapter{Kind: kind})
-	}
-	module.Inbounds = append(module.Inbounds, &pairedAdapter{desktop: true})
 	if options.Now == nil {
 		options.Now = time.Now
 	}
@@ -131,7 +128,10 @@ func newAgentManifest(options ModuleOptions, manifest sdk.Manifest) (sdk.Module,
 	module.Actions = make(map[string]sdk.Handler)
 	for _, declaration := range manifest.AccountOperations {
 		module.Actions[declaration.Action] = provider.accountOperation
+		module.Inbounds = append(module.Inbounds, codec.AccountAdapter{Kind: codec.AccountKind(declaration.ID)})
 	}
+	module.Inbounds = append(module.Inbounds, &pairedAdapter{desktop: true})
+	_, agentAssignments := manifest.AccountOperation(string(codec.ModelAssignment))
 	if task, found := manifest.AccountTask(ProviderID, cacheTaskID); found {
 		module.Actions[task.Action] = provider.cacheTask
 	}
@@ -159,7 +159,7 @@ func newAgentManifest(options ModuleOptions, manifest sdk.Manifest) (sdk.Module,
 			if !ok {
 				return sdk.ModuleReady{}, dispose, agentFailure("Missing Devin agent provider state")
 			}
-			state.agentAssignments = true
+			state.agentAssignments = manifest.Contract.Has(sdk.NativeAccountOperations) && agentAssignments
 			state.inferenceHandoff = manifest.Contract.Has(sdk.RequestInferenceTransportHandoff)
 			state.richQuota = true
 			_, state.cacheTasks = manifest.AccountTask(ProviderID, cacheTaskID)
@@ -261,7 +261,9 @@ func (owner *agentOwner) inspect(ctx context.Context, call sdk.Call, _ *sdk.Stre
 	switch request.ID {
 	case AgentID:
 		detail = "Native Connect chat/catalog and selected-account bootstrap with session identifiers"
-		if runtime.GOOS == "darwin" && owner.manifest.Contract.Version.Minor >= sdk.AgentProfileExecutableAPIMinor {
+		if slices.Contains(descriptor.ConfigFiles, cliProfileCredentialPath) {
+			detail = "Standalone Devin CLI using its existing profile and a host-owned portal"
+		} else if runtime.GOOS == "darwin" && owner.manifest.Contract.Version.Minor >= sdk.AgentProfileExecutableAPIMinor {
 			detail = "Standalone Devin CLI with its own Magpie profile and local model catalog"
 		}
 	case DesktopAgentID:
@@ -334,12 +336,17 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 	default:
 		return nil, agentFailure("Unsupported Devin agent action")
 	}
+	stockCLI := request.ID == AgentID && slices.Contains(descriptor.ConfigFiles, cliProfileCredentialPath)
+	usesPortal := stockCLI
+	if usesPortal && request.Binding.Connected && len(options.OwnedFiles) == 0 {
+		return nil, agentFailure("Devin CLI requires its applied profile snapshots")
+	}
 	if change.Connected {
 		validGateway := agentLoopback
 		if request.ID == DesktopAgentID || descriptor.Launch != nil && descriptor.Launch.Executable == "desktop-portal" {
 			validGateway = desktopGatewayOrigin
 		}
-		if !validGateway(options.Gateway) {
+		if !usesPortal && !validGateway(options.Gateway) {
 			return nil, agentFailure("Devin launch requires a loopback gateway origin")
 		}
 		if hasModel {
@@ -354,6 +361,43 @@ func (owner *agentOwner) plan(ctx context.Context, call sdk.Call, _ *sdk.Stream)
 		return nil, agentFailure("Devin native agent change does not match the host binding")
 	}
 	files := []sdk.FileChange{}
+	if usesPortal && (change.Connected || request.Binding.Connected) {
+		var settings sdk.ActionSettings
+		if err := decodeParams(request.Settings, &settings); err != nil {
+			return nil, agentFailure("Devin CLI requires its checked profile snapshots")
+		}
+		current, err := cliProfileSettings(settings.Files)
+		if err != nil {
+			return nil, agentFailure(err.Error())
+		}
+		var previous cliProfileSnapshots
+		var owned *cliProfileSnapshots
+		if len(options.OwnedFiles) != 0 {
+			if !request.Binding.Connected {
+				return nil, agentFailure("The Devin CLI profile requires an active owned binding")
+			}
+			applied, err := cliProfileSettings(options.OwnedFiles)
+			if err != nil {
+				return nil, agentFailure(err.Error())
+			}
+			var before []sdk.ActionSettingFile
+			if json.Unmarshal(options.Previous, &before) != nil {
+				return nil, agentFailure("Devin CLI requires its original profile snapshots")
+			}
+			previous, err = cliProfileSettings(before)
+			if err != nil {
+				return nil, agentFailure(err.Error())
+			}
+			owned = &applied
+		}
+		if change.Connected && options.Key != "" && options.Key == options.PortalKey {
+			return nil, agentFailure("Devin CLI portal and gateway keys must be distinct")
+		}
+		files, err = cliProfileFiles(current, previous, owned, change.Connected, options.PortalEndpoint, options.PortalKey)
+		if err != nil {
+			return nil, agentFailure(err.Error())
+		}
+	}
 	if request.ID == DesktopAgentID && len(descriptor.ConfigFiles) != 0 {
 		if !change.Connected && !request.Binding.Connected {
 			return sdk.AgentPlan{Files: files, Binding: change}, nil

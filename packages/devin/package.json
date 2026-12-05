@@ -1,6 +1,6 @@
 {
   "name": "devin-inbound",
-  "version": "0.8.13",
+  "version": "0.8.14",
   "description": "Devin native protocol, provider, and agent integration",
   "private": true,
   "magpie": {"name": "Devin", "icon": "devin"}

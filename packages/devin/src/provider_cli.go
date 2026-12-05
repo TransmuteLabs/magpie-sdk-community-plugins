@@ -1,6 +1,7 @@
 package devin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -16,8 +17,9 @@ import (
 )
 
 const (
-	cliCredentialsFile = "devin/credentials.toml"
-	cliCredentialsMax  = 64 << 10
+	cliCredentialsFile    = "devin/credentials.toml"
+	cliCredentialsArchive = "devin/.magpie-cli-credentials.toml"
+	cliCredentialsMax     = 64 << 10
 )
 
 type cliImportIdentity struct {
@@ -79,56 +81,118 @@ func (identity cliImportIdentity) verify(ctx context.Context, client *outbound.C
 	return current, status, nil
 }
 
+func cliCredentialsUnavailable() *sdk.Error {
+	return &sdk.Error{Code: "not_found", Message: "Devin CLI credentials.toml is unavailable or unsupported", Outcome: "not-started"}
+}
+
 func readCLICredentials(server string) (outbound.Credentials, error) {
-	unavailable := &sdk.Error{Code: "not_found", Message: "Devin CLI credentials.toml is unavailable or unsupported", Outcome: "not-started"}
 	base := os.Getenv("XDG_DATA_HOME")
 	if appdata := os.Getenv("APPDATA"); runtime.GOOS == "windows" && appdata != "" {
 		base = appdata
 	}
+	implicitDefault := base == ""
 	if base == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return outbound.Credentials{}, unavailable
+			return outbound.Credentials{}, cliCredentialsUnavailable()
 		}
 		base = filepath.Join(home, ".local", "share")
 	}
 	if !filepath.IsAbs(base) {
-		return outbound.Credentials{}, unavailable
+		return outbound.Credentials{}, cliCredentialsUnavailable()
 	}
 	root, err := os.OpenRoot(base)
 	if err != nil {
-		return outbound.Credentials{}, unavailable
+		return outbound.Credentials{}, cliCredentialsUnavailable()
 	}
 	defer root.Close()
-	before, err := root.Lstat(cliCredentialsFile)
-	if err != nil || !before.Mode().IsRegular() {
-		return outbound.Credentials{}, unavailable
-	}
-	file, err := root.OpenFile(cliCredentialsFile, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	stock, mode, err := readCLIFile(root, cliCredentialsFile, false)
 	if err != nil {
-		return outbound.Credentials{}, unavailable
+		return outbound.Credentials{}, err
+	}
+	fields, ok := parseCLICredentials(string(stock))
+	if !ok {
+		return outbound.Credentials{}, cliCredentialsUnavailable()
+	}
+	if override := os.Getenv("WINDSURF_API_SERVER_URL"); override != "" && strings.TrimRight(override, "/") != server {
+		return outbound.Credentials{}, cliCredentialsWrongServer()
+	}
+	if runtime.GOOS == "windows" || server != outbound.DefaultServer ||
+		mode != cliProfileCredentialMode || !markedCLIProfile(fields) ||
+		!implicitDefault && !isDefaultCLIDataRoot(root) {
+		return cliVendorCredentials(fields, server)
+	}
+	archive, _, err := readCLIFile(root, cliCredentialsArchive, true)
+	if err != nil {
+		return outbound.Credentials{}, err
+	}
+	// An official sign-in or a disconnect may replace stock while the
+	// archive is being read. Its authorization must still be active.
+	again, mode, err := readCLIFile(root, cliCredentialsFile, true)
+	if err != nil || mode != cliProfileCredentialMode || !bytes.Equal(stock, again) {
+		return outbound.Credentials{}, cliCredentialsUnavailable()
+	}
+	return officialCLIArchive(archive)
+}
+
+// Compare the open directory against the stock location so an explicit XDG
+// spelling can use the archive only when it resolves to that same directory.
+func isDefaultCLIDataRoot(root *os.Root) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return false
+	}
+	stock, err := os.Stat(filepath.Join(home, ".local", "share"))
+	if err != nil {
+		return false
+	}
+	active, err := root.Stat(".")
+	return err == nil && os.SameFile(stock, active)
+}
+
+func readCLIFile(root *os.Root, name string, private bool) ([]byte, os.FileMode, error) {
+	unavailable := cliCredentialsUnavailable()
+	before, err := root.Lstat(name)
+	if err != nil || !before.Mode().IsRegular() {
+		return nil, 0, unavailable
+	}
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, 0, unavailable
 	}
 	defer file.Close()
 	after, err := file.Stat()
-	if err != nil || !os.SameFile(before, after) {
-		return outbound.Credentials{}, unavailable
+	if err != nil || !os.SameFile(before, after) || after.Size() > cliCredentialsMax ||
+		private && after.Mode() != cliProfileCredentialMode {
+		return nil, 0, unavailable
 	}
 	body, err := io.ReadAll(io.LimitReader(file, cliCredentialsMax+1))
 	if err != nil || len(body) > cliCredentialsMax {
-		return outbound.Credentials{}, unavailable
+		return nil, 0, unavailable
 	}
-	values, ok := parseCLICredentials(string(body))
+	afterRead, err := root.Lstat(name)
+	if err != nil || !os.SameFile(after, afterRead) || afterRead.Mode() != after.Mode() ||
+		afterRead.Size() != after.Size() || !afterRead.ModTime().Equal(after.ModTime()) {
+		return nil, 0, unavailable
+	}
+	return body, after.Mode(), nil
+}
+
+func cliCredentialsWrongServer() *sdk.Error {
+	return &sdk.Error{Code: "permission_denied", Message: "Devin CLI sign-in belongs to a different server", Outcome: "not-started"}
+}
+
+func cliVendorCredentials(values map[string]string, server string) (outbound.Credentials, error) {
 	credentials := outbound.Credentials{Key: values["windsurf_api_key"]}
-	if !ok || credentials.Validate() != nil {
-		return outbound.Credentials{}, unavailable
+	if strings.HasPrefix(credentials.Key, cliProfileKeyPrefix) || credentials.Validate() != nil {
+		return outbound.Credentials{}, cliCredentialsUnavailable()
 	}
 	origin, exists := values["api_server_url"]
 	if !exists {
 		origin = outbound.DefaultServer
 	}
-	override := os.Getenv("WINDSURF_API_SERVER_URL")
-	if strings.TrimRight(origin, "/") != server || override != "" && strings.TrimRight(override, "/") != server {
-		return outbound.Credentials{}, &sdk.Error{Code: "permission_denied", Message: "Devin CLI sign-in belongs to a different server", Outcome: "not-started"}
+	if strings.TrimRight(origin, "/") != server {
+		return outbound.Credentials{}, cliCredentialsWrongServer()
 	}
 	return credentials, nil
 }

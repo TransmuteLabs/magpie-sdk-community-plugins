@@ -17,13 +17,15 @@ DESKTOP_REGISTRY_API = 25
 sys.path.insert(0, str(PACKAGE.parents[1] / "scripts"))
 
 from _workspace import build_environment
-from provenance import source_lock
+from provenance import _identity, apply_stock_cli_profile, source_lock
 
 
-def build(destination, inbound_only=False, agent=True, sdk=None, desktop_development=False):
+def build(destination, inbound_only=False, agent=True, sdk=None, desktop_development=False, stock_cli_profile=None):
     source = PACKAGE / "src"
     manifest_name = "magpie-inbound.json" if inbound_only else "magpie-agent.json" if agent else "magpie-plugin.json"
     provenance = source_lock(PACKAGE, manifest_name)
+    if stock_cli_profile is None:
+        stock_cli_profile = agent and not inbound_only
     supervisor_source = PACKAGE / DESKTOP_SUPERVISOR
     with build_environment(PACKAGE, sdk) as (env, _):
         target = json.loads(subprocess.check_output(
@@ -57,11 +59,15 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
                 del cli_agent["launch"]["plain"]
             manifest["contract"]["version"]["minor"] = api
             manifest["compatibility"]["hostAPI"] = f"^1.{api}"
-            provenance["plugin"]["sdkMinimum"] = f"1.{api}"
             agents = manifest.setdefault("agents", [])
             if any(item.get("id") == desktop_agent.get("id") for item in agents):
                 raise SystemExit("duplicate Desktop agent descriptor")
             manifest["agents"] = [*agents, desktop_agent]
+        if stock_cli_profile:
+            if not agent or inbound_only or target["GOOS"] not in ("darwin", "linux"):
+                raise SystemExit("The stock Devin CLI profile requires a complete Linux or macOS distribution")
+            apply_stock_cli_profile(manifest, source)
+        provenance["plugin"] = _identity(manifest)
         suffix = {"darwin": ".dylib", "windows": ".dll"}.get(target["GOOS"], ".so")
         destination = Path(destination).resolve()
         destination.mkdir(parents=True, exist_ok=not include_desktop)
@@ -74,10 +80,11 @@ def build(destination, inbound_only=False, agent=True, sdk=None, desktop_develop
         )
         subprocess.run([
             "go", "build", "-mod=readonly", "-trimpath", "-buildmode=c-shared",
+            *(["-ldflags=-X main.stockCLIProfile=enabled"] if stock_cli_profile else []),
             "-o", str(destination / entry),
             native_entry,
         ], cwd=source, env=env, check=True)
-        if include_desktop:
+        if include_desktop or stock_cli_profile:
             subprocess.run([
                 "go", "build", "-mod=readonly", "-trimpath",
                 "-o", str(destination / "desktop-portal"), "./cmd/desktop-portal",
@@ -112,10 +119,16 @@ if __name__ == "__main__":
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--desktop-development", action="store_true",
                         help="include Desktop on Linux amd64 (included by default on macOS arm64)")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--stock-cli-profile", dest="stock_cli_profile", action="store_true",
+                         help="explicit alias for the complete stock profile (SDK 1.26)")
+    profile.add_argument("--legacy-cli-profile", dest="stock_cli_profile", action="store_false",
+                         help="build the 0.8.13 launcher-based complete distribution for local fixtures")
+    parser.set_defaults(stock_cli_profile=None)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inbound-only", action="store_true")
     mode.add_argument("--paired-only", action="store_true")
     mode.add_argument("--agent", action="store_true", help="explicit alias for the complete default package")
     args = parser.parse_args()
     build(args.output, inbound_only=args.inbound_only, agent=not args.paired_only, sdk=args.sdk,
-          desktop_development=args.desktop_development)
+          desktop_development=args.desktop_development, stock_cli_profile=args.stock_cli_profile)

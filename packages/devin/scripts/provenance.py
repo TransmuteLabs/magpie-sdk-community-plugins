@@ -33,11 +33,39 @@ def _identity(manifest):
             "nativeABI": manifest["compatibility"]["nativeABI"]}
 
 
-def source_lock(source, manifest_name="magpie-agent.json"):
+def apply_stock_cli_profile(manifest, source):
+    stock = _read(source / "stock-cli-profile.json")
+    api = stock["api"]
+    manifest["version"] = stock["version"]
+    manifest["contract"]["version"]["minor"] = api
+    manifest["compatibility"]["hostAPI"] = f"^1.{api}"
+    manifest["agents"] = [stock["agent"] if item["id"] == stock["agent"]["id"] else item
+                          for item in manifest["agents"]]
+    manifest.setdefault("services", []).append(stock["service"])
+    operations = manifest.pop("accountOperations", [])
+    retained = [operation for operation in operations if operation["agent"] != stock["agent"]["id"]]
+    removed_actions = {operation["action"] for operation in operations} - {
+        operation["action"] for operation in retained
+    }
+    manifest["actions"] = [action for action in manifest.get("actions", [])
+                           if action["id"] not in removed_actions]
+    manifest["actions"].append(stock["action"])
+    removed_inbounds = {"devin.account." + operation["id"] for operation in operations
+                        if operation["agent"] == stock["agent"]["id"]}
+    manifest["inbounds"] = [inbound for inbound in manifest["inbounds"]
+                            if inbound["id"] not in removed_inbounds]
+    capabilities = manifest["contract"]["capabilities"]
+    if retained:
+        manifest["accountOperations"] = retained
+    else:
+        capabilities = [capability for capability in capabilities
+                        if capability != "native-account-operations"]
+        manifest["contract"]["capabilities"] = capabilities
+
+
+def source_lock(source, manifest_name=None):
     source = Path(source)
     lock = _read(source / "docs/source-lock.json")
-    if lock.get("schema") != 1 or lock.get("plugin") != _identity(_read(source / "src/magpie-agent.json")):
-        raise ValueError("source lock identity/version does not match the default manifest")
     if not (source / "docs/SOURCES.md").is_file():
         raise ValueError("source guide is missing")
     manifests = {"src/magpie-plugin.json", "src/magpie-inbound.json", "src/magpie-agent.json"}
@@ -48,6 +76,10 @@ def source_lock(source, manifest_name="magpie-agent.json"):
         expected = _identity(_read(source / variant["manifest"]))
         if any(variant.get(key) != expected[key] for key in ("version", "sdkMinimum", "nativeABI", "capabilities")):
             raise ValueError("source lock variant version/SDK/ABI/capabilities is stale")
+    standard = _read(source / "src/magpie-agent.json")
+    apply_stock_cli_profile(standard, source / "src")
+    if lock.get("schema") != 1 or lock.get("plugin") != _identity(standard):
+        raise ValueError("source lock identity/version does not match the default distribution")
     ids = set()
     for item in lock.get("sources", []):
         identifier = item.get("id")
@@ -70,10 +102,11 @@ def source_lock(source, manifest_name="magpie-agent.json"):
             path = Path(name)
             if path.is_absolute() or ".." in path.parts or not (source / path).is_file():
                 raise ValueError("required watched regression/input is missing")
-    if "src/" + manifest_name not in manifests:
+    if manifest_name is not None and "src/" + manifest_name not in manifests:
         raise ValueError("unknown provenance distribution")
     result = copy.deepcopy(lock)
-    result["plugin"] = _identity(_read(source / "src" / manifest_name))
+    if manifest_name is not None:
+        result["plugin"] = _identity(_read(source / "src" / manifest_name))
     return result
 
 
@@ -82,7 +115,8 @@ def check_tracked_inputs(source):
     lock = source_lock(source)
     required = {"docs/SOURCES.md", "docs/source-lock.json", "scripts/build.py",
                 "scripts/provenance.py", "tests/provenance_test.py",
-                "src/magpie-plugin.json", "src/magpie-inbound.json", "src/magpie-agent.json"}
+                "src/magpie-plugin.json", "src/magpie-inbound.json", "src/magpie-agent.json",
+                "src/stock-cli-profile.json"}
     for watch in lock["watch"]:
         required.update(watch["tests"])
     result = subprocess.run(["git", "ls-files", "--error-unmatch", "--", *sorted(required)],

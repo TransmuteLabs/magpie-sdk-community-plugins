@@ -79,7 +79,7 @@ class SourceLockTests(unittest.TestCase):
         self.source = Path(self.home.name)
         repository = PACKAGE
         for name in ("docs/source-lock.json", "docs/SOURCES.md", "src/magpie-plugin.json",
-                     "src/magpie-inbound.json", "src/magpie-agent.json", "scripts/build.py",
+                     "src/magpie-inbound.json", "src/magpie-agent.json", "src/stock-cli-profile.json", "scripts/build.py",
                      "scripts/provenance.py", "tests/provenance_test.py"):
             target = self.source / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -418,7 +418,10 @@ class DistributionTests(unittest.TestCase):
                     with mock.patch.object(sys, "argv", arguments):
                         runpy.run_path(str(repository / "scripts/build.py"), run_name="__main__")
             desktop = mode == "--desktop-development" or options.get("desktop_development", False)
-            self.assertEqual(compile_native.call_count, 2 if desktop else 1)
+            stock = (mode not in ("--legacy-cli-profile", "--paired-only", "--inbound-only")
+                     and options.get("stock_cli_profile") is not False
+                     and not options.get("inbound_only") and options.get("agent", True))
+            self.assertEqual(compile_native.call_count, 2 if desktop or stock else 1)
             native_call = compile_native.call_args_list[0]
             assert_same_directory(self, native_call.kwargs["cwd"], repository / "src")
             environment = native_call.kwargs["env"]
@@ -461,13 +464,14 @@ class DistributionTests(unittest.TestCase):
                          "CACHE-KEEPALIVE.md", "CACHE-KEEPALIVE-EVIDENCE.md", "GEMINI-SIGNATURE-EVIDENCE.md",
                          "DOMAIN-COMPLETION-EVIDENCE.md"):
                 self.assertEqual((destination / name).read_bytes(), (repository / ("docs/history" if name.endswith("-EVIDENCE.md") else "docs") / name).read_bytes())
-            if desktop:
+            if desktop or stock:
                 portal_call = compile_native.call_args_list[1]
                 self.assertEqual(portal_call.args[0][-3], "-o")
                 self.assertEqual(portal_call.args[0][-1], "./cmd/desktop-portal")
                 assert_same_directory(self, Path(portal_call.args[0][-2]).parent, destination)
                 self.assertEqual(Path(portal_call.args[0][-2]).name, "desktop-portal")
                 self.assertEqual(portal_call.kwargs, native_call.kwargs)
+            if desktop:
                 for name in ("docs/LOCAL-DESKTOP.md", "scripts/prepare_desktop.py",
                              "scripts/desktop_enroll.json", "scripts/desktop_enroll.js"):
                     self.assertEqual((destination / Path(name).name).read_bytes(),
@@ -488,7 +492,6 @@ class DistributionTests(unittest.TestCase):
         desktop_manifest, desktop_lock, desktop_entry = self.package("--desktop-development")
         self.assertEqual(base_entry, "./cmd/native-agent")
         self.assertEqual(desktop_entry, "./cmd/native-agent-desktop")
-        base_lock["plugin"]["sdkMinimum"] = "1.23"
         self.assertEqual(desktop_lock, base_lock)
         desktop_agent = json.loads((PACKAGE / "src/desktop-agent.json").read_text())
         self.assertEqual(desktop_agent, {
@@ -503,24 +506,31 @@ class DistributionTests(unittest.TestCase):
         })
         del desktop_agent["launch"]["managedProfile"]
         self.assertEqual(desktop_manifest["agents"], [*base_manifest["agents"], desktop_agent])
-        base_manifest["contract"]["version"]["minor"] = 23
-        base_manifest["compatibility"]["hostAPI"] = "^1.23"
         self.assertEqual(
             {key: value for key, value in desktop_manifest.items() if key != "agents"},
             {key: value for key, value in base_manifest.items() if key != "agents"},
         )
 
     def test_standard_darwin_build_includes_local_desktop_registry(self):
+        self.check_darwin_build(legacy=False)
+
+    def test_legacy_darwin_fixture_keeps_packaged_cli_launcher(self):
+        self.check_darwin_build(legacy=True)
+
+    def check_darwin_build(self, legacy):
         with tempfile.TemporaryDirectory(prefix="devin-darwin-build-") as temporary:
             root = Path(temporary)
             sdk = root / "sdk"
             (sdk / "pkg/extension").mkdir(parents=True)
             (sdk / "pkg/extension/contract.go").write_text("package extension\n")
             destination = root / "dist-darwin"
+            arguments = ["build.py", "--output", str(destination), "--sdk", str(sdk)]
+            if legacy:
+                arguments.append("--legacy-cli-profile")
             with mock.patch("subprocess.check_output", return_value=json.dumps({
                 "GOOS": "darwin", "GOARCH": "arm64", "CGO_ENABLED": "1",
             })), mock.patch("subprocess.run") as compile_native, \
-                    mock.patch.object(sys, "argv", ["build.py", "--output", str(destination), "--sdk", str(sdk)]):
+                    mock.patch.object(sys, "argv", arguments):
                 runpy.run_path(str(PACKAGE / "scripts/build.py"), run_name="__main__")
             self.assertEqual(compile_native.call_count, 2)
             native_cmd = compile_native.call_args_list[0].args[0]
@@ -532,18 +542,26 @@ class DistributionTests(unittest.TestCase):
             manifest = json.loads((destination / "magpie-plugin.json").read_text())
             self.assertEqual(manifest["entry"], "plugin.dylib")
             self.assertEqual(manifest["compatibility"]["platforms"], ["darwin/arm64"])
-            self.assertEqual(manifest["contract"]["version"]["minor"], 25)
-            self.assertEqual(manifest["compatibility"]["hostAPI"], "^1.25")
+            minor = 25 if legacy else 26
+            self.assertEqual(manifest["contract"]["version"]["minor"], minor)
+            self.assertEqual(manifest["compatibility"]["hostAPI"], f"^1.{minor}")
             desktop_agent = json.loads((PACKAGE / "src/desktop-registry-agent.json").read_text())
             self.assertIn(desktop_agent, manifest["agents"])
             cli, = (agent for agent in manifest["agents"] if agent["id"] == "devin-native")
             self.assertEqual(cli["name"], "Devin CLI")
             self.assertEqual(cli["profile"], {"target": "devin"})
             self.assertEqual(cli["bin"], "devin")
-            self.assertEqual(cli["launch"]["executable"], "desktop-portal")
-            self.assertEqual(cli["launch"]["args"], {"--magpie-mode": "cli"})
-            self.assertEqual(cli["launch"]["model"], "--model")
-            self.assertNotIn("plain", cli["launch"])
+            if legacy:
+                self.assertEqual(cli["launch"]["executable"], "desktop-portal")
+                self.assertEqual(cli["launch"]["args"], {"--magpie-mode": "cli"})
+                self.assertEqual(cli["launch"]["model"], "--model")
+                self.assertNotIn("plain", cli["launch"])
+                self.assertNotIn("portal", cli)
+            else:
+                self.assertNotIn("launch", cli)
+                self.assertEqual(cli["portal"]["service"], "devin-cli-portal")
+                self.assertEqual(manifest["services"][0]["entry"], "desktop-portal")
+                self.assertIn("-ldflags=-X main.stockCLIProfile=enabled", native_cmd)
             supervisor = destination / "devin-desktop-magpie"
             self.assertEqual(supervisor.read_bytes(), (PACKAGE / "scripts/desktop_launch.py").read_bytes())
             self.assertEqual(stat.S_IMODE(supervisor.stat().st_mode), 0o755)
@@ -607,7 +625,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(entry, "./cmd/native-agent")
         self.assertEqual(manifest["contract"]["capabilities"], [
             "inbound-codec", "outbound-executor", "account-auth", "model-discovery",
-            "usage-reporter", "agent-wiring", "module-rpc", "native-account-operations", "request-policy",
+            "usage-reporter", "agent-wiring", "module-rpc", "request-policy",
             "request-inference-transport-handoff", "provider-signin", "provider-saved-signin", "final-retry-settings",
         ])
         self.assertEqual([agent["id"] for agent in manifest["agents"]], ["devin-native"])
@@ -615,13 +633,14 @@ class DistributionTests(unittest.TestCase):
         desktop = [row for row in manifest["inbounds"] if row["id"] == "devin.desktop-local"]
         self.assertEqual(desktop, [{"id": "devin.desktop-local",
                                     "path": "/magpie.devin_local.DesktopService/GetChatMessage"}])
-        self.assertEqual(len(manifest["inbounds"]) - len(desktop), 13)
-        self.assertEqual(len(manifest["accountOperations"]), 5)
-        self.assertEqual(len(manifest["actions"]), 6)
-        bundle = next(row for row in manifest["accountOperations"] if row["id"] == "managed-plugin-bundle")
-        self.assertEqual(bundle, {"id": "managed-plugin-bundle", "agent": "devin-native",
-                                  "provider": "devin", "action": "devin.account.managed-plugin-bundle"})
-        self.assertEqual(lock["plugin"]["sdkMinimum"], "1.16")
+        self.assertEqual(len(manifest["inbounds"]) - len(desktop), 8)
+        self.assertNotIn("accountOperations", manifest)
+        self.assertEqual([action["id"] for action in manifest["actions"]],
+                         ["devin.cache-keepalive", "devin-cli-portal.configure"])
+        self.assertNotIn("launch", manifest["agents"][0])
+        self.assertEqual(manifest["agents"][0]["portal"]["service"], "devin-cli-portal")
+        self.assertEqual(manifest["services"][0]["entry"], "desktop-portal")
+        self.assertEqual(lock["plugin"]["sdkMinimum"], "1.26")
         self.assertEqual([(row["name"], row["default"], row["minimum"], row["maximum"])
                           for row in manifest["settings"]],
                          [("maxSameAccountRetries", -1, -1, 64), ("maxRetryWaitMs", -1, -1, 300000)])
@@ -638,6 +657,15 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(selection["compatibility"], {
             "--paired-only": "src/magpie-plugin.json", "--inbound-only": "src/magpie-inbound.json",
         })
+
+    def test_legacy_cli_fixture_keeps_pre_portal_contract(self):
+        manifest, lock, entry = self.package("--legacy-cli-profile")
+        self.assertEqual((manifest["version"], lock["plugin"]["sdkMinimum"], entry),
+                         ("0.8.13", "1.16", "./cmd/native-agent"))
+        self.assertIn("native-account-operations", manifest["contract"]["capabilities"])
+        self.assertEqual(len(manifest["accountOperations"]), 5)
+        self.assertEqual(manifest["agents"][0]["launch"]["model"], "--model")
+        self.assertNotIn("services", manifest)
 
     def test_explicit_compatibility_distributions_keep_their_floors(self):
         for options, version, floor, entry, capabilities in [

@@ -24,8 +24,10 @@ import (
 )
 
 type desktopAccountCatalogKey struct{}
+type stockCLICatalogKey struct{}
 
 const (
+	CLIAgentGatewayPath  = "/agent/devin-native"
 	nativePrefix         = "/_route/api_server"
 	healthPath           = "/api/healthz"
 	pingPath             = "/exa.api_server_pb.ApiServerService/Ping"
@@ -56,6 +58,7 @@ type Portal struct {
 	accountCatalog bool
 	cli            bool
 	cliModel       string
+	stockCLI       bool
 	key            [sha256.Size]byte
 	nativeKey      [sha256.Size]byte
 	native         *httputil.ReverseProxy
@@ -65,7 +68,7 @@ type Portal struct {
 func NewPortal(config PortalConfig) (*Portal, error) {
 	backend, err := url.Parse(config.GatewayURL)
 	if err != nil || !loopbackAddress(config.Address) || backend.Scheme != "http" ||
-		!loopbackAddress(backend.Host) || backend.Host == config.Address || !bareOrigin(backend) {
+		!loopbackAddress(backend.Host) || backend.Host == config.Address || !validPortalBackend(backend, config.CLI) {
 		return nil, errors.New("Desktop portal needs distinct numeric loopback listener and Magpie gateway addresses")
 	}
 	if !validPortalKey(config.ClientKey) || len(config.ClientKey) < 24 ||
@@ -84,6 +87,7 @@ func NewPortal(config PortalConfig) (*Portal, error) {
 			return nil, errors.New("Desktop portal needs an exact client origin")
 		}
 	}
+	stockCLI := config.CLI && backend.Path == CLIAgentGatewayPath
 	native := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
 			request.SetURL(backend)
@@ -113,6 +117,9 @@ func NewPortal(config PortalConfig) (*Portal, error) {
 			if response.StatusCode < 300 && response.Request.Context().Value(desktopAccountCatalogKey{}) == true {
 				return desktopAccountCatalogResponse(response)
 			}
+			if response.StatusCode < 300 && response.Request.Context().Value(stockCLICatalogKey{}) == true {
+				return orderStockCLIResponse(response, config.CLIModel)
+			}
 			return nil
 		},
 		ErrorHandler: func(writer http.ResponseWriter, _ *http.Request, _ error) {
@@ -123,16 +130,29 @@ func NewPortal(config PortalConfig) (*Portal, error) {
 	return &Portal{
 		address: config.Address, localhost: net.JoinHostPort("localhost", port),
 		origin: config.Origin, cli: config.CLI, cliModel: config.CLIModel, key: sha256.Sum256([]byte(config.ClientKey)),
-		accountCatalog: config.AccountCatalog,
-		nativeKey:      sha256.Sum256([]byte("Basic " + config.ClientKey + "-" + config.ClientKey)),
-		native:         native,
-		login:          login,
+		accountCatalog: config.AccountCatalog, stockCLI: stockCLI,
+		nativeKey: sha256.Sum256([]byte("Basic " + config.ClientKey + "-" + config.ClientKey)),
+		native:    native,
+		login:     login,
 	}, nil
 }
 
 func loopbackAddress(value string) bool {
 	address, err := netip.ParseAddrPort(value)
 	return err == nil && address.Port() != 0 && address.Addr().Zone() == "" && address.Addr().IsLoopback()
+}
+
+func validPortalBackend(value *url.URL, cli bool) bool {
+	if cli && value.Path == CLIAgentGatewayPath && value.RawPath == "" {
+		copy := *value
+		copy.Path = ""
+		return bareOrigin(&copy)
+	}
+	return value.RawPath == "" && bareOrigin(value)
+}
+
+func (portal *Portal) CloseIdleConnections() {
+	portal.native.Transport.(*http.Transport).CloseIdleConnections()
 }
 
 func bareOrigin(value *url.URL) bool {
@@ -291,6 +311,9 @@ func (portal *Portal) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		}
 	}
 	native := request.Clone(request.Context())
+	if portal.stockCLI && desktopCatalog(path) && path != codec.ModelStatusesPath {
+		native = native.WithContext(context.WithValue(native.Context(), stockCLICatalogKey{}, true))
+	}
 	if unaryGzip {
 		native.Header.Del("Content-Encoding")
 	}

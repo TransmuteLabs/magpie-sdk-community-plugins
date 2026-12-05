@@ -1,12 +1,12 @@
 # Devin
 
-One native `devin-inbound` **0.8.13** package provides Devin ingress, Chat and
-Messages execution, account sign-in, models, usage, agent bootstrap and
-account-managed bundle lookup. The standard macOS arm64 build also includes
-Devin CLI and Devin Desktop and requires SDK API **1.25**. Other standard builds require
-SDK API **1.16**. The package requires `final-retry-settings`,
-`provider-signin`, `provider-saved-signin` and native ABI **1**. Paid cache keepalive remains off
-by default. The package has no community runtime dependencies.
+The native `devin-inbound` **0.8.14** package provides Devin ingress, Chat
+and Messages execution, account sign-in, models, usage, and the reversible
+stock Devin CLI profile on Linux and macOS. The macOS arm64 build also
+includes the separate Devin Desktop integration. The complete package
+requires SDK API **1.26**, native ABI **1**, and the `final-retry-settings`,
+`provider-signin`, and `provider-saved-signin` capabilities. Paid cache
+keepalive is off by default. The package has no community runtime dependencies.
 
 Install the complete build directory with
 `magpie plugin sdk add /path/to/plugin-distributions/devin`. Open **Providers →
