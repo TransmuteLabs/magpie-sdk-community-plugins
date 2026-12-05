@@ -6,7 +6,7 @@ commands and layout are in [../README.md](../README.md). Source-level names
 elsewhere in the reference are relative to `src/` unless stated otherwise.
 
 External native Go module for `TransmuteLabs/magpie-sdk-plugin-protocol-zcode`.
-The ordinary **0.16.10** package includes provider, controller, owned agent
+The ordinary **0.16.11** package includes provider, controller, owned agent
 and UI in one native installation. It uses the shared SDK **1.20**
 contract and native ABI **1**, and imports only public SDK packages.
 The SDK owns registration and C glue. No community plugin or Bun worker
@@ -25,7 +25,7 @@ The earlier native browser-auth consumer packet is archived unchanged in
 and pending review statements describe that historical checkpoint.
 The SDK host can ship independently. This module consumes the parent's
 shared public contracts and requires no community runtime.
-The explicit `--headless` artifact provides the 0.7.8
+The explicit `--headless` artifact provides the 0.7.9
 provider-only composition and runtime floor 1.20. Historical API4/API9
 verification refers to earlier source snapshots.
 
@@ -320,9 +320,8 @@ installed module runs its native Go library and static assets, with no
 Bun worker or added server. The packaged public browser adapter comes
 from the same SDK checkout used for the native build.
 No `--agent` or `--window` build selection or second module is needed.
-For historical provider-only compatibility fixtures, `packages/zcode/scripts/build.py --headless --output /tmp/zcode-headless`
-writes an installable provider-only distribution there; it is not the
-ordinary install artifact. Package-default proof is in
+The explicit provider-only build uses
+`packages/zcode/scripts/build.py --headless --output /tmp/zcode-headless`. Package-default proof is in
 [PACKAGE-EVIDENCE.md](history/PACKAGE-EVIDENCE.md).
 The historical 0.11 donor/observability continuation and its acceptance
 are recorded in [COMPLETION-EVIDENCE.md](history/COMPLETION-EVIDENCE.md).

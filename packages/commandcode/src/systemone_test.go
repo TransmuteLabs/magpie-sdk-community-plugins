@@ -156,6 +156,39 @@ func TestSystemOnePlanRefusalKeepsSelectedAccount(t *testing.T) {
 	}
 }
 
+func TestSystemOneExactModelPlanRefusalKeepsSelectedAccount(t *testing.T) {
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		if request.Header.Get("Authorization") != "Bearer fixture-key" {
+			t.Error("expected the selected account key on the single request")
+		}
+		writer.WriteHeader(http.StatusForbidden)
+		io.WriteString(writer, `{"error":{"code":"FORBIDDEN","type":"permission_error","message":"MODEL_NOT_IN_PLAN: private donor detail"}}`)
+	}))
+	defer server.Close()
+	worker := fixture(t, Config{APIURL: server.URL, StudioURL: "https://commandcode.ai"})
+	result, events, err := worker.call(sdk.MethodProviderExecute, sdk.ExecuteRequest{
+		Operation: sdk.OperationSystemOne, Model: Jev, Body: loadSystemOneFixtures(t).Wire.Request,
+	}, testAuth())
+	var execution sdk.ExecuteResult
+	if err != nil || json.Unmarshal(result, &execution) != nil || execution.Status != http.StatusForbidden ||
+		execution.Refusal == nil || execution.Outcome != "not-started" || len(events) != 0 || requests.Load() != 1 {
+		t.Fatalf("expected one refusal before any accepted or output events: %s %v", result, err)
+	}
+	facts := execution.Refusal.Facts
+	if facts.Code != "FORBIDDEN" || facts.Type != "permission_error" ||
+		!strings.HasPrefix(facts.Message, "MODEL_NOT_IN_PLAN:") || strings.Contains(facts.Message, "private donor detail") {
+		t.Fatalf("wrong sanitized refusal facts: %+v", facts)
+	}
+	for _, rule := range execution.Refusal.Rules {
+		if rule.ID == "commandcode.plan" && rule.Scope == "model" && rule.Class == "request-refusal" {
+			return
+		}
+	}
+	t.Fatalf("refusal lacked model-scoped policy: %+v", execution.Refusal)
+}
+
 func TestSystemOneInterruptedAnswerIsUncertainWithoutReplay(t *testing.T) {
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

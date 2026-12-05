@@ -1,5 +1,12 @@
 # CommandCode source provenance
 
+## December 5 donor port
+
+Version 0.1.11 adapts the model-specific plan denial from pi-commandcode
+`v0.8.9` (`6491c89fddd1`). The exact HTTP 403 tuple produces a
+sanitized model-scoped refusal and leaves sign-in intact. The CLI header
+version remains 1.94.0. See `modelPlanDenialReview` for exact refs.
+
 ## December 4 upstream references
 
 Community source checkout declares `0.1.29`.

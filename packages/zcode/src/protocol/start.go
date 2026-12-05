@@ -23,7 +23,11 @@ const startDynamic = "Write code that reads like the surrounding code: match its
 const startContext = "# Context management\nWhen the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue — you don't need to wrap up early or hand off mid-task.\n\n" +
 	"When you have enough information to act, act. Do not re-derive facts already established in the conversation, re-litigate a decision the user has already made, or narrate options you will not pursue. If you are weighing a choice, give a recommendation, not an exhaustive survey"
 
-func PrepareStart(body []byte, now time.Time) ([]byte, error) {
+const startFinishingWork = "# Finishing work\nEnding your turn means your work stops there until asked to continue, and you should not stop unless needed. Please avoid stopping while work the user asked for is still owed. Status notes are welcome, and so are your recommendations on open decisions, but do not stop unnecessarily and carry on with whatever does not depend on the user's answer. If you notice yourself inviting the user to redirect you or offering to wait, instead proceed on the next part of the task. You may meet ordinary obstacles like errors, timeouts, locked files, empty results or failing tools. Diagnose them first, and when they are not real blockers, work through them with the access you have (wait and retry, fix the request, use another tool or source) rather than stopping or checking in. If someone clearly decided something is a hard blocker, such as a file marked not to be touched, access that was intentionally withheld, or a safety guardrail, leave it alone, say plainly what you found, and look for another way to finish the task. Stopping before the task is complete can rarely be merited, i.e. when the task can't move forward without user input, or where the blocker is deliberate and should not be worked past. This does not override the need for confirmation on risky or destructive actions."
+
+const startMemoryNotes = "# Memory, notes and feedback\nThis adds to the Memory section and takes precedence over it. The rules about saving apply only if this session has a directory for saving memories.\n\nSave only what is applicable and durable:\napplicable: it would directly change your behavior in future sessions, such as an approach the user corrected or steered you away from, or a standing preference they expressed. Not ambient code context or state.\ndurable: it applies to multiple future sessions and tasks, not just this one. Not transient task plans or status. If you are uncertain whether something is durable, assume it is not and do not save it.\n\nAvoid saving an unnecessary record of completed work (commits, merges, review outcomes, status summaries). Pointers to external resources and environment facts the user would otherwise have to restate are still worth saving.\n\nDon't overindex on soft feedback - give it the appropriate weight based on the context, and if you can't tell whether it's an instruction or just a comment, ask once but carry on. When saving feedback, record the specifics (what, who, when, why, scope) and label your own interpretations as yours.\n\nSame for your notes - if they contain some caution or limitation, question whether the reason still holds and drop it if not. This isn't a reason to take risky, irreversible, destructive actions without confirmation though, and an old or general go-ahead doesn't count as confirmation, so if the caution is about these kinds of actions then keep it until a human gives confirmation (even if you wrote it yourself).\n\nDon't create planning, decision, or analysis documents unless the user asks for them — work from the context, not intermediate files."
+
+func PrepareStart(body []byte, now time.Time, site string) ([]byte, error) {
 	request, err := ReadObject(body)
 	if err != nil {
 		return nil, err
@@ -58,13 +62,18 @@ func PrepareStart(body []byte, now time.Time) ([]byte, error) {
 	}
 	already := len(own) == 3 && own[0] == startPrefix && own[1] == startIdentity
 	if !already {
-		dynamic := "\n\n" + startDynamic + "\n\n" + startContext
+		dynamic := "\n\n" + strings.Join([]string{startDynamic, startContext, startFinishingWork, startMemoryNotes}, "\n\n")
 		if len(own) > 0 {
 			dynamic += "\n\n" + strings.Join(own, "\n\n")
 		}
 		request["system"] = []any{cached(startPrefix), cached(startIdentity), cached(dynamic)}
+		meta := "Today's date is " + now.Format("2006-01-02") + "."
+		model, _ := request["model"].(string)
+		if model != "" && (site == "zai" || site == "bigmodel") {
+			meta = "You are powered by the model named account:" + site + "-start-plan/" + model + ".\n\n" + meta
+		}
 		reminder := map[string]any{"role": "user", "content": []any{map[string]any{
-			"type": "text", "text": "<system-reminder>Today's date is " + now.Format("2006-01-02") + ".</system-reminder>",
+			"type": "text", "text": "<system-reminder>" + meta + "</system-reminder>",
 		}}}
 		messages = append([]any{reminder}, messages...)
 	}

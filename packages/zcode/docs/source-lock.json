@@ -1,5 +1,27 @@
 {
   "schema": 1,
+  "startPromptReview": {
+    "repository": "https://github.com/magpie-community/plugins",
+    "ref": "refs/heads/main",
+    "commit": "c648f641720e910bcb8a0691757c58d708ba20e2",
+    "packageTree": "5aaf75c04146880bc77333921e35a420a341bab7",
+    "communityPackageVersion": "0.1.78",
+    "paths": [
+      "packages/zcode/prompt.mjs",
+      "packages/zcode/start.test.mjs"
+    ],
+    "officialSource": {
+      "repository": "https://github.com/zai-org/ZCode",
+      "tag": "v4.0.0",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+    },
+    "compositions": {
+      "full": {"version": "0.16.11", "entrypoint": "./cmd/native-ui"},
+      "headless": {"version": "0.7.9", "entrypoint": "./cmd/native"}
+    },
+    "applied": "Add the source-verified finishing and memory sections and selected site/model text to the existing Start prompt.",
+    "limit": "Retains the 3.18.2 client contract and existing meta envelope, date, headers and saved profiles. The full 4.1.2 envelope and account computer override are outside this port."
+  },
   "upstreamReferences20261204": {
     "checkedAt": "2026-12-04",
     "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
@@ -39,7 +61,7 @@
   },
   "plugin": {
     "id": "zcode",
-    "version": "0.16.10",
+    "version": "0.16.11",
     "sdkMinimum": "1.20",
     "nativeABI": 1
   },

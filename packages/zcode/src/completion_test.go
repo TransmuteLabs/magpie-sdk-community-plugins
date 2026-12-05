@@ -146,13 +146,29 @@ func TestCompletionFixtureOnlyDispatchesItsClient(t *testing.T) {
 }
 
 func TestCompletionStartShapeKeepsCallerTextAndSourceCacheBoundaries(t *testing.T) {
-	for _, start := range []bool{true, false} {
-		t.Run(map[bool]string{true: "start", false: "paid"}[start], func(t *testing.T) {
+	for _, test := range []struct {
+		name, version string
+		factory       func(ModuleOptions) sdk.Module
+		full, start   bool
+	}{
+		{"headless/start", "0.7.9", NewModule, false, true},
+		{"headless/paid", "0.7.9", NewModule, false, false},
+		{"full/start", "0.16.11", NewControlModule, true, true},
+		{"full/paid", "0.16.11", NewControlModule, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			vendor, options := newCompletionVendor(t)
-			h := newHarnessConfigured(t, options, moduleConfig{FreeFirst: new(false)})
+			h := newHarnessModule(t, options, moduleConfig{FreeFirst: new(false)}, test.factory)
+			described, _ := h.call(sdk.MethodDescribe, sdk.Scope{}, struct{}{}, nil)
+			var manifest sdk.Manifest
+			if described.Error != nil || json.Unmarshal(described.Result, &manifest) != nil ||
+				manifest.ID != ProviderID || manifest.Version != test.version ||
+				slices.Contains(manifest.Contract.Capabilities, sdk.ProviderSignIn) != test.full {
+				t.Fatalf("wrong runtime manifest for %s: %s (%v)", test.name, described.Result, described.Error)
+			}
 			account := giftAccount()
 			model := "GLM-5.3"
-			if start {
+			if test.start {
 				model += "-Trial"
 			}
 			request := giftRequest(model)
@@ -173,7 +189,7 @@ func TestCompletionStartShapeKeepsCallerTextAndSourceCacheBoundaries(t *testing.
 			if json.NewDecoder(sent.Body).Decode(&body) != nil {
 				t.Fatal("fixture lost the native body")
 			}
-			if !start {
+			if !test.start {
 				if body["system"] != "  caller's exact instructions\n" || len(body["messages"].([]any)) != 3 {
 					t.Fatal("paid request acquired the Start envelope")
 				}
@@ -182,6 +198,8 @@ func TestCompletionStartShapeKeepsCallerTextAndSourceCacheBoundaries(t *testing.
 			system, valid := body["system"].([]any)
 			if !valid || len(system) != 3 || mapObject(system[0])["text"] != "You are ZCode, an interactive agent" ||
 				!strings.Contains(mapObject(system[1])["text"].(string), "# Harness") ||
+				!strings.Contains(mapObject(system[2])["text"].(string), "# Finishing work") ||
+				!strings.Contains(mapObject(system[2])["text"].(string), "# Memory, notes and feedback") ||
 				!strings.HasSuffix(mapObject(system[2])["text"].(string), "  caller's exact instructions\n") {
 				t.Fatalf("Start lacks the source-shaped three blocks or loses caller text: %+v", body["system"])
 			}
@@ -192,8 +210,9 @@ func TestCompletionStartShapeKeepsCallerTextAndSourceCacheBoundaries(t *testing.
 			}
 			messages := body["messages"].([]any)
 			if len(messages) != 4 || !strings.Contains(string(raw(messages[0])), "Today's date is") ||
+				!strings.Contains(string(raw(messages[0])), "account:zai-start-plan/"+body["model"].(string)) ||
 				!strings.Contains(string(raw(messages[2])), "unchanged-signature") {
-				t.Fatal("Start meta-user envelope lost date or opaque signature")
+				t.Fatal("Start envelope lost site/model metadata, date or opaque signature")
 			}
 			marked := 0
 			for _, message := range messages {

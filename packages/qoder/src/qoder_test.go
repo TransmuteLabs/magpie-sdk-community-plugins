@@ -1233,3 +1233,48 @@ func TestCheckinOutcomesAndRuntimeDiscovery(test *testing.T) {
 		test.Fatalf("expected inactive for Lingma check-in, got %+v", resLingma)
 	}
 }
+
+func TestDedicatedCreditPackages(t *testing.T) {
+	var envelope map[string]any
+	err := json.Unmarshal([]byte(`{
+		"displayMode":"qoder","qoderUsage":{
+			"userQuota":{"total":100,"used":40},
+			"addOnQuota":{"total":20,"used":5},
+			"dedicatedResourcePackages":[
+				{"name":"internal-1","total":10,"used":10,"displayLabels":[
+					{"dimension":"description","valueI18n":{"en-US":"Ignore"}},
+					{"dimension":"title","valueI18n":{"zh-CN":"积分","en_US":" Exclusive "}}]},
+				{"name":"internal-2","total":7,"used":0,"display_labels":[
+					{"dimension":"TITLE","value_i18n":{"en":"Exclusive"}}]},
+				{"name":"internal-3","total":6,"remaining":2,"displayLabels":[
+					{"dimension":"title","valueI18n":{"zh-CN":"专属积分"}}]},
+				{"name":"internal-4","total":5,"used":0,"displayLabels":[
+					{"dimension":"title","value":"lookup-key","valueI18n":{"en-US":" "}}]},
+				{"total":3,"used":0}
+			]
+		}
+	}`), &envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows := parseUsage(envelope).Windows
+	if len(windows) != 8 {
+		t.Fatalf("expected eight credit windows, got %+v", windows)
+	}
+	total := windows[0]
+	if total.Name != "Total credits" || total.Aside || total.Limit != 120 || total.Amount == nil || *total.Amount != 45 {
+		t.Fatalf("dedicated packages changed the general total: %+v", total)
+	}
+	for i, name := range []string{"Exclusive", "Exclusive 2", "专属积分", "internal-4", "Dedicated credits"} {
+		if window := windows[i+3]; window.Name != name || !window.Aside || window.ResetsAt != 0 {
+			t.Fatalf("wrong dedicated credit window: %+v", window)
+		}
+	}
+	usage := envelope["qoderUsage"].(map[string]any)
+	usage["userQuota"] = map[string]any{"total": float64(0)}
+	delete(usage, "addOnQuota")
+	windows = parseUsage(envelope).Windows
+	if len(windows) != 6 || windows[0].Name != "Credits" || windows[0].Used != 100 || windows[0].Aside {
+		t.Fatalf("dedicated packages hid the exhausted general plan: %+v", windows)
+	}
+}

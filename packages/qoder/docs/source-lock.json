@@ -1,5 +1,19 @@
 {
   "schema": 1,
+  "dedicatedCreditPackagesReview": {
+    "repository": "https://github.com/magpie-community/plugins",
+    "ref": "refs/heads/main",
+    "commit": "c648f641720e910bcb8a0691757c58d708ba20e2",
+    "packageTree": "62ff0ea60d5c8a478ae9ca4ec9444aab579cc6f0",
+    "behaviorCommit": "39a4a04033371a0a80968e0e23afbc26771e1975",
+    "communityPackageVersion": "0.2.91",
+    "paths": [
+      "packages/qoder/index.mjs",
+      "packages/qoder/dedicated-package.test.mjs"
+    ],
+    "applied": "Use localized dedicated-credit titles and separate dedicated windows from general availability.",
+    "limit": "Structured expiry and expiring balance require public SDK and host projection fields."
+  },
   "upstreamReferences20261204": {
     "checkedAt": "2026-12-04",
     "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
@@ -20,7 +34,7 @@
   },
   "plugin": {
     "id": "qoder",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "sdkMinimum": "1.12",
     "nativeABI": 1
   },

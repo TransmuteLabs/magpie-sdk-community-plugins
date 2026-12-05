@@ -206,3 +206,28 @@ func TestRequestPolicyAmbiguityRetainsAcceptedFence(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestPolicyModelPlanDenialLookalikes(t *testing.T) {
+	for _, test := range []struct {
+		name, code, kind, message string
+		status                    int
+	}{
+		{"wrong status", "FORBIDDEN", "permission_error", "MODEL_NOT_IN_PLAN: private", 400},
+		{"wrong code", "ACCESS_DENIED", "permission_error", "MODEL_NOT_IN_PLAN: private", 403},
+		{"wrong type", "FORBIDDEN", "other_error", "MODEL_NOT_IN_PLAN: private", 403},
+		{"wrong prefix", "FORBIDDEN", "permission_error", "other: MODEL_NOT_IN_PLAN: private", 403},
+		{"wrong case", "FORBIDDEN", "permission_error", "model_not_in_plan: private", 403},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"error": map[string]string{
+				"code": test.code, "type": test.kind, "message": test.message,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, proved := commandRefusal(test.status, nil, body, "", "commandcode.execute"); proved {
+				t.Fatal("lookalike was accepted as proof of a model refusal")
+			}
+		})
+	}
+}

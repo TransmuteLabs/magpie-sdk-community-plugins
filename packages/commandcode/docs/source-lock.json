@@ -1,5 +1,17 @@
 {
   "schema": 1,
+  "modelPlanDenialReview": {
+    "repository": "https://github.com/patlux/pi-commandcode-provider",
+    "tag": "v0.8.9",
+    "tagObject": "fc89835a6cf2012902192443c09f0c471b470dcf",
+    "commit": "7d00bdb4debd8d11fd09edb849ced085d7cb5a07",
+    "behaviorCommit": "6491c89fddd1e41aa61f95246bed7b7597bcf56d",
+    "paths": [
+      "src/transport.ts",
+      "tests/test-transport.ts"
+    ],
+    "applied": "Recognize the exact HTTP 403 model-plan denial as a sanitized model-scoped refusal."
+  },
   "upstreamReferences20261204": {
     "checkedAt": "2026-12-04",
     "scope": "Published release and source references; compatibility evidence remains in the cited review and fixture entries.",
@@ -205,7 +217,7 @@
   },
   "plugin": {
     "id": "protocol-commandcode",
-    "version": "0.1.10",
+    "version": "0.1.11",
     "sdkMinimum": "1.12",
     "requiredCapabilities": ["provider-signin", "provider-saved-signin"],
     "nativeABI": 1

@@ -140,19 +140,24 @@ func commandRefusal(status int, headers http.Header, body []byte, secret, step s
 	if !complete || status < 400 || status >= 500 {
 		return sdk.ExecuteResult{}, false
 	}
-	if facts.Type != "" && facts.Type != "payment" {
-		return sdk.ExecuteResult{}, false
-	}
-	message := strings.ToLower(facts.Message)
-	if facts.Code != "" && !strings.HasPrefix(message, strings.ToLower(facts.Code)+":") {
-		return sdk.ExecuteResult{}, false
-	}
-	noEffect := strings.HasPrefix(message, "premium_credits_exhausted:") ||
-		strings.HasPrefix(message, "model_not_in_plan:") ||
-		message == "insufficient credits" ||
-		strings.HasPrefix(message, "window_limit:") || strings.HasPrefix(message, "usage limit reached")
-	if !noEffect {
-		return sdk.ExecuteResult{}, false
+	if status == http.StatusForbidden && facts.Code == "FORBIDDEN" &&
+		facts.Type == "permission_error" && strings.HasPrefix(facts.Message, "MODEL_NOT_IN_PLAN:") {
+		facts.Message = "MODEL_NOT_IN_PLAN: Command Code refused the selected model for the current plan"
+	} else {
+		if facts.Type != "" && facts.Type != "payment" {
+			return sdk.ExecuteResult{}, false
+		}
+		message := strings.ToLower(facts.Message)
+		if facts.Code != "" && !strings.HasPrefix(message, strings.ToLower(facts.Code)+":") {
+			return sdk.ExecuteResult{}, false
+		}
+		noEffect := strings.HasPrefix(message, "premium_credits_exhausted:") ||
+			strings.HasPrefix(message, "model_not_in_plan:") ||
+			message == "insufficient credits" ||
+			strings.HasPrefix(message, "window_limit:") || strings.HasPrefix(message, "usage limit reached")
+		if !noEffect {
+			return sdk.ExecuteResult{}, false
+		}
 	}
 	request := sdk.RequestRecoveryRequest{Step: step, Facts: facts, Rules: commandFailureRules(), Evidence: "rejected-before-effect"}
 	return sdk.RefusedExecution(request, nil), true

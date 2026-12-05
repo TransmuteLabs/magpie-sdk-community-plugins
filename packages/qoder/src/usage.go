@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -341,12 +342,6 @@ func parseUsage(env map[string]any) parsedQoderUsage {
 		}
 	}
 
-	if dedicated, ok := pickField(usageObj, "dedicatedResourcePackages", "dedicated_resource_packages").([]any); ok {
-		for _, item := range dedicated {
-			addPool(item, "Dedicated credits")
-		}
-	}
-
 	if len(out.Windows) == 0 {
 		zeroPool := func(raw any) bool {
 			poolObj, ok := raw.(map[string]any)
@@ -369,7 +364,66 @@ func parseUsage(env map[string]any) parsedQoderUsage {
 			})
 		}
 	}
+
+	dedicated, _ := pickField(usageObj, "dedicatedResourcePackages", "dedicated_resource_packages").([]any)
+	names := make(map[string]bool, len(out.Windows)+len(dedicated))
+	for _, window := range out.Windows {
+		names[window.Name] = true
+	}
+	for _, item := range dedicated {
+		index := len(out.Windows)
+		addPool(item, "Dedicated credits")
+		if len(out.Windows) == index {
+			continue
+		}
+		window := &out.Windows[index]
+		pool, _ := item.(map[string]any)
+		name := dedicatedPackageTitle(pool)
+		if name == "" {
+			name = window.Name
+		}
+		window.Name = name
+		for suffix := 2; names[window.Name]; suffix++ {
+			window.Name = fmt.Sprintf("%s %d", name, suffix)
+		}
+		window.Aside = true
+		names[window.Name] = true
+	}
 	return out
+}
+
+func dedicatedPackageTitle(pool map[string]any) string {
+	labels, _ := pickField(pool, "displayLabels", "display_labels").([]any)
+	for _, item := range labels {
+		label, _ := item.(map[string]any)
+		if !strings.EqualFold(strings.TrimSpace(rawStrField(label, "dimension")), "title") {
+			continue
+		}
+		localized, _ := pickField(label, "valueI18n", "value_i18n").(map[string]any)
+		var english, fallback string
+		for _, locale := range slices.Sorted(maps.Keys(localized)) {
+			text, _ := localized[locale].(string)
+			text = strings.TrimSpace(text)
+			if text == "" {
+				continue
+			}
+			language := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(locale), "_", "-"))
+			if language == "en-us" {
+				return text
+			}
+			if english == "" && (language == "en" || strings.HasPrefix(language, "en-")) {
+				english = text
+			}
+			if fallback == "" {
+				fallback = text
+			}
+		}
+		if english != "" {
+			return english
+		}
+		return fallback
+	}
+	return ""
 }
 
 func unwrapAdapter(raw map[string]any) map[string]any {

@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -201,6 +202,9 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="zcode-e2e-") as scratch:
             root = Path(scratch)
+            # A binary beside a data directory can select portable mode and
+            # ignore the fixture's XDG directories.
+            test_host = shutil.copy2(host, root / "magpie")
             home = root / "home"
             home.mkdir()
             env = os.environ.copy()
@@ -222,6 +226,9 @@ def main():
             declaration = json.loads(subprocess.check_output(
                 ["go", "run", "./cmd/manifest", *(["--headless"] if headless else [])], cwd=source, env=env
             ))
+            expected_version = "0.7.9" if headless else "0.16.11"
+            assert declaration["id"] == "zcode" and declaration["version"] == expected_version
+            assert bool(declaration.get("window")) == (not headless)
             origin = f"http://127.0.0.1:{server.server_port}"
             endpoints = {
                 "Zai": origin + "/zai", "BigModel": origin + "/bigmodel",
@@ -253,7 +260,7 @@ def main():
             (distribution / "magpie-plugin.json").write_text(json.dumps(declaration))
 
             def cli(*args, succeeds=True):
-                result = subprocess.run([host, "plugin", "sdk", *args], env=env,
+                result = subprocess.run([test_host, "plugin", "sdk", *args], env=env,
                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         timeout=60)
                 if (result.returncode == 0) != succeeds:
@@ -261,6 +268,10 @@ def main():
                 return result
 
             cli("add", str(distribution))
+            installed, = json.loads(cli("list", "--json").stdout)
+            assert installed["manifest"]["id"] == "zcode"
+            assert installed["manifest"]["version"] == expected_version
+            assert bool(installed["manifest"].get("window")) == (not headless)
             now = int(time.time() * 1000)
             credentials = {
                 "site": "zai", "kind": "individual", "userId": "synthetic-user",
@@ -323,11 +334,10 @@ def main():
             assert inspected_log["summary"]["records"] == 1 and inspected_log["summary"]["incompleteTail"]
             assert not inspected_log["resumeAuthorized"]
 
-            account_files = list(home.rglob("accounts.json"))
-            assert len(account_files) == 1
+            account_file = Path(env["XDG_CONFIG_HOME"]) / "magpie/extensions/private/zcode/accounts.json"
 
             def record():
-                records = json.loads(account_files[0].read_text())["accounts"]
+                records = json.loads(account_file.read_text())["accounts"]
                 return next(value for value in records if value["id"] == identity)
 
             current = record()

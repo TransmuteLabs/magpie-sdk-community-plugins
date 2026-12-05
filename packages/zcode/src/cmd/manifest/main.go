@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	headless := flag.Bool("headless", false, "declare the historical provider-only SDK 1.4 compatibility artifact")
+	headless := flag.Bool("headless", false, "declare the provider-only SDK 1.20 artifact")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		panic("unexpected manifest arguments")

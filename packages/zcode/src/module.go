@@ -17,7 +17,7 @@ import (
 )
 
 const ProviderID = "zcode"
-const Version = "0.7.8"
+const Version = "0.7.9"
 
 type ModuleOptions struct {
 	Endpoints   Endpoints
@@ -398,7 +398,7 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	}
 	plainBody := body
 	if dispatch.Kind == "start" {
-		body, err = protocol.PrepareStart(body, owner.options.Now())
+		body, err = protocol.PrepareStart(body, owner.options.Now(), dispatch.Site)
 		if err != nil {
 			return nil, invalid("Start request has an unsupported system shape or exceeds its byte budget")
 		}

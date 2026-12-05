@@ -1,5 +1,13 @@
 # Qoder Package Sources
 
+## December 5 donor port
+
+Version 0.1.2 adapts dedicated-credit presentation from Community
+`0.2.91` (`39a4a0403337`). Dedicated packages use their localized
+titles and stay outside general account availability. Structured expiry
+and expiring balances require additional host SDK support. See
+`dedicatedCreditPackagesReview` for exact refs.
+
 ## December 4 upstream references
 
 Community source checkout declares `0.2.90`.

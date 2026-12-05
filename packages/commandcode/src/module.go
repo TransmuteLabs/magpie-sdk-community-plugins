@@ -13,7 +13,7 @@ import (
 	"github.com/yetone/magpie/pkg/protocolext"
 )
 
-const Version = "0.1.10"
+const Version = "0.1.11"
 const ProviderID = "commandcode-native"
 const ModuleID = "protocol-commandcode"
 const cliVersion = "1.94.0"
