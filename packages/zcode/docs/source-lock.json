@@ -1,5 +1,19 @@
 {
   "schema": 1,
+  "startCatalogReview": {
+    "repository": "https://github.com/magpie-community/plugins",
+    "ref": "refs/heads/main",
+    "commit": "f9f6eb395193cd4245aa516f5bc62fd31aaf44b7",
+    "packageTree": "3155e7a926e3cc27ff10bcb34b82ab1b6c46fe9d",
+    "behaviorCommit": "b4675164c57ed31c25b16574477d23e1b9973fab",
+    "communityPackageVersion": "0.1.79",
+    "paths": ["packages/zcode/index.mjs"],
+    "compositions": {
+      "full": {"version": "0.16.12", "entrypoint": "./cmd/native-ui"},
+      "headless": {"version": "0.7.10", "entrypoint": "./cmd/native"}
+    },
+    "applied": "Select the shared ZAI START discovery rule for both sites while keeping the site-specific request envelope."
+  },
   "startPromptReview": {
     "repository": "https://github.com/magpie-community/plugins",
     "ref": "refs/heads/main",
@@ -61,7 +75,7 @@
   },
   "plugin": {
     "id": "zcode",
-    "version": "0.16.11",
+    "version": "0.16.12",
     "sdkMinimum": "1.20",
     "nativeABI": 1
   },

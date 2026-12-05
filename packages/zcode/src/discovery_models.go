@@ -90,7 +90,9 @@ func (owner *module) discoveredModels(ctx context.Context, stream *sdk.Stream, s
 	plan := "account:" + account.Site + "-" + account.Kind + "-coding-plan"
 	endpoint := strings.TrimSuffix(owner.options.Endpoints.forAccount(account), "/v1/messages")
 	if account.Kind == "start" {
-		plan = "account:" + account.Site + "-start-plan"
+		// Both Start sites share the ZAI catalog rule. The request envelope
+		// still names the site of the selected sign-in.
+		plan = "account:zai-start-plan"
 	}
 	models, err := owner.modelCatalog(ctx, stream, scope, plan, endpoint)
 	if err != nil {

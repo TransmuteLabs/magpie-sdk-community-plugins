@@ -21,6 +21,8 @@ func startConfigFixture() map[string]any {
 	config["providerConfigRules"] = map[string]any{"providerRules": []any{
 		map[string]any{"providerId": "account:zai-start-plan",
 			"config": map[string]any{"builtinModelIds": []string{"GLM-5.3", "GLM-5.2"}}},
+		map[string]any{"providerId": "account:bigmodel-start-plan",
+			"config": map[string]any{"builtinModelIds": []string{"GLM-5.2"}}},
 	}}
 	config["modelConfigRules"] = map[string]any{"modelRules": []any{
 		map[string]any{"modelMatch": ".*", "config": map[string]any{"enabled": true,
@@ -30,8 +32,8 @@ func startConfigFixture() map[string]any {
 }
 
 func TestStartDiscoveryUsesLiveBucketsAndServerDate(t *testing.T) {
-	for _, scenario := range []string{"live", "spent", "expired-bucket", "another-user-plan", "unknown-balance",
-		"malformed-remaining", "malformed-expiry", "pending-plan", "malformed-plan"} {
+	for _, scenario := range []string{"live", "bigmodel-shared-catalog", "spent", "expired-bucket",
+		"another-user-plan", "unknown-balance", "malformed-remaining", "malformed-expiry", "pending-plan", "malformed-plan"} {
 		t.Run(scenario, func(t *testing.T) {
 			plan := map[string]any{"plan_id": "shared", "user_plan_id": "owned", "status": "active",
 				"starts_at": fixtureNow.Add(-time.Hour).Unix(), "ends_at": fixtureNow.Add(time.Hour).Unix()}
@@ -41,7 +43,7 @@ func TestStartDiscoveryUsesLiveBucketsAndServerDate(t *testing.T) {
 			wantError := false
 			wantModels := 0
 			switch scenario {
-			case "live":
+			case "live", "bigmodel-shared-catalog":
 				wantModels = 1
 			case "spent":
 				bucket["remaining_units"], bucket["total_units"], bucket["used_units"] = 0, 100, 1
@@ -88,6 +90,9 @@ func TestStartDiscoveryUsesLiveBucketsAndServerDate(t *testing.T) {
 			defer server.Close()
 			h := newHarness(t, endpointOptions(server))
 			account := fixtureCredentials("start")
+			if scenario == "bigmodel-shared-catalog" {
+				account.Site = "bigmodel"
+			}
 			account.Discovery = true
 			frame, _ := h.call(sdk.MethodProviderModels, scope(account), sdk.ModelsRequest{}, raw(account))
 			var result sdk.ModelsResult
@@ -97,6 +102,12 @@ func TestStartDiscoveryUsesLiveBucketsAndServerDate(t *testing.T) {
 				}
 			} else if frame.Error != nil || json.Unmarshal(frame.Result, &result) != nil || len(result.Models) != wantModels {
 				t.Fatalf("Start discovery: %+v %+v", frame.Error, result)
+			}
+			if scenario == "bigmodel-shared-catalog" {
+				model := result.Models[0]
+				if model.ID != "GLM-5.3" || model.ContextWindow != 256000 || !model.Free {
+					t.Fatalf("Start discovery did not retain the shared catalog metadata: %+v", model)
+				}
 			}
 		})
 	}
