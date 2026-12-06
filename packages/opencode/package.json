@@ -1,6 +1,6 @@
 {
   "name": "opencode",
-  "version": "0.8.7",
+  "version": "0.8.8",
   "description": "OpenCode provider, agent, session history, and interface",
   "private": true
 }

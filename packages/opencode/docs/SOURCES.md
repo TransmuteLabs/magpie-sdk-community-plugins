@@ -1,5 +1,20 @@
 # OpenCode module source provenance
 
+## OpenCode 0.8.8 quota refusal fix
+
+Commit `50d9f40beb81e3c3e27da5656184836b436c3dd0` preserves a single timing
+value when a verified OpenCode Go HTTP 429 quota refusal carries identical
+copies of that value. Conflicting timing values prevent refusal proof. The
+old-runtime failure, package tests, targeted race tests and vet were verified
+on regular usbox. The exact timing headers from the historical live incident
+remain unconfirmed.
+
+OpenCode **0.8.8** uses public SDK API **1.12**, native ABI **1**, and the
+Magpie `sessions` panel slot. It retains the Providers sign-in and Sessions
+placement from 0.8.3. Zen service-key names include a short account
+fingerprint.
+`--compat-api8` builds the 0.8.1 window package at API **1.12**.
+
 ## December 4 upstream references
 
 `anomalyco/opencode` published `v2.4.4` at `5b84793faccf`.
@@ -10,12 +25,6 @@ from `7badd5f1ff81`. Go and Zen use ten minutes for models in Gemini
 or DeepSeek families and five minutes for other models. The catalog
 determines the family. The timeout covers response headers, and the
 request context still controls cancellation.
-
-OpenCode **0.8.7** uses public SDK API **1.12**, native ABI **1**, and the
-Magpie `sessions` panel slot. It retains the Providers sign-in and Sessions
-placement from 0.8.3. Zen service-key names include a short account
-fingerprint.
-`--compat-api8` builds the 0.8.1 window package at API **1.12**.
 
 ## November 23 Go workspace catalog
 

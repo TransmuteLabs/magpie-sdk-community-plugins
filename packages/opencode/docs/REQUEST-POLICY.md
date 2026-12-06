@@ -1,6 +1,6 @@
 # Shared request policy
 
-The full OpenCode 0.8.1 package uses public SDK API1.12 and native ABI1.
+The ordinary full OpenCode package uses public SDK API1.12 and native ABI1.
 Every constructor that executes
 request-policy code declares that capability and floor: full, the legacy
 `--compat-api8` flag, provider0.2.0 and agent0.3.0. The provider and agent
@@ -17,6 +17,11 @@ and four headers of at most256 bytes. Unknown, duplicated, null/wrong typed,
 truncated, oversized, invalid UTF8, credential-reflecting or contradictory
 envelopes do not establish proof. `code:null` is absent code; an actual numeric
 code retains its original number spelling. No digits are mined from prose.
+
+OpenCode 0.8.8 keeps one copy of an identical repeated timing header for
+an otherwise verified Go HTTP 429 `GoUsageLimitError` with no error code
+and safe metadata. Conflicting copies still defeat proof. Other refusal
+paths allow at most one value per timing header.
 
 The provider proof is narrower than host classification: a complete initial
 HTTP error-only envelope, the appropriate selected provider, and its recovered
