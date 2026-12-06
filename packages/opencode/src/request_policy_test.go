@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,41 +15,130 @@ import (
 
 const refusalFixtureCatalog = `{"data":[{"id":"fixture-model","type":"chat","limit":{"context":8192,"output":4096},"cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/openai/v1"},"responses":{"base_url":"https://opencode.ai/inference/openai/v1"},"generate-content":{"base_url":"https://opencode.ai/inference/google/v1beta"}}}]}`
 
+// The OpenCode Console refusal recorded in the official composer's Go-limit fixture.
+const goQuotaRefusalBody = `{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"},"metadata":{"workspace":"wrk_go_limit","limitName":"5 hour"}}`
+
 func TestRequestPolicyOriginalFinalRefusal(t *testing.T) {
-	var sends atomic.Int32
-	server := newZenFixture(t, func(writer http.ResponseWriter, request *http.Request) {
-		if serveFixtureGoCatalog(writer, request) {
-			return
-		}
-		sends.Add(1)
-		writer.Header().Set("Retry-After", "3600")
-		writer.WriteHeader(429)
-		io.WriteString(writer, `{"error":{"type":"GoUsageLimitError","message":"usage limit reached"}}`)
-	})
-	defer server.Close()
-	harness := newHarness(t, ModuleOptions{Endpoints: Endpoints{Console: server.URL, Inference: server.URL},
-		HTTPFactory: func(string) (Doer, func(), error) { return server.Client(), nil, nil }})
-	credentials := Credentials{Access: "fixture-access", Refresh: "fixture-refresh", UserID: "fixture-user", Email: "fixture@example.invalid", Expires: time.Now().Add(time.Hour)}
-	auth := raw(credentials)
-	frame, body := harness.invoke(sdk.MethodProviderExecute, sdk.Scope{Provider: ProviderGo, Account: credentials.AccountID(ProviderGo), Generation: 1},
-		sdk.ExecuteRequest{Protocol: "chat", Model: Models()[0].ID, Body: raw(map[string]any{"model": Models()[0].ID, "messages": []any{}})}, auth)
-	var final sdk.ExecuteResult
-	if frame.Error != nil || json.Unmarshal(frame.Result, &final) != nil || final.Refusal == nil {
-		t.Fatalf("whole preflight refusal lost final policy facts: error=%v result=%s", frame.Error, frame.Result)
+	for _, test := range []struct {
+		name       string
+		retryAfter []string
+		refused    bool
+	}{
+		{"single timing", []string{"3600"}, true},
+		{"identical timing", []string{"3600", "3600"}, true},
+		{"conflicting timing", []string{"3600", "7200"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var sends atomic.Int32
+			server := newZenFixture(t, func(writer http.ResponseWriter, request *http.Request) {
+				if serveFixtureGoCatalog(writer, request) {
+					return
+				}
+				sends.Add(1)
+				for _, value := range test.retryAfter {
+					writer.Header().Add("Retry-After", value)
+				}
+				writer.WriteHeader(http.StatusTooManyRequests)
+				io.WriteString(writer, goQuotaRefusalBody)
+			})
+			defer server.Close()
+			harness := newHarness(t, ModuleOptions{Endpoints: Endpoints{Console: server.URL, Inference: server.URL},
+				HTTPFactory: func(string) (Doer, func(), error) { return server.Client(), nil, nil }})
+			credentials := Credentials{Access: "fixture-access", Refresh: "fixture-refresh", UserID: "fixture-user", Email: "fixture@example.invalid", Expires: time.Now().Add(time.Hour)}
+			frame, body := harness.invoke(sdk.MethodProviderExecute, sdk.Scope{Provider: ProviderGo, Account: credentials.AccountID(ProviderGo), Generation: 1},
+				sdk.ExecuteRequest{Protocol: "chat", Model: Models()[0].ID, Body: raw(map[string]any{"model": Models()[0].ID, "messages": []any{}})}, raw(credentials))
+			var final sdk.ExecuteResult
+			if frame.Error != nil || json.Unmarshal(frame.Result, &final) != nil || final.Status != http.StatusTooManyRequests || sends.Load() != 1 {
+				t.Fatalf("expected one inference attempt with the original status: error=%v result=%s sends=%d", frame.Error, frame.Result, sends.Load())
+			}
+			if !test.refused {
+				if final.Refusal != nil || final.Outcome != "completed" || !harness.accepted[frame.ID] ||
+					len(harness.headers) != 1 || string(body) != goQuotaRefusalBody ||
+					!slices.Equal(harness.headers[0].Headers.Values("Retry-After"), test.retryAfter) {
+					t.Fatalf("conflicting timing lost the acceptance fence or original reply: result=%s body=%s", frame.Result, body)
+				}
+				return
+			}
+			if final.Refusal == nil || final.Outcome != "not-started" || final.Refusal.Evidence != "rejected-before-effect" ||
+				len(body) != 0 || len(harness.headers) != 0 || harness.accepted[frame.ID] {
+				t.Fatalf("proved refusal crossed acceptance/output: result=%s body=%s", frame.Result, body)
+			}
+			facts := final.Refusal.Facts
+			if !facts.Complete || facts.Type != "GoUsageLimitError" || facts.Message != "Go usage limit exceeded" ||
+				len(facts.Headers) != 1 || facts.Headers["Retry-After"] != "3600" {
+				t.Fatalf("refusal lost original facts or timing: %+v", facts)
+			}
+			for _, rule := range final.Refusal.Rules {
+				if rule.ID == "opencode.go-limit" && rule.Scope == "model" {
+					return
+				}
+			}
+			t.Fatal("Go refusal did not confine the timed hold to the attempted model")
+		})
 	}
-	facts := final.Refusal.Facts
-	if final.Status != 429 || final.Outcome != "not-started" || !facts.Complete ||
-		facts.Type != "GoUsageLimitError" || facts.Message != "usage limit reached" ||
-		facts.Headers["Retry-After"] != "3600" || final.Refusal.Evidence != "rejected-before-effect" ||
-		sends.Load() != 1 || len(body) != 0 || len(harness.headers) != 0 || harness.accepted["fixture-2"] {
-		t.Fatalf("refusal lost original facts or crossed acceptance/output: %+v body=%s sends=%d", final, body, sends.Load())
+}
+
+func TestRequestPolicyGoRefusalTimingHeaderGate(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		header   string
+		values   []string
+		complete bool
+	}{
+		{name: "missing", header: "Retry-After", complete: true},
+		{name: "single delay", header: "Retry-After", values: []string{"3600"}, complete: true},
+		{name: "single HTTP date", header: "Retry-After", values: []string{"Sun, 06 Dec 2026 22:30:00 GMT"}, complete: true},
+		{name: "single unparseable delay", header: "Retry-After", values: []string{"60, 120"}, complete: true},
+		{name: "identical repeated delays", header: "Retry-After", values: []string{"3600", "3600"}, complete: true},
+		{name: "conflicting repeated delays", header: "Retry-After", values: []string{"3600", "7200"}},
+		{name: "identical reset headers", header: "X-Ratelimit-Reset-Requests", values: []string{"1h", "1h"}, complete: true},
+		{name: "repeated reset headers", header: "X-Ratelimit-Reset-Requests", values: []string{"1h", "2h"}},
+		{name: "third value conflicts", header: "Retry-After", values: []string{"3600", "3600", "7200"}},
+		{name: "overlong delay", header: "Retry-After", values: []string{strings.Repeat("1", 257)}},
+		{name: "control in delay", header: "Retry-After", values: []string{"36\t00"}},
+		{name: "reflected credential", header: "Retry-After", values: []string{"fixture-access"}},
+		{name: "repeated reflected credential", header: "Retry-After", values: []string{"fixture-access", "fixture-access"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers := make(http.Header)
+			for _, value := range test.values {
+				headers.Add(test.header, value)
+			}
+			facts, complete := responseFailure(ProviderGo, http.StatusTooManyRequests, headers, []byte(goQuotaRefusalBody), "fixture-access")
+			if complete != test.complete || facts.Complete != test.complete || facts.Type != "GoUsageLimitError" {
+				t.Fatalf("wrong evidence decision for Go quota reply: complete=%v, facts complete=%v, type=%q", complete, facts.Complete, facts.Type)
+			}
+			got, retained := facts.Headers[test.header]
+			if test.complete && len(test.values) != 0 {
+				if !retained || got != test.values[0] {
+					t.Fatal("admitted timing value was not preserved")
+				}
+			} else if retained {
+				t.Fatal("absent or rejected timing header was retained")
+			}
+		})
 	}
-	for _, rule := range final.Refusal.Rules {
-		if rule.ID == "opencode.go-limit" && rule.Scope == "model" {
-			return
-		}
+
+	headers := http.Header{"Retry-After": {"3600", "3600"}}
+	for _, test := range []struct {
+		name, provider, body string
+		status               int
+	}{
+		{"wrong provider", ProviderZenPublic, goQuotaRefusalBody, 429},
+		{"wrong status", ProviderGo, goQuotaRefusalBody, 503},
+		{"personal credit", ProviderZen, `{"error":{"type":"CreditLimitExceeded","message":"Credit limit exceeded."}}`, 402},
+		{"public free limit", ProviderZenPublic, `{"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}`, 429},
+		{"unknown effect", ProviderGo, strings.TrimSuffix(goQuotaRefusalBody, "}") + `,"accepted":true}`, 429},
+		{"truncated body", ProviderGo, strings.TrimSuffix(goQuotaRefusalBody, "}"), 429},
+		{"credential in metadata", ProviderGo, strings.Replace(goQuotaRefusalBody, "wrk_go_limit", "fixture-access", 1), 429},
+		{"null metadata field", ProviderGo, strings.Replace(goQuotaRefusalBody, `"wrk_go_limit"`, "null", 1), 429},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, complete := responseFailure(test.provider, test.status, headers, []byte(test.body), "fixture-access"); complete {
+				t.Fatal("identical timing made an unproved reply eligible")
+			}
+		})
 	}
-	t.Fatal("Go refusal did not confine the timed hold to the attempted model")
 }
 
 func TestOpenCodeKnownContentRefusalsStopBeforeAcceptance(t *testing.T) {

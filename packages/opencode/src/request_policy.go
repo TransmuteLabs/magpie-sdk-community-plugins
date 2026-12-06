@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -89,7 +90,7 @@ func uniquePolicyJSON(body []byte) bool {
 	return err == io.EOF
 }
 
-func responseFailure(status int, headers http.Header, body []byte, secret string) (sdk.RequestFailureFacts, bool) {
+func responseFailure(provider string, status int, headers http.Header, body []byte, secret string) (sdk.RequestFailureFacts, bool) {
 	facts := sdk.RequestFailureFacts{Status: status, Operation: sdk.MethodProviderExecute, Phase: "response"}
 	if len(body) > 64<<10 || !utf8.Valid(body) || !uniquePolicyJSON(body) {
 		return facts, false
@@ -108,14 +109,18 @@ func responseFailure(status int, headers http.Header, body []byte, secret string
 	if kind, found := envelope["type"]; found && string(kind) != `"error"` {
 		return facts, false
 	}
+	safeTimingMetadata := true
 	if metadata, found := envelope["metadata"]; found {
-		var values map[string]string
+		var values map[string]*string
 		if json.Unmarshal(metadata, &values) != nil || values == nil {
 			return facts, false
 		}
-		for name := range values {
+		for name, value := range values {
 			if name != "workspace" && name != "limitName" && name != "coverage" && name != "resetsAt" {
 				return facts, false
+			}
+			if value == nil || secret != "" && strings.Contains(*value, secret) {
+				safeTimingMetadata = false
 			}
 		}
 	}
@@ -163,18 +168,29 @@ func responseFailure(status int, headers http.Header, body []byte, secret string
 		}
 		facts.Type = "PERMISSION_DENIED"
 	}
+	// Only a validated Go quota refusal can collapse redundant timing values.
+	allowRepeatedTiming := isGoQuotaRefusal(provider, facts) && safeTimingMetadata
 	facts.Headers = make(map[string]string)
 	for _, name := range []string{"Retry-After", "X-Ratelimit-Reset", "X-Ratelimit-Reset-Requests", "X-Ratelimit-Reset-Tokens"} {
 		values := headers.Values(name)
-		if len(values) > 1 || len(values) == 1 && (len(values[0]) > 256 || strings.ContainsFunc(values[0], unicode.IsControl) || secret != "" && strings.Contains(values[0], secret)) {
+		if len(values) == 0 {
+			continue
+		}
+		value := values[0]
+		if len(value) > 256 || strings.ContainsFunc(value, unicode.IsControl) || secret != "" && strings.Contains(value, secret) {
 			return facts, false
 		}
-		if len(values) == 1 {
-			facts.Headers[name] = values[0]
+		if len(values) > 1 && (!allowRepeatedTiming || slices.ContainsFunc(values[1:], func(other string) bool { return other != value })) {
+			return facts, false
 		}
+		facts.Headers[name] = value
 	}
 	facts.Complete = facts.Code != "" || facts.Type != "" || facts.Message != ""
 	return facts, facts.Complete
+}
+
+func isGoQuotaRefusal(provider string, facts sdk.RequestFailureFacts) bool {
+	return provider == ProviderGo && facts.Status == http.StatusTooManyRequests && facts.Type == "GoUsageLimitError" && facts.Code == ""
 }
 
 func executionRefusal(ctx context.Context, stream *sdk.Stream, scope sdk.Scope, response *http.Response, secret string) (sdk.ExecuteResult, bool, error) {
@@ -192,13 +208,13 @@ func executionRefusal(ctx context.Context, stream *sdk.Stream, scope sdk.Scope, 
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(body), response.Body), response.Body}
-	facts, complete := responseFailure(response.StatusCode, response.Header, body, secret)
+	facts, complete := responseFailure(scope.Provider, response.StatusCode, response.Header, body, secret)
 	if content := opencodeContentRule(facts); complete && content.ID != "" {
 		return sdk.RefusedExecution(sdk.RequestRecoveryRequest{
 			Step: "opencode.execute", Facts: facts, Rules: []sdk.RequestFailureRule{content}, Evidence: "rejected-before-effect",
 		}, nil), true, nil
 	}
-	known := scope.Provider == ProviderGo && facts.Type == "GoUsageLimitError" && facts.Status == 429 ||
+	known := isGoQuotaRefusal(scope.Provider, facts) ||
 		scope.Provider == ProviderZen && facts.Type == "CreditLimitExceeded" && facts.Status == 402 ||
 		scope.Provider == ProviderZenPublic && (facts.Type == "FreeTierError" && facts.Status == 403 ||
 			facts.Type == "FreeUsageLimitError" && facts.Status == 429)
