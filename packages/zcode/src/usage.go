@@ -210,9 +210,23 @@ func (owner *module) readUsage(ctx context.Context, call sdk.Call, stream *sdk.S
 		}
 		return sdk.UsageResult{Revision: revision, Windows: append(available.Windows, available.Upcoming...)}, nil
 	}
+	planKey := legacyCodingPlanKey(account, call.Scope)
+	var planState *instance
+	var hold time.Time
+	if planKey.account != "" {
+		var err error
+		planState, err = currentInstance(ctx)
+		if err != nil {
+			return nil, err
+		}
+		hold = planState.codingPlanHold(planKey)
+	}
 	report, err := owner.readPaidUsage(ctx, stream, account, revision)
 	if err != nil {
 		return nil, err
+	}
+	if planState != nil {
+		planState.clearCodingPlanHold(planKey, hold, report)
 	}
 	if giftSession(account, owner.options.Now()) {
 		if gift, err := owner.startEntitlement(ctx, stream, account, true); err == nil {
@@ -297,6 +311,12 @@ func (owner *module) readPaidUsage(ctx context.Context, stream *sdk.Stream, acco
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if account.Kind == "legacy-key" && account.Organization == "" {
+			failure, _ := owner.requestFailure(response, "paid-messages")
+			if failure.Evidence != "" && failure.Facts.Code == "1113" {
+				return sdk.UsageResult{}, &sdk.Error{Code: "upstream", Message: codingPlanKeyHelp}
+			}
+		}
 		return sdk.UsageResult{}, &sdk.Error{Code: "upstream", Message: "ZCode quota endpoint refused the read"}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))

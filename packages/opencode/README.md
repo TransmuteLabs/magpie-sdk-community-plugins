@@ -1,6 +1,6 @@
 # OpenCode
 
-OpenCode Go and Zen providers, agent wiring, and consented local session history ship in one native plugin. **OpenCode 0.8.8** requires SDK **1.12**, native ABI **1**, `provider-signin`, and the `sessions` panel slot.
+OpenCode Go and Zen providers, agent wiring, and consented local session history ship in one native plugin. **OpenCode 0.8.9** requires SDK **1.12**, native ABI **1**, `provider-signin`, and the `sessions` panel slot.
 
 OpenCode Go's paid usage windows exclude models confirmed free for the selected workspace. A paid model's limit refusal leaves eligible free models available to fallback.
 
@@ -10,7 +10,7 @@ In Magpie, open **Providers → Add → Subscriptions** to sign in to OpenCode G
 
 GitHub releases include the macOS arm64 ZIP and its SHA-256 checksum. Use the
 GitHub CLI sign-in that has access to the private repository. Before updating
-to 0.8.8, update Magpie to a build with the Sessions panel slot.
+to 0.8.9, update Magpie to a build with the Sessions panel slot.
 
 ```sh
 magpie plugin sdk add 'github:TransmuteLabs/magpie-sdk-community-plugins#opencode'

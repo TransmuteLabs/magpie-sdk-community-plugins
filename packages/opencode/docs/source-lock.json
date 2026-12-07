@@ -260,9 +260,19 @@
   },
   "plugin": {
     "id": "opencode",
-    "version": "0.8.8",
+    "version": "0.8.9",
     "sdkMinimum": "1.12",
     "nativeABI": 1
+  },
+  "zenFree033CatalogReview": {
+    "repository": "https://github.com/magpie-community/plugins",
+    "commit": "64608ca0ec4699ed41906fd2cb6ce08875bd02ec",
+    "version": "0.1.33",
+    "paths": ["packages/zen-free/models.mjs", "packages/zen-free/provider.mjs"],
+    "supplement": "src/testdata/donors/zen-free-033-models.json",
+    "supplementSHA256": "c2a729c6531a5cbaa134e644013de637a382cbd90d35122bb053020e27058b2f",
+    "applied": "Add the three missing free Chat model descriptors. The native catalog already excludes the five retired models.",
+    "boundary": "The separate upstream catalog fallback and the broader anomalyco/opencode v2.4.5 comparison remain open."
   },
   "inferenceHeaderTimeoutReview": {
     "repository": "https://github.com/anomalyco/opencode",

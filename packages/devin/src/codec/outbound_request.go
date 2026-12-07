@@ -358,6 +358,9 @@ func encodeOutboundMessage(entry outboundMessage) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if entry.Role == "tool" && text == "" && len(images) > 0 {
+		text = "(no output)"
+	}
 	message = addBytes(message, 3, []byte(text))
 	for _, image := range images {
 		message = addBytes(message, 10, image)

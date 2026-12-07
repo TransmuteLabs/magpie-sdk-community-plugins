@@ -471,6 +471,41 @@ func TestZenStaleListingCannotRestoreRetirementWithoutMetadata(t *testing.T) {
 	}
 }
 
+func TestZenFreeCommunity033Catalog(t *testing.T) {
+	for _, entry := range []struct {
+		id      string
+		context int64
+		output  int64
+		vision  bool
+	}{
+		{"hy4-flash-free", 1048576, 65536, true},
+		{"iceman-free", 262144, 131072, false},
+		{"seaglass-alpha-free", 1048576, 131072, false},
+	} {
+		t.Run(entry.id, func(t *testing.T) {
+			models := zenBuildModels([]string{entry.id}, true)
+			if len(models) != 1 {
+				t.Fatalf("model missing from thin public list: %+v", models)
+			}
+			model := models[0]
+			if model.ContextWindow != entry.context || model.MaxOutput != entry.output || model.Vision != entry.vision ||
+				!model.Free || !model.Tools || !model.Reasoning || len(model.Protocols) != 1 || model.Protocols[0] != "chat" {
+				t.Fatalf("donor model metadata changed: %+v", model)
+			}
+			for _, candidate := range zenBootstrap(true) {
+				if candidate.ID == entry.id {
+					return
+				}
+			}
+			t.Fatal("model missing from public bootstrap")
+		})
+	}
+	retired := []string{"cat-jam-free", "longcat-2.5-preview-free", "muse-spark-1.3-contributor-free", "space-bunny-free", "step-5-preview-free"}
+	if models := zenBuildModels(retired, true); len(models) != 0 {
+		t.Fatalf("retired donor IDs remain executable: %+v", models)
+	}
+}
+
 func TestZenCatalogLiteralEligibilityAndSuccessfulEmptyRetirement(t *testing.T) {
 	body, err := os.ReadFile("testdata/donors/zen-list.json")
 	var listing struct {

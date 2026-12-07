@@ -9,7 +9,7 @@ import (
 	"github.com/yetone/magpie/pkg/protocolext"
 )
 
-const windowVersion = "0.8.8"
+const windowVersion = "0.8.9"
 
 func WindowManifest() sdk.Manifest {
 	manifest := API8WindowManifest()

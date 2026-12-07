@@ -164,6 +164,9 @@ func (owner *module) requestFailure(response *http.Response, step string) (sdk.R
 		validCode = false
 	}
 	kind, validType := policyString(nested["type"], 128)
+	if step == "paid-messages" && response.StatusCode >= 400 && code == "" && kind == "1113" {
+		code = kind
+	}
 	message, validMessage := policyString(root["msg"], 1024)
 	for _, value := range []any{root["message"], nested["message"], nested["msg"]} {
 		text, valid := policyString(value, 1024)

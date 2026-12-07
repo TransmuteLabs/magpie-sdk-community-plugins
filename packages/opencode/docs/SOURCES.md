@@ -1,5 +1,15 @@
 # OpenCode module source provenance
 
+## OpenCode 0.8.9 Zen catalog
+
+Zen Free 0.1.33 (`64608ca0ec46`) supplies metadata for Hy4 Flash Free,
+Iceman Free, and Seaglass Alpha Free in the native Zen bootstrap. Thin
+inference model listings use the same metadata. The native catalog already
+marks the donor's five retired chat models deprecated and excludes the
+SystemOne-only model from Chat. The SDK obtains live metadata through its
+inference endpoint. The community plugin's separate catalog fallback and
+the broader OpenCode v2.4.5 comparison remain open.
+
 ## OpenCode 0.8.8 quota refusal fix
 
 Commit `50d9f40beb81e3c3e27da5656184836b436c3dd0` preserves a single timing

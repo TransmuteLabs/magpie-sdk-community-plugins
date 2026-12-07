@@ -30,6 +30,7 @@ type instance struct {
 	startGuard      *startGuard
 	giftRest        map[string]time.Time
 	giftHints       map[string]giftHint
+	codingPlanHolds map[codingPlanKey]time.Time
 	catalogRelease  catalogRelease
 	catalogRead     uint64
 	nativeWorkspace *nativeWorkspace
@@ -53,6 +54,7 @@ func (owner *module) start(ctx context.Context, state sdk.ModuleContext) (sdk.Mo
 	value.startGuard = &startGuard{lanes: map[string]*startQueue{}, routes: map[string]*startRouteHold{}, now: owner.options.Now}
 	value.giftRest = map[string]time.Time{}
 	value.giftHints = map[string]giftHint{}
+	value.codingPlanHolds = make(map[codingPlanKey]time.Time)
 	if config.DataDir != "" || state.DataDir != "" {
 		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 			return sdk.ModuleReady{}, nil, unsupported("Durable ZCode controller locking is implemented for Linux and macOS")

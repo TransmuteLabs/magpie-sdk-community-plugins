@@ -4,6 +4,12 @@ The machine-readable source of truth is `source-lock.json`, schema 1.
 It pins immutable commits and artifact SHA256s, not branch names or latest
 releases. Sources are read-only evidence, not packages installed at runtime.
 
+Devin 0.8.15 adopts the native image-only tool-result text from Community
+0.1.52 (`826245167492`). The SDK's canonical Chat input already keeps tool
+images on the matching native tool prompt in field 10. With no text, that
+prompt now sends `(no output)` alongside its image. The fixture covers a
+trailing tool result and a later user prompt.
+
 Devin 0.8.14 uses public `provider-signin` from Magpie
 `c5d5404f716b0eb2d38b3a0e43a5afd83ce0ee70`. Its community record adapter
 uses the `packages/devin/index.mjs` format from
@@ -413,7 +419,7 @@ host identities and pins exact committed descriptor hashes.
 
 | Distribution | Version / minimum SDK | Implemented surface |
 | --- | --- | --- |
-| Default / `--agent`, base `magpie-agent.json` with `stock-cli-profile.json` | 0.8.14 / 1.26 on Linux and macOS | Stock CLI portal, paired inference, Providers sign-in, models, usage, retry settings and default-off paid account task. Darwin arm64 retains the separate Desktop registry. |
+| Default / `--agent`, base `magpie-agent.json` with `stock-cli-profile.json` | 0.8.15 / 1.26 on Linux and macOS | Stock CLI portal, paired inference, Providers sign-in, models, usage, retry settings and default-off paid account task. Darwin arm64 retains the separate Desktop registry. |
 | `--legacy-cli-profile` (local fixture) | 0.8.13 / 1.16 (1.25 on macOS arm64) | Legacy launch descriptor and native account operations |
 | `--paired-only`, source `magpie-plugin.json` | 0.5.1 / 1.12 with `provider-signin` and `provider-saved-signin` | Paired ingress, Chat/Messages, Providers sign-in/models/usage/Facts/diagnostics and request policy |
 | `--inbound-only` | 0.2.0 / 1.1 | Canonical Chat/model converter; no provider or account sign-in |

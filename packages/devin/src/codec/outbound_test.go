@@ -59,6 +59,50 @@ func TestOutboundRequestPreservesCanonicalSemantics(t *testing.T) {
 	}
 }
 
+func TestOutboundImageOnlyToolResultUsesNativePlaceholder(t *testing.T) {
+	for _, next := range []struct {
+		name string
+		turn string
+	}{
+		{"trailing result", ""},
+		{"before user text", `,{"role":"user","content":"describe the image"}`},
+	} {
+		t.Run(next.name, func(t *testing.T) {
+			body := []byte(`{"model":"swe-2","messages":[
+				{"role":"user","content":"read an image"},
+				{"role":"assistant","tool_calls":[{"id":"call_read1","type":"function","function":{"name":"read","arguments":"{}"}}]},
+				{"role":"tool","tool_call_id":"call_read1","content":[{"type":"text","text":""},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk="}}]}` + next.turn + `]}`)
+			encoded, err := EncodeChatRequest(body, "fixture-key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, err := readMessage(encoded.Payload, nil)
+			wantPrompts := 3
+			if next.turn != "" {
+				wantPrompts++
+			}
+			if err != nil || len(request[3]) != wantPrompts {
+				t.Fatalf("unexpected native prompt count: %d, %v", len(request[3]), err)
+			}
+			tool, err := readMessage(request[3][2].b, nil)
+			if err != nil || tool.number(2) != 4 || tool.text(7) != NativeToolID("call_read1") ||
+				tool.text(3) != "(no output)" || len(tool[10]) != 1 {
+				t.Fatalf("image-only tool prompt changed: %v, %v", tool, err)
+			}
+			image, err := readMessage(tool[10][0].b, nil)
+			if err != nil || image.text(1) != "aGk=" || image.text(2) != "image/png" {
+				t.Fatalf("image payload changed: %v, %v", image, err)
+			}
+			if next.turn != "" {
+				user, err := readMessage(request[3][3].b, nil)
+				if err != nil || user.number(2) != 1 || user.text(3) != "describe the image" || len(user[10]) != 0 {
+					t.Fatalf("user prompt inherited the tool image: %v, %v", user, err)
+				}
+			}
+		})
+	}
+}
+
 func TestOutboundChatPreservesTextAfterUserImages(t *testing.T) {
 	body := []byte(`{"model":"swe-2-1","stream":true,"store":false,"messages":[
 		{"role":"user","cache_control":{"type":"ephemeral"},"content":[

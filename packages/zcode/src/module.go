@@ -17,7 +17,7 @@ import (
 )
 
 const ProviderID = "zcode"
-const Version = "0.7.10"
+const Version = "0.7.11"
 
 type ModuleOptions struct {
 	Endpoints   Endpoints
@@ -397,6 +397,18 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		return nil, err
 	}
 	plainBody := body
+	planKey := legacyCodingPlanKey(dispatch, call.Scope)
+	var planState *instance
+	if planKey.account != "" {
+		planState, err = currentInstance(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if left := planState.codingPlanHold(planKey).Sub(owner.options.Now()); left > 0 {
+			delay := (left + time.Millisecond - 1).Milliseconds()
+			return sdk.HandoffExecution("paid-messages", "zcode-coding-plan-held", codingPlanKeyHelp, &delay), nil
+		}
+	}
 	if dispatch.Kind == "start" {
 		body, err = protocol.PrepareStart(body, owner.options.Now(), dispatch.Site)
 		if err != nil {
@@ -467,6 +479,15 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		return nil, err
 	}
 	if refusal != nil {
+		if planState != nil && response.StatusCode >= 400 && refusal.Refusal.Facts.Code == "1113" {
+			planState.noteCodingPlanHold(planKey, owner.options.Now())
+			facts := &refusal.Refusal.Facts
+			if facts.Message == "" {
+				facts.Message = codingPlanKeyHelp
+			} else if len(facts.Message)+len(codingPlanSignInSuffix) <= 1024 {
+				facts.Message += codingPlanSignInSuffix
+			}
+		}
 		return *refusal, nil
 	}
 	if err := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: call.Scope.Operation}); err != nil {

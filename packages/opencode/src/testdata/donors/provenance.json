@@ -21,6 +21,13 @@
     "sha256": "c85b9fa7fc7002bc34b3381807c0960458d3849bb57532fb777681583e4102d4"
   },
   {
+    "fixture": "testdata/donors/zen-free-033-models.json",
+    "commit": "64608ca0ec4699ed41906fd2cb6ce08875bd02ec",
+    "path": "packages/zen-free/models.mjs",
+    "selection": "Native catalog projection of the three missing free models and their Chat protocol from bootstrapProvider and bootstrapProtocols",
+    "sha256": "c2a729c6531a5cbaa134e644013de637a382cbd90d35122bb053020e27058b2f"
+  },
+  {
     "fixture": "testdata/donors/tool-fixtures.mjs",
     "commit": "57d1cc6a9f49389d495ea9be8d986c70de7767bf",
     "path": "packages/zen-free/tool-fixtures.mjs",

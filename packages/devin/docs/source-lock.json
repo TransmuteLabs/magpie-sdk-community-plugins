@@ -1,5 +1,13 @@
 {
   "schema": 1,
+  "imageOnlyToolResultReview": {
+    "repository": "https://github.com/magpie-community/plugins",
+    "commit": "826245167492dc24de4e0ac20211cc8b34b3b402",
+    "version": "0.1.52",
+    "paths": ["packages/devin/index.mjs", "packages/devin/opencode2.test.mjs", "packages/devin/tool-images.test.mjs"],
+    "applied": "Encode the donor's empty-result text on a tool prompt that owns inline images. The SDK already puts those images on native field 10.",
+    "fixture": "TestOutboundImageOnlyToolResultUsesNativePlaceholder"
+  },
   "standaloneCLI": {
     "version": "3000.15.14",
     "commit": "cfa79668e1a5e000e036cea74fc23449b0aedec3",
@@ -212,7 +220,7 @@
       "The account-upload prefix formats a skill key. Startup with an assigned AccountUpload bundle requires shipped-client acceptance."
     ]
   },
-  "plugin": {"id": "devin-inbound", "version": "0.8.14", "sdkMinimum": "1.26", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "request-policy", "request-inference-transport-handoff", "provider-signin", "provider-saved-signin", "final-retry-settings"]},
+  "plugin": {"id": "devin-inbound", "version": "0.8.15", "sdkMinimum": "1.26", "nativeABI": 1, "capabilities": ["inbound-codec", "outbound-executor", "account-auth", "model-discovery", "usage-reporter", "agent-wiring", "module-rpc", "request-policy", "request-inference-transport-handoff", "provider-signin", "provider-saved-signin", "final-retry-settings"]},
   "requestPolicy": {
     "api": "1.12",
     "guide": "docs/REQUEST-POLICY.md",

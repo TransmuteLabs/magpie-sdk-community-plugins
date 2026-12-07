@@ -1,5 +1,13 @@
 {
   "schema": 1,
+  "codingPlanRefusalReview": {
+    "repository": "https://github.com/magpie-community/plugins",
+    "commit": "b3a8fea88582c384002fa8dcdaf360bb9ffb74a7",
+    "version": "0.1.80",
+    "paths": ["packages/zcode/index.mjs", "packages/zcode/noplan.test.mjs"],
+    "applied": "A verified HTTP 1113 refusal holds the selected personal API-key generation for ten minutes. A confirmed coding-plan quota read clears the hold. The SDK reports subsequent calls as local admission handoffs.",
+    "boundary": "Donor dynamic gift catalog spelling and application-session usage card wording remain open."
+  },
   "startCatalogReview": {
     "repository": "https://github.com/magpie-community/plugins",
     "ref": "refs/heads/main",
@@ -75,7 +83,7 @@
   },
   "plugin": {
     "id": "zcode",
-    "version": "0.16.12",
+    "version": "0.16.13",
     "sdkMinimum": "1.20",
     "nativeABI": 1
   },

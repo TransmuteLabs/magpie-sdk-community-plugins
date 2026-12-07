@@ -181,7 +181,7 @@ func TestStockCLIProfileAgentPlan(t *testing.T) {
 		}
 		agent := module.Manifest.Agents[0]
 		if agent.ID != AgentID || agent.Launch != nil || len(agent.ConfigFiles) != 2 ||
-			module.Manifest.Contract.Version.Minor != 26 || module.Manifest.Version != "0.8.14" {
+			module.Manifest.Contract.Version.Minor != 26 || module.Manifest.Version != "0.8.15" {
 			t.Fatal("stock package lost its direct profile contract")
 		}
 		if module.Manifest.Contract.Has(sdk.NativeAccountOperations) || len(module.Manifest.AccountOperations) != 0 {

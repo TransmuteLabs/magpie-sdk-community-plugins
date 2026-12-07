@@ -20,6 +20,9 @@ import (
 //go:embed testdata/donors/zen-catalog.json
 var zenCatalog []byte
 
+//go:embed testdata/donors/zen-free-033-models.json
+var zenFree033Catalog []byte
+
 type inferenceModel struct {
 	Family         string          `json:"family"`
 	ID             string          `json:"id"`
@@ -67,7 +70,7 @@ func zenMetadata() map[string]inferenceModel {
 	var catalog struct {
 		Models map[string]inferenceModel `json:"models"`
 	}
-	if json.Unmarshal(zenCatalog, &catalog) != nil {
+	if json.Unmarshal(zenFree033Catalog, &catalog) != nil || json.Unmarshal(zenCatalog, &catalog) != nil {
 		panic("invalid pinned Zen catalog")
 	}
 	return catalog.Models

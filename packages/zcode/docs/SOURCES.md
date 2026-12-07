@@ -1,5 +1,14 @@
 # Source provenance and compatibility
 
+## Coding-plan refusal follow-up
+
+SDK 0.16.13 (full) and 0.7.11 (provider-only) adapt the personal API-key
+hold from Community 0.1.80 (`b3a8fea88582`). A proved HTTP `1113` refusal
+holds that credential generation for up to ten minutes. Subsequent calls
+report a local admission handoff with the remaining wait and sign-in
+guidance. A confirmed coding-plan quota read clears the hold. The donor's
+dynamic gift model spelling and application-session card wording remain open.
+
 ## START catalog follow-up
 
 SDK versions 0.16.12 (full) and 0.7.10 (provider-only) carry this follow-up.
@@ -118,8 +127,8 @@ loopback vendor and local Community fixtures.
 | Confirmed CN/Start checkpoint | `3d949ff`, headless 0.6.2 / optional UI 0.8.2, wire client 3.18.2 |
 | Accepted owned-agent checkpoint | `ffa65a5`, headless 0.6.2 / native UI and agent 0.9.0 |
 | Bounded donor-parity checkpoint | `f6c708f`, headless compatibility 0.7.0 / native UI and agent 0.10.0 |
-| Ordinary full package | 0.16.12, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
-| Current provider-only package | 0.7.10, explicit `--headless`, same provider changes and public policy |
+| Ordinary full package | 0.16.13, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
+| Current provider-only package | 0.7.11, explicit `--headless`, same provider changes and public policy |
 | Runtime SDK floor | both compositions use 1.20. The full composition requires `provider-saved-signin`. Historical receipts retain their original floors. |
 | 2026-11-16 baseline regression repair host | parent immutable local candidate-05, 11001-file source SHA256 `0db2f2e148b7263e196db2e1e4f40e2fd3a4bfba31fddf842a9417e6b57f4926`; separate from earlier native/policy freezes and final combined acceptance |
 | Current public policy SDK source | `sdk-request-policy12`, 10987-file physical snapshot SHA256 `e2ca42c6fa8529b781a61aec04862355a5b28183646cc57ee028f6133fb74c34`; capture base `705d67efc78f72cdc63973318ecaaaa661c1e04e` is not the physical tree |

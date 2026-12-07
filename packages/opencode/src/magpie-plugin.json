@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "opencode",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "runtime": "native",
   "entry": "lib/opencode.so",
   "contract": {
@@ -1816,6 +1816,51 @@
           "efforts": null
         },
         {
+          "id": "hy4-flash-free",
+          "name": "Hy4 flash Free",
+          "protocols": [
+            "chat"
+          ],
+          "contextWindow": 1048576,
+          "maxOutput": 65536,
+          "tools": true,
+          "vision": true,
+          "reasoning": true,
+          "efforts": [
+            "none",
+            "high"
+          ],
+          "kind": "chat",
+          "inputModalities": [
+            "text",
+            "image"
+          ],
+          "outputModalities": [
+            "text"
+          ],
+          "free": true
+        },
+        {
+          "id": "iceman-free",
+          "name": "Iceman Free",
+          "protocols": [
+            "chat"
+          ],
+          "contextWindow": 262144,
+          "maxOutput": 131072,
+          "tools": true,
+          "reasoning": true,
+          "efforts": null,
+          "kind": "chat",
+          "inputModalities": [
+            "text"
+          ],
+          "outputModalities": [
+            "text"
+          ],
+          "free": true
+        },
+        {
           "id": "kimi-k2.5",
           "name": "Kimi K2.5",
           "protocols": [
@@ -2307,6 +2352,33 @@
           ],
           "released": "2026-08-03",
           "temperature": true
+        },
+        {
+          "id": "seaglass-alpha-free",
+          "name": "Seaglass Alpha Free",
+          "protocols": [
+            "chat"
+          ],
+          "contextWindow": 1048576,
+          "maxOutput": 131072,
+          "tools": true,
+          "reasoning": true,
+          "efforts": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "kind": "chat",
+          "inputModalities": [
+            "text"
+          ],
+          "outputModalities": [
+            "text"
+          ],
+          "free": true
         }
       ]
     },
@@ -2427,6 +2499,51 @@
           "free": true
         },
         {
+          "id": "hy4-flash-free",
+          "name": "Hy4 flash Free",
+          "protocols": [
+            "chat"
+          ],
+          "contextWindow": 1048576,
+          "maxOutput": 65536,
+          "tools": true,
+          "vision": true,
+          "reasoning": true,
+          "efforts": [
+            "none",
+            "high"
+          ],
+          "kind": "chat",
+          "inputModalities": [
+            "text",
+            "image"
+          ],
+          "outputModalities": [
+            "text"
+          ],
+          "free": true
+        },
+        {
+          "id": "iceman-free",
+          "name": "Iceman Free",
+          "protocols": [
+            "chat"
+          ],
+          "contextWindow": 262144,
+          "maxOutput": 131072,
+          "tools": true,
+          "reasoning": true,
+          "efforts": null,
+          "kind": "chat",
+          "inputModalities": [
+            "text"
+          ],
+          "outputModalities": [
+            "text"
+          ],
+          "free": true
+        },
+        {
           "id": "mimo-v2.6-flash-free",
           "name": "MiMo-V2.6-Flash Free",
           "protocols": [
@@ -2525,6 +2642,33 @@
           ],
           "released": "2026-10-15",
           "temperature": true,
+          "free": true
+        },
+        {
+          "id": "seaglass-alpha-free",
+          "name": "Seaglass Alpha Free",
+          "protocols": [
+            "chat"
+          ],
+          "contextWindow": 1048576,
+          "maxOutput": 131072,
+          "tools": true,
+          "reasoning": true,
+          "efforts": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "kind": "chat",
+          "inputModalities": [
+            "text"
+          ],
+          "outputModalities": [
+            "text"
+          ],
           "free": true
         }
       ]

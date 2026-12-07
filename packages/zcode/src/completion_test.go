@@ -151,10 +151,10 @@ func TestCompletionStartShapeKeepsCallerTextAndSourceCacheBoundaries(t *testing.
 		factory       func(ModuleOptions) sdk.Module
 		full, start   bool
 	}{
-		{"headless/start", "0.7.10", NewModule, false, true},
-		{"headless/paid", "0.7.10", NewModule, false, false},
-		{"full/start", "0.16.12", NewControlModule, true, true},
-		{"full/paid", "0.16.12", NewControlModule, true, false},
+		{"headless/start", "0.7.11", NewModule, false, true},
+		{"headless/paid", "0.7.11", NewModule, false, false},
+		{"full/start", "0.16.13", NewControlModule, true, true},
+		{"full/paid", "0.16.13", NewControlModule, true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			vendor, options := newCompletionVendor(t)
