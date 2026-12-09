@@ -13,15 +13,26 @@ Go Chat/Gemini and personal/public Zen pass initial error responses through
 `executionRefusal` before any codec/tool rewrite or output. Bounded facts
 preserve original status and actual code/type/message plus standard timing
 headers. JSON is limited to64KiB/depth16, code256, type128, message1024 bytes
-and four headers of at most256 bytes. Unknown, duplicated, null/wrong typed,
+and four headers of at most256 bytes. An envelope with an unknown member, a
+duplicated, null or wrongly typed `code`, `type` or `message`, or one that is
 truncated, oversized, invalid UTF8, credential-reflecting or contradictory
-envelopes do not establish proof. `code:null` is absent code; an actual numeric
+does not establish proof. `code:null` is absent code; an actual numeric
 code retains its original number spelling. No digits are mined from prose.
 
 OpenCode 0.8.8 keeps one copy of an identical repeated timing header for
 an otherwise verified Go HTTP 429 `GoUsageLimitError` with no error code
 and safe metadata. Conflicting copies still defeat proof. Other refusal
 paths allow at most one value per timing header.
+
+OpenCode 0.8.10 admits the Console's Go limit metadata: a string `product`
+and `action`/`secondary` objects whose string `kind` and `url` name the
+offers to switch to balance or upgrade. They describe the spent limit, so
+the refusal stays proved and host policy can leave the account for the next
+candidate. An offer with another member, a member of another type or an
+unknown metadata key still defeats proof. An empty offer `{}` or one without
+a link stays proved and timing-safe. A null metadata member, a null offer or
+offer member, or a reflected credential keeps the refusal proved and leaves
+repeated timing uncollapsed.
 
 The provider proof is narrower than host classification: a complete initial
 HTTP error-only envelope, the appropriate selected provider, and its recovered

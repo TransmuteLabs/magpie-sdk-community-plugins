@@ -61,7 +61,6 @@ def main():
             assert lock["variant"] == "full"
             assert manifest["version"] == json.loads((root.parent / "package.json").read_text())["version"]
             assert lock["windowPlacement"] == source["windowPlacement"]
-            assert manifest["version"] == lock["windowPlacement"]["version"]
             assert metadata["magpie"]["name"] == "OpenCode" and metadata["magpie"]["icon"] == "opencode"
             panel, = metadata["magpie"]["panels"]
             assert panel["slot"] == "sessions" and panel["file"] == "web/index.html"

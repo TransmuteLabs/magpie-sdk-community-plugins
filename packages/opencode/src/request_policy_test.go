@@ -18,6 +18,14 @@ const refusalFixtureCatalog = `{"data":[{"id":"fixture-model","type":"chat","lim
 // The OpenCode Console refusal recorded in the official composer's Go-limit fixture.
 const goQuotaRefusalBody = `{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"},"metadata":{"workspace":"wrk_go_limit","limitName":"5 hour"}}`
 
+// The refusal OpenCode Console sent a Go subscriber at its weekly limit on
+// 2026-12-09, with HTTP 429 and one Retry-After of 357014 seconds. Only the
+// workspace is replaced.
+const consoleGoLimitRefusalBody = `{"type":"error","error":{"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (weekly, resets in 4d 3h). To keep going now, turn on Use balance at https://opencode.ai/console/wrk_go_limit/go?use_balance=1 (it switches back to your Go allowance when the limit resets), or upgrade to Go Plus at https://opencode.ai/console/wrk_go_limit/go?upgrade=1."},"metadata":{"workspace":"wrk_go_limit","limitName":"weekly","product":"go","action":{"kind":"extra_usage","url":"https://opencode.ai/console/wrk_go_limit/go?use_balance=1"},"secondary":{"kind":"upgrade","url":"https://opencode.ai/console/wrk_go_limit/go?upgrade=1"}}}`
+
+const consoleGoLimitAction = `"action":{"kind":"extra_usage","url":"https://opencode.ai/console/wrk_go_limit/go?use_balance=1"}`
+const consoleGoLimitSecondary = `"secondary":{"kind":"upgrade","url":"https://opencode.ai/console/wrk_go_limit/go?upgrade=1"}`
+
 func TestRequestPolicyOriginalFinalRefusal(t *testing.T) {
 	for _, test := range []struct {
 		name       string
@@ -139,6 +147,87 @@ func TestRequestPolicyGoRefusalTimingHeaderGate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The live Console refusal names the product and the two offers its dialog
+// opens. Those describe the spent limit, so they keep the refusal proved;
+// a member that could report an effect still defeats proof.
+func TestRequestPolicyConsoleGoLimitRefusalIsProved(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		body     string
+		complete bool // with one Retry-After
+		repeated bool // with two identical copies
+	}{
+		{name: "console refusal", body: consoleGoLimitRefusalBody, complete: true, repeated: true},
+		{name: "offer without a link", body: strings.Replace(consoleGoLimitRefusalBody, consoleGoLimitSecondary, `"secondary":{"kind":"upgrade"}`, 1), complete: true, repeated: true},
+		{name: "empty offer", body: strings.Replace(consoleGoLimitRefusalBody, consoleGoLimitSecondary, `"secondary":{}`, 1), complete: true, repeated: true},
+		{name: "null product", body: strings.Replace(consoleGoLimitRefusalBody, `"product":"go"`, `"product":null`, 1), complete: true},
+		{name: "product of another type", body: strings.Replace(consoleGoLimitRefusalBody, `"product":"go"`, `"product":1`, 1)},
+		{name: "null offer", body: strings.Replace(consoleGoLimitRefusalBody, consoleGoLimitAction, `"action":null`, 1), complete: true},
+		{name: "null offer member", body: strings.Replace(consoleGoLimitRefusalBody, `"kind":"extra_usage"`, `"kind":null`, 1), complete: true},
+		{name: "credential in offer", body: strings.Replace(consoleGoLimitRefusalBody, consoleGoLimitAction, `"action":{"kind":"extra_usage","url":"fixture-access"}`, 1), complete: true},
+		{name: "offer is a string", body: strings.Replace(consoleGoLimitRefusalBody, consoleGoLimitAction, `"action":"extra_usage"`, 1)},
+		{name: "offer member of another type", body: strings.Replace(consoleGoLimitRefusalBody, `"kind":"extra_usage"`, `"kind":1`, 1)},
+		{name: "offer with an unknown member", body: strings.Replace(consoleGoLimitRefusalBody, consoleGoLimitAction, `"action":{"kind":"extra_usage","url":"https://opencode.ai/console/wrk_go_limit/go?use_balance=1","accepted":"true"}`, 1)},
+		{name: "unknown metadata member", body: strings.Replace(consoleGoLimitRefusalBody, `"product":"go"`, `"product":"go","reset":"2026-12-14T00:00:00Z"`, 1)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, repeated := range []bool{false, true} {
+				headers := make(http.Header)
+				headers.Add("Retry-After", "357014")
+				if repeated {
+					headers.Add("Retry-After", "357014")
+				}
+				facts, complete := responseFailure(ProviderGo, http.StatusTooManyRequests, headers, []byte(test.body), "fixture-access")
+				want := test.complete && (!repeated || test.repeated)
+				if complete != want {
+					t.Fatalf("repeated=%v: complete=%v, want %v", repeated, complete, want)
+				}
+				if complete && (facts.Type != "GoUsageLimitError" || facts.Code != "" || len(facts.Headers) != 1 || facts.Headers["Retry-After"] != "357014") {
+					t.Fatalf("console refusal lost its facts or timing: %+v", facts)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestPolicyConsoleGoLimitRefusalStopsBeforeAcceptance(t *testing.T) {
+	var sends atomic.Int32
+	server := newZenFixture(t, func(writer http.ResponseWriter, request *http.Request) {
+		if serveFixtureGoCatalog(writer, request) {
+			return
+		}
+		sends.Add(1)
+		writer.Header().Set("Retry-After", "357014")
+		writer.WriteHeader(http.StatusTooManyRequests)
+		io.WriteString(writer, consoleGoLimitRefusalBody)
+	})
+	defer server.Close()
+	harness := newHarness(t, ModuleOptions{Endpoints: Endpoints{Console: server.URL, Inference: server.URL},
+		HTTPFactory: func(string) (Doer, func(), error) { return server.Client(), nil, nil }})
+	credentials := Credentials{Access: "fixture-access", Refresh: "fixture-refresh", UserID: "fixture-user", Email: "fixture@example.invalid", Expires: time.Now().Add(time.Hour)}
+	frame, body := harness.invoke(sdk.MethodProviderExecute, sdk.Scope{Provider: ProviderGo, Account: credentials.AccountID(ProviderGo), Generation: 1},
+		sdk.ExecuteRequest{Protocol: "chat", Model: Models()[0].ID, Body: raw(map[string]any{"model": Models()[0].ID, "messages": []any{}})}, raw(credentials))
+	var final sdk.ExecuteResult
+	if frame.Error != nil || json.Unmarshal(frame.Result, &final) != nil || final.Status != http.StatusTooManyRequests || sends.Load() != 1 {
+		t.Fatalf("expected one inference attempt with the original status: error=%v result=%s sends=%d", frame.Error, frame.Result, sends.Load())
+	}
+	if final.Refusal == nil || final.Outcome != "not-started" || final.Refusal.Evidence != "rejected-before-effect" ||
+		len(body) != 0 || len(harness.headers) != 0 || harness.accepted[frame.ID] {
+		t.Fatalf("console refusal crossed acceptance or output: result=%s body=%s", frame.Result, body)
+	}
+	facts := final.Refusal.Facts
+	if !facts.Complete || facts.Type != "GoUsageLimitError" || facts.Message == "" ||
+		len(facts.Headers) != 1 || facts.Headers["Retry-After"] != "357014" {
+		t.Fatalf("console refusal lost original facts or timing: %+v", facts)
+	}
+	for _, rule := range final.Refusal.Rules {
+		if rule.ID == "opencode.go-limit" && rule.Scope == "model" {
+			return
+		}
+	}
+	t.Fatal("console refusal did not confine the timed hold to the attempted model")
 }
 
 func TestOpenCodeKnownContentRefusalsStopBeforeAcceptance(t *testing.T) {

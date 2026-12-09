@@ -111,16 +111,42 @@ func responseFailure(provider string, status int, headers http.Header, body []by
 	}
 	safeTimingMetadata := true
 	if metadata, found := envelope["metadata"]; found {
-		var values map[string]*string
+		var values map[string]json.RawMessage
 		if json.Unmarshal(metadata, &values) != nil || values == nil {
 			return facts, false
 		}
 		for name, value := range values {
-			if name != "workspace" && name != "limitName" && name != "coverage" && name != "resetsAt" {
+			texts := []json.RawMessage{value}
+			switch name {
+			case "workspace", "limitName", "coverage", "resetsAt", "product":
+			case "action", "secondary":
+				// The Console's offers to switch to balance or to upgrade name
+				// the spent limit; they report nothing about the execution.
+				var offer map[string]json.RawMessage
+				if json.Unmarshal(value, &offer) != nil {
+					return facts, false
+				}
+				texts = nil
+				if offer == nil {
+					safeTimingMetadata = false
+				}
+				for member, content := range offer {
+					if member != "kind" && member != "url" {
+						return facts, false
+					}
+					texts = append(texts, content)
+				}
+			default:
 				return facts, false
 			}
-			if value == nil || secret != "" && strings.Contains(*value, secret) {
-				safeTimingMetadata = false
+			for _, text := range texts {
+				var decoded *string
+				if json.Unmarshal(text, &decoded) != nil {
+					return facts, false
+				}
+				if decoded == nil || secret != "" && strings.Contains(*decoded, secret) {
+					safeTimingMetadata = false
+				}
 			}
 		}
 	}

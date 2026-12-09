@@ -1,5 +1,28 @@
 # OpenCode module source provenance
 
+## OpenCode 0.8.10 Console Go limit refusal
+
+OpenCode Console answered a Go subscriber at its weekly limit on 2026-12-09
+with HTTP 429, `Retry-After: 357014`, type `GoUsageLimitError` and the
+metadata members `workspace`, `limitName`, `product`, `action` and
+`secondary`. Both offers are objects with string `kind` and `url` members.
+0.8.9 admitted only `workspace` and `limitName` among them, so the reply
+could not prove a refusal. The plugin published `accepted`, and Magpie
+ended the route with 409 instead of leaving the spent account for the next
+candidate. 0.8.10 admits `product` and both offers as limit description. An
+offer with another member, a member of another type or an unknown metadata
+key still defeats proof. The live workspace and credentials were never
+recorded; the fixture in `request_policy_test.go` replaces the workspace.
+
+Verified on regular usbox with the release SDK pin `2930fd14` and the
+installed host fork `abcb1c18`: gofmt, vet, race tests and the package
+checks pass against both. With the 0.8.9 classifier under the final tests,
+`TestRequestPolicyConsoleGoLimitRefusalIsProved` and
+`TestRequestPolicyConsoleGoLimitRefusalStopsBeforeAcceptance` fail on the
+recorded refusal (`complete=false`; the refusal crossed acceptance), so the
+fixture reproduces the 409 route end. No live vendor request was sent for
+this release.
+
 ## OpenCode 0.8.9 Zen catalog
 
 Zen Free 0.1.33 (`64608ca0ec46`) supplies metadata for Hy4 Flash Free,

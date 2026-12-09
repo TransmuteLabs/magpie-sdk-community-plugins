@@ -260,9 +260,18 @@
   },
   "plugin": {
     "id": "opencode",
-    "version": "0.8.9",
+    "version": "0.8.10",
     "sdkMinimum": "1.12",
     "nativeABI": 1
+  },
+  "consoleGoLimitReview": {
+    "observed": "2026-12-09",
+    "status": 429,
+    "retryAfter": "357014",
+    "type": "GoUsageLimitError",
+    "metadata": ["workspace", "limitName", "product", "action", "secondary"],
+    "applied": "Admit the Console's product and its two offer objects as limit description, so the Go refusal stays proved and the host can leave the spent account for the next candidate.",
+    "boundary": "An offer admits only string kind and url members. The live workspace and credentials were never recorded; the fixture replaces the workspace."
   },
   "zenFree033CatalogReview": {
     "repository": "https://github.com/magpie-community/plugins",
