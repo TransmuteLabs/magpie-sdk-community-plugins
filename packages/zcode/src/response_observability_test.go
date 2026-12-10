@@ -249,13 +249,24 @@ func TestObservability7FailedDiagnosticsKeepOnlyFiniteOutcomes(t *testing.T) {
 				terminal == "rejected" && frame.Error != nil {
 				t.Fatal("diagnostics changed terminal outcome", frame.Error)
 			}
-			if len(h.diagnostics) != 1 || h.diagnostics[0].Level != "warn" ||
-				h.diagnostics[0].Code != code || h.diagnostics[0].Status != status ||
-				h.diagnostics[0].Retryable != nil {
+			diagnostics := h.diagnostics
+			if terminal == "uncertain" {
+				// The paid reply ended before any output frame, so its
+				// interruption is reported before the handler outcome.
+				if len(diagnostics) != 2 || diagnostics[0] != (sdk.Diagnostic{Level: "warn", Code: "execute.interrupted.truncated", Phase: "execute"}) {
+					t.Fatal("an interrupted paid reply was not reported before the handler outcome", h.diagnostics)
+				}
+				diagnostics = diagnostics[1:]
+			}
+			if len(diagnostics) != 1 || diagnostics[0].Level != "warn" ||
+				diagnostics[0].Code != code || diagnostics[0].Status != status ||
+				diagnostics[0].Retryable != nil {
 				t.Fatal("failed execution has no bounded, source-backed diagnostic", h.diagnostics)
 			}
-			if strings.Contains(string(h.diagnosticParams[0]), "private-") {
-				t.Fatal("diagnostic copied vendor error text")
+			for _, params := range h.diagnosticParams {
+				if strings.Contains(string(params), "private-") {
+					t.Fatal("diagnostic copied vendor error text")
+				}
 			}
 		})
 	}

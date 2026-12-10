@@ -51,6 +51,8 @@ type harness struct {
 	onInvalidation    func()
 	recoveries        []sdk.RequestRecoveryRequest
 	recoverRequest    func(sdk.RequestRecoveryRequest) sdk.RequestRecoveryResult
+	recoverFailure    *sdk.Error
+	trace             []string
 }
 
 func (value *harness) send(frame sdk.Frame) error {
@@ -136,6 +138,13 @@ func (value *harness) readCall(scope sdk.Scope) (sdk.Frame, []byte) {
 					value.t.Fatal(err)
 				}
 				value.recoveries = append(value.recoveries, failure)
+				if value.recoverFailure != nil {
+					if err := value.send(sdk.Frame{Kind: sdk.KindHostResult, ID: frame.ID, Parent: id,
+						Error: value.recoverFailure}); err != nil {
+						value.t.Fatal(err)
+					}
+					continue
+				}
 				decision := sdk.RequestRecoveryResult{Step: failure.Step, Action: "terminal"}
 				if value.recoverRequest != nil {
 					decision = value.recoverRequest(failure)
@@ -224,6 +233,7 @@ func (value *harness) readCall(scope sdk.Scope) (sdk.Frame, []byte) {
 			if frame.ID != id {
 				value.t.Fatal("foreign event")
 			}
+			value.trace = append(value.trace, frame.Event+" "+string(frame.Data))
 			switch frame.Event {
 			case "accepted":
 				var receipt sdk.AcceptedEvent

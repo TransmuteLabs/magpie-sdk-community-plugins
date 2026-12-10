@@ -19,8 +19,10 @@ on:
 env:
   # Devin uses the external Desktop registry and shared inference timeout handoff.
   # WorkBuddy and CodeArts use the Usage state version check (SDK 1.22).
-  # ZCode needs the host-owned component directory for its reset ledger.
-  SDK_COMMIT: ${{ inputs.package == 'zcode' && 'ea2bd7f67025e96516dd1252009e6703cf73ef67' || inputs.package == 'devin' && 'c91f7ffa4b75d45a6d9e2d3db17610ef18106baf' || (inputs.package == 'workbuddy' || inputs.package == 'codearts') && 'b18b9ba71c282d20511e9af7a22caf1e3b05019d' || '2930fd147249bd5ab8ea92a25a8dc1a357d97203' }}
+  # ZCode needs the host-owned component directory for its reset ledger, and
+  # since 0.16.14 the SDK's unpublished-inference handoff code and the
+  # request-inference-transport-handoff capability.
+  SDK_COMMIT: ${{ inputs.package == 'zcode' && 'ce4ed2bb3332ad97a1f44bd1f5edba4aa5930f0b' || inputs.package == 'devin' && 'c91f7ffa4b75d45a6d9e2d3db17610ef18106baf' || (inputs.package == 'workbuddy' || inputs.package == 'codearts') && 'b18b9ba71c282d20511e9af7a22caf1e3b05019d' || '2930fd147249bd5ab8ea92a25a8dc1a357d97203' }}
 
 jobs:
   build:

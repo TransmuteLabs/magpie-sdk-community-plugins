@@ -6,7 +6,7 @@ commands and layout are in [../README.md](../README.md). Source-level names
 elsewhere in the reference are relative to `src/` unless stated otherwise.
 
 External native Go module for `TransmuteLabs/magpie-sdk-plugin-protocol-zcode`.
-The ordinary **0.16.13** package includes provider, controller, owned agent
+The ordinary **0.16.14** package includes provider, controller, owned agent
 and UI in one native installation. It uses the shared SDK **1.20**
 contract and native ABI **1**, and imports only public SDK packages.
 The SDK owns registration and C glue. No community plugin or Bun worker
@@ -25,7 +25,7 @@ The earlier native browser-auth consumer packet is archived unchanged in
 and pending review statements describe that historical checkpoint.
 The SDK host can ship independently. This module consumes the parent's
 shared public contracts and requires no community runtime.
-The explicit `--headless` artifact provides the 0.7.11
+The explicit `--headless` artifact provides the 0.7.12
 provider-only composition and runtime floor 1.20. Historical API4/API9
 verification refers to earlier source snapshots.
 
@@ -58,7 +58,18 @@ round trips, account isolation, streaming backpressure and cancellation.
 Declared OffPeak/Highspeed aliases select the native vendor controller;
 caller-supplied ticket headers never authorize them. HTTP-200 business
 errors are exposed as errors. Partial output or ambiguous dispatch remains
-uncertain, without replay.
+uncertain, without replay. The ordinary paid Messages path publishes nothing
+before its first output frame. When the host grants `inferenceHandoff`
+(capability `request-inference-transport-handoff`), a reply that ends while
+that hold is intact returns `inference_unpublished_interrupted`, or
+`inference_unpublished_timeout` for a marked transport timeout before any
+response header, and the host may spend its existing budget on the next
+eligible selection. The first operation stays uncertain in the journal and
+is never replayed. A reply that already relayed an output frame, or whose
+held frames grew past one relay frame limit, stays uncertain with no
+handoff. The paid replay after a definitive unused gift refusal holds its
+reply the same way; the Start and gift legs keep their eager acceptance and
+their existing errors, and ticket, card and Off-Peak lanes are unchanged.
 
 Paid accounts with an unexpired selected ZCode session also
 expose free `-Trial` models from their own gift buckets, including spent
@@ -118,11 +129,42 @@ absence of effects; unknown fields, conflicting codes, malformed/truncated
 responses, output and transport errors never establish that evidence.
 Ordinary single-step execution returns fresh `RefusedExecution` facts before
 accepted/output publication only when the whole inference is proved refused.
-Other replies retain acceptance before publication and the uncertain fence.
-The existing free-first gift-to-paid workflow retains its acceptance fence
-before dispatch; it cannot acquire whole-execution failover merely by moving
-that marker. Its confirmed-capacity continuation remains with the existing
-gift/journal owner. Native ticket/card inference is never retried.
+Since 0.16.14 the ordinary paid Messages path publishes acceptance, headers,
+usage and frames without output only with the first output frame. While that
+hold is intact, a reply is handed to the host's next eligible selection when
+the host grants `inferenceHandoff`; the operation stays uncertain and is
+never replayed. The handoff covers a transport failure before any response
+header (a marked timeout as `inference_unpublished_timeout`, every other
+failure as `inference_unpublished_interrupted`), or a failed recovery of a
+refusal the vendor answered. Each names its own diagnostic,
+`execute.interrupted.transport` or `execute.interrupted.recovery`, with
+`.refused` appended when the host did not grant the handoff. A reply that
+fails after it was opened logs its diagnostic without that suffix, and a
+granted handoff keeps the plain name when the host then declines it. The handoff
+also covers a stream that fails or ends before `message_stop`, an unreadable
+body and an invalid or incomplete JSON reply. A complete reply read or
+restored past the body limit without a read error is published with today's
+uncertain error instead, because a sibling selection would read the same
+reply again. Once an output frame was relayed, or the held frames grew past
+one relay frame limit, the reply is published and no handoff is returned.
+The free-first gift-to-paid workflow keeps acceptance before the gift reply.
+Only the paid replay that follows a definitive unused gift refusal holds its
+reply like an ordinary paid request, so its failed dispatch or interrupted
+reply can be handed off. Its confirmed-capacity continuation remains with the
+existing gift/journal owner. Native ticket/card inference is never retried.
+
+With no eligible selection left the client gets the gateway's own answer:
+HTTP 502 with "Selected route's reply ended before any output was relayed" for
+an interrupted reply, HTTP 504 with "Selected route timed out waiting for
+inference" for a marked timeout (no fixture case has produced the 504 yet),
+both with `X-Should-Retry: false` and a body in the client protocol's
+ordinary error shape. Usage observed before a
+handoff is dropped with the held events, and the host records no quota window
+for that reply. The hold has no timer of its own; the gateway's keepalive
+keeps a streaming request open while nothing is published and ends a silent
+attempt at its own quiet limit. The receipt of 2026-12-10, taken on the host
+commit that carries the handoff, is in
+[REQUEST-POLICY-EVIDENCE.md](REQUEST-POLICY-EVIDENCE.md).
 
 Code 3008 has documented user concurrency scope, 3010 selected-model scope.
 The checked vendor baseline does not establish account scope for 3009; it

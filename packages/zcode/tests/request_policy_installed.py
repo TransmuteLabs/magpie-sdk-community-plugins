@@ -88,7 +88,7 @@ def run(args):
                 self.connection.shutdown(socket.SHUT_RDWR)
                 self.connection.close()
                 return
-            if scenario in ("partial", "output"):
+            if scenario in ("partial", "output") or scenario == "handoff" and selected == 0:
                 frames = 'event: message_start\ndata: {"type":"message_start","message":{"type":"message","content":[]}}\n\n'
                 if scenario == "output":
                     frames += 'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}\n\n'
@@ -290,8 +290,14 @@ def run(args):
             expected = [0, 0, 1]
         elif scenario == "windows":
             expected = [0, 1, 1, 0, 0]
-        elif scenario in ("accepted", "partial", "output", "unknown", "transport"):
-            expected, want = [0], 409 if scenario != "output" else 200
+        elif scenario in ("accepted", "handoff"):
+            expected, want = [0, 1], 200
+        elif scenario in ("partial", "transport"):
+            expected, want = [0, 1], 502
+            assert response_headers.get("X-Should-Retry") == "false"
+            assert b"Selected route's reply ended before any output was relayed" in (artifacts / "response.bin").read_bytes()
+        elif scenario in ("output", "unknown"):
+            expected, want = [0], 200 if scenario == "output" else 409
         elif scenario in ("cancel", "revoke-account", "revoke-config"):
             expected = [0]
             want = status

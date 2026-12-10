@@ -282,7 +282,11 @@ func (owner *module) paidFallbackUsage(ctx context.Context, call sdk.Call, strea
 	return report, err
 }
 
-func (owner *module) giftFallback(ctx context.Context, call sdk.Call, stream *sdk.Stream, account Credentials, model string, allowPaid bool, source http.Header, plainBody []byte, outbound *http.Request, response *http.Response) (*http.Response, bool, error) {
+// giftFallback reads a gift reply that is not a stream. A definitive unused
+// gift refusal may be replayed on the paid route when allowPaid and the paid
+// quota confirm it; that replay has published nothing, so grant lets its
+// dispatch failure be handed to the host.
+func (owner *module) giftFallback(ctx context.Context, call sdk.Call, stream *sdk.Stream, account Credentials, model string, allowPaid bool, source http.Header, plainBody []byte, outbound *http.Request, response *http.Response, grant sdk.ExecuteOptions) (*http.Response, bool, error) {
 	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if media == "text/event-stream" || media != "application/json" {
 		return response, false, nil
@@ -322,6 +326,9 @@ func (owner *module) giftFallback(ctx context.Context, call sdk.Call, stream *sd
 	}
 	replay, err := owner.paidDispatch(ctx, stream, proxy.URL, paid)
 	if err != nil {
+		if handoff := dispatchHandoff(ctx, stream, grant, err); handoff != nil {
+			return nil, false, handoff
+		}
 		return nil, false, uncertain("Paid dispatch after a definitive unused gift refusal is unconfirmed; no further replay was made")
 	}
 	return replay, true, nil

@@ -17,7 +17,7 @@ import (
 )
 
 const ProviderID = "zcode"
-const Version = "0.7.11"
+const Version = "0.7.12"
 
 type ModuleOptions struct {
 	Endpoints   Endpoints
@@ -51,7 +51,7 @@ func Manifest() sdk.Manifest {
 		Schema: sdk.ManifestSchema, ID: ProviderID, Version: Version, Runtime: "native", Entry: entry,
 		Contract: sdk.Contract{
 			Version:      sdk.APIVersion{Major: 1, Minor: sdk.AccountCheckinRateLimitAPIMinor},
-			Capabilities: []sdk.Capability{sdk.AccountAuth, sdk.ModelDiscovery, sdk.OutboundExecutor, sdk.UsageReporter, sdk.OperationControl, sdk.ModuleRPC, sdk.ToolProvider, sdk.SessionMigration, sdk.RequestPolicy, sdk.RequestHandoff},
+			Capabilities: []sdk.Capability{sdk.AccountAuth, sdk.ModelDiscovery, sdk.OutboundExecutor, sdk.UsageReporter, sdk.OperationControl, sdk.ModuleRPC, sdk.ToolProvider, sdk.SessionMigration, sdk.RequestPolicy, sdk.RequestHandoff, sdk.RequestInferenceTransportHandoff},
 		},
 		Compatibility: &sdk.Compatibility{HostAPI: "^1.20", NativeABI: 1, Platforms: []string{runtime.GOOS + "/" + runtime.GOARCH}},
 		Providers: []sdk.ProviderDescriptor{{
@@ -307,14 +307,16 @@ func knownModel(model string, credentials Credentials) bool {
 }
 
 type executeOptions struct {
-	Method      string          `json:"method"`
-	Path        string          `json:"path"`
-	EscapedPath string          `json:"escapedPath"`
-	Query       string          `json:"query"`
-	Proxy       json.RawMessage `json:"proxy"`
-	CallerID    string          `json:"callerId"`
-	Native      json.RawMessage `json:"native"`
-	RequestID   string          `json:"requestId"`
+	Method               string          `json:"method"`
+	Path                 string          `json:"path"`
+	EscapedPath          string          `json:"escapedPath"`
+	Query                string          `json:"query"`
+	Proxy                json.RawMessage `json:"proxy"`
+	CallerID             string          `json:"callerId"`
+	Native               json.RawMessage `json:"native"`
+	RequestID            string          `json:"requestId"`
+	InferenceHandoff     bool            `json:"inferenceHandoff,omitempty"`
+	FreeInferenceHandoff bool            `json:"freeInferenceHandoff,omitempty"`
 }
 
 func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, error) {
@@ -415,6 +417,8 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 			return nil, invalid("Start request has an unsupported system shape or exceeds its byte budget")
 		}
 	}
+	grant := sdk.ExecuteOptions{InferenceHandoff: options.InferenceHandoff, FreeInferenceHandoff: options.FreeInferenceHandoff}
+	deferHead := dispatch.Kind != "start"
 	endpoint := owner.options.Endpoints.forAccount(dispatch)
 	var proxy sdk.NetworkProxyResult
 	if err := stream.HostCall(ctx, sdk.MethodNetworkProxy, sdk.NetworkProxyRequest{URL: endpoint}, &proxy); err != nil {
@@ -459,6 +463,11 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		if errors.As(err, &timeout) {
 			return timeout.result(), nil
 		}
+		if dispatch.Kind != "start" {
+			if handoff := dispatchHandoff(ctx, stream, grant, err); handoff != nil {
+				return nil, handoff
+			}
+		}
 		var failure *sdk.Error
 		if errors.As(err, &failure) {
 			return nil, failure
@@ -467,10 +476,12 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 	}
 	if gift {
 		var paid bool
-		response, paid, err = owner.giftFallback(ctx, call, stream, credentials, target, !trial && !giftOnly && credentials.Kind != "start", request.Headers, plainBody, outbound, response)
+		response, paid, err = owner.giftFallback(ctx, call, stream, credentials, target, !trial && !giftOnly && credentials.Kind != "start", request.Headers, plainBody, outbound, response, grant)
 		if err != nil {
 			return nil, err
 		}
+		// The paid replay of a spent gift has published nothing before this point either.
+		deferHead = deferHead || paid
 		gift = !paid
 	}
 	defer response.Body.Close()
@@ -490,12 +501,44 @@ func (owner *module) execute(ctx context.Context, call sdk.Call, stream *sdk.Str
 		}
 		return *refusal, nil
 	}
-	if err := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: call.Scope.Operation}); err != nil {
-		return nil, err
+	var head replyHead
+	if !deferHead {
+		// The Start and gift legs publish their acceptance receipt eagerly.
+		if err := stream.Emit(ctx, "accepted", sdk.AcceptedEvent{OperationID: call.Scope.Operation}); err != nil {
+			return nil, err
+		}
+	} else {
+		// Ordinary paid Messages, and the paid replay of a spent gift: publish
+		// nothing before the first output frame.
+		head = replyHead{deferred: true, accepted: sdk.AcceptedEvent{OperationID: call.Scope.Operation},
+			grant: grant}
 	}
 	replyModel := ""
 	if gift && credentials.Kind != "start" {
 		replyModel = wireGiftModel(target) + "-Trial"
 	}
-	return streamResponse(ctx, response, stream, renamed, owner.observability, replyModel)
+	return streamResponse(ctx, response, stream, renamed, owner.observability, head, replyModel)
+}
+
+// dispatchHandoff reports a paid dispatch that failed before its reply was
+// opened, so nothing was published. The vendor either did not answer the last
+// send (transport), or answered it and the reply's classification or recovery
+// failed (recovery). When the host grants it, a marked timeout hands off as
+// one and every other failure as an interrupted reply. The diagnostic names the
+// failure, with .refused when the host did not grant the handoff.
+func dispatchHandoff(ctx context.Context, stream *sdk.Stream, grant sdk.ExecuteOptions, err error) *sdk.Error {
+	handoff := sdk.InferenceTransportHandoff(ctx, grant, err)
+	if handoff == nil {
+		handoff = sdk.InferenceInterruptedHandoff(ctx, grant, 0)
+	}
+	reason := "transport"
+	var answered *answeredError
+	if errors.As(err, &answered) {
+		reason = "recovery"
+	}
+	if !grant.InferenceHandoff {
+		reason += ".refused"
+	}
+	reportDiagnostic(ctx, stream, sdk.Diagnostic{Level: "warn", Code: "execute.interrupted." + reason, Phase: "execute"})
+	return handoff
 }

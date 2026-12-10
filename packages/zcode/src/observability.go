@@ -8,6 +8,15 @@ import (
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
 
+// reportDiagnostic sends one bounded diagnostic to the host and never lets a
+// slow or rejected sink change the outcome of the call.
+func reportDiagnostic(ctx context.Context, stream *sdk.Stream, diagnostic sdk.Diagnostic) {
+	observeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	var receipt sdk.DiagnosticResult
+	_ = stream.HostCall(observeCtx, sdk.MethodDiagnosticEmit, diagnostic, &receipt)
+}
+
 func diagnosticHandler(phase string, handler sdk.Handler) sdk.Handler {
 	return func(ctx context.Context, call sdk.Call, stream *sdk.Stream) (any, error) {
 		started := time.Now()
@@ -36,10 +45,7 @@ func diagnosticHandler(phase string, handler sdk.Handler) sdk.Handler {
 		if usage, valid := result.(sdk.UsageResult); valid && usage.ReadDeferred {
 			diagnostic.Level, diagnostic.Code = "debug", "usage.deferred"
 		}
-		observeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-		defer cancel()
-		var receipt sdk.DiagnosticResult
-		_ = stream.HostCall(observeCtx, sdk.MethodDiagnosticEmit, diagnostic, &receipt)
+		reportDiagnostic(ctx, stream, diagnostic)
 		return result, err
 	}
 }

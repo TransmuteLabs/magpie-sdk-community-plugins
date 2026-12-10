@@ -41,11 +41,32 @@ into a shorter local wait. Documented reset-word timestamps use Beijing time;
 final windows name the exact selected model. Unknown scope 3009 remains
 terminal at the real host; request-security code 3007 cannot enumerate accounts.
 
+Since 0.16.14 the ordinary paid Messages path publishes nothing before the
+first output frame. When the host grants `inferenceHandoff` (manifest
+capability `request-inference-transport-handoff`), a reply that ends while
+that hold is intact returns `inference_unpublished_interrupted`, and a marked
+transport timeout before any response returns
+`inference_unpublished_timeout`. Every other failure of the paid dispatch
+before the reply is opened returns the interrupted code too, including a
+failed recovery of a refusal the vendor answered. A complete reply read or
+restored past the body limit without a read error is not handed off. Once an
+output frame was
+relayed, or the held frames grew past one relay frame limit, the reply stays
+uncertain with no handoff. The first operation stays uncertain in the journal
+and is never replayed; the host may try a different selection under its own
+budget. The paid replay after a definitive unused gift refusal holds its
+reply the same way; the Start and gift legs, ticket, card and Off-Peak lanes
+keep their eager acceptance. The 2026-11-16 receipts below predate this and
+remain as recorded. The host receipt of 2026-12-10 at the end of this file
+covers the handoff.
+
 Start FIFO admission, adaptive concurrency, route holds and shared queue
 deadlines remain queue owners. Off-Peak ticket polling, ticket/card admission,
 claim/reset journals, settlement and uncertain financial results retain their
 existing owners. The free-first gift-to-paid domain workflow keeps acceptance
-before dispatch and cannot gain whole-execution failover by moving that fence.
+before the gift reply. Its paid replay, after a definitive unused gift
+refusal, publishes nothing before its first output frame and can be handed
+off when its dispatch fails or its reply is interrupted before output.
 Auth refresh/reauthorization, MCP, config, Library/agent, session conversion,
 SQLite and native ABI capabilities remain present.
 
@@ -98,6 +119,11 @@ The installed cases prove:
   one inference send. Existing journal negatives separately prohibit repeated
   financial POSTs. Streaming output retains HTTP200
   once published; terminal uncertainty otherwise retains HTTP409.
+- With a host that grants `inferenceHandoff` and accepts the handoff codes,
+  the incomplete-response and transport-uncertainty cases publish nothing and
+  return `inference_unpublished_interrupted` instead of HTTP409. The receipt
+  of 2026-12-10 at the end of this file records such a host; this 2026-11-16
+  receipt predates it.
 
 Earlier browser and ingress attempts failed on archive-created AppleDouble
 test files and missing `/usr/sbin` in the isolated PATH. A fresh clean snapshot
@@ -177,3 +203,77 @@ The subsequent parent-fetched refs were compared after these runtime gates:
 [DONOR-NOOP-20261116.md](DONOR-NOOP-20261116.md) records identical donor trees
 and unchanged versions. Only provenance/report metadata and its verification follow candidate-06;
 the native runtime bytes remain the tested checkpoint.
+
+## Host receipt, 2026-12-10 (unpublished-inference handoff)
+
+SOL implementation; Astra independent review remains separate. Package tree at
+base `0a7f221` with the changes of 0.16.14, zcode 0.16.14 and provider-only
+0.7.12. The host is the complete tree of the host commit that carries the
+handoff (`ce4ed2bb3332ad97a1f44bd1f5edba4aa5930f0b`, parent `abcb1c184`). usbox,
+Linux/amd64 6.12.0, Go 1.27.4, Python 3.15.0, one private HOME/XDG per case,
+existing offline Go caches. No live account, vendor or installed application.
+`tests/request_policy_installed.py`, 16 cases, all passing.
+
+| Identity | SHA256 |
+| --- | --- |
+| Host binary of the 16 cases (`CGO_ENABLED=1`, `-tags nogui -trimpath`) | `d9aa05704af782cc82b4a518772a73a98e24c2aa6739b8763549b286173ac7fc` |
+| Host tree used, manifest over 14641 files (SHA-256 of the sorted `sha256sum` lines of every file; the archive of the host commit gives the same list) | `23c3f6b7bdea0b46b8d51bf90fe08b6b530ad13388a18297a231f3aadab5522b` |
+| `internal/provider/extension_request_policy.go` | `f41abb94805b379712b3a6865c1a5c1465fd350993d5b05248f4e81a56dcb1ab` |
+| `internal/gateway/request_policy.go` | `ba0ffd5618277da0a05a35739d0ab39ed088cf87889dec611af2a652c416a24d` |
+| `internal/gateway/gateway.go` | `c5bcd2d9976118135fa231cba6b41f39042f53088404a869bb309275eeb567bb` |
+| `pkg/extension/request_policy.go` | `c44e715f22e5cec6081668400f797e7e156ad9f828c19a52815d736ac88ae40a` |
+| `internal/extension/client.go` | `9be940ab1142b0e2e39b08254753ee926779b9365df8ec3820ddc3cfe22bcc8c` |
+| `internal/extension/manager.go` / `internal/extension/store.go` | `89848e0df578c91d8283be8c9f5dda344794abf03722ea3446bd0fb5a8dc022f` / `d41169b4f135f8d9a6cd988e369cd1f3caa5a3284fed4127e43f111c1b562902` |
+| `internal/provider/extension_outcome.go` | `8e4f7af7a34d2ef6bc6af7ded990ee3d53a0885df1e26335fb1161dbac8e376b` |
+| Distribution `magpie-plugin.json` / `lib/zcode.so` | `21451df831efbc2a39d1e68fa2d8c4aeced300f22f4f2335495b471140c0f1ad` / `e733f987705d955d7d4cdb7bcf984ff3148da01afba455239fc8d69ee88bab2c` |
+
+An earlier run of the same 16 cases, before the host tree was complete, used
+a scratch-composed host: the supplied `sdk-fork` copy (manifest over 14637
+files `95938dfed2d02ba69f8dd735575df6ab9488b695ea5d0b93ce5b6ab933942e2c`) plus
+five host-side handoff files (manifest
+`ed564ef3579b45ecd0a89af16c3438097f4dd62d0985d9781450106fc19ca6b9`), binary
+`cec95b007aedd6a180d64fb9396cb75e8c95346c628355e06e572eff0a8c4a44`, distribution
+library `786f652ab95b309636e664f5237b947bdf0ce642e92654ff2275c7886f11b7ab`. Both
+hosts answer alike; the one difference is the diagnostic of `revoke-config`,
+`execute.interrupted.transport` there and `execute.interrupted.recovery` here.
+That copy carries the SDK constants and helpers but not the host side of the
+handoff: its `internal/provider/extension_request_policy.go` accepts only
+`sdk.InferenceHandoffCode`. On the supplied copy alone `handoff`, `partial` and
+`transport` stay `[0]`, HTTP409 with nothing relayed, while the other 13 cases
+pass. The host is built with `CGO_ENABLED=1`; a `CGO_ENABLED=0` build of the
+same tree loads no native extension.
+
+| Scenario | Sends | Plugin events | Host answer | Sibling called |
+| --- | --- | --- | --- | --- |
+| long | A `/paid`, B `/paid` | `execution.rejected` 429, `execution.completed` 200 | HTTP200 | yes, after the definitive refusal |
+| all-long | A, B | `execution.rejected` 429 twice | HTTP429, Retry-After 7200 | yes |
+| short | A, A | `execution.completed` 200 | HTTP200 after the short wait | same account |
+| budget | A | `execution.rejected` 429 | HTTP429 | no, zero budget |
+| combined-budget | A, A | `execution.rejected` 429 | HTTP429 | same account |
+| fresh-final | A, A, B | two `execution.completed` 200 | HTTP200 | yes |
+| windows | A `/start`, B `/start`, B `/start`, A `/paid` GLM-5.3, A `/paid` GLM-5.2 | `execution.rejected` 429, four `execution.completed` 200 | HTTP200 | yes |
+| accepted | A `/start`, B `/start` | `execution.rejected` 429, `execution.completed` 200 | HTTP200 | yes, after the gift leg's definitive refusal |
+| handoff | A `/paid`, B `/paid` | A `execute.interrupted.truncated` count 0; B `execution.completed` 200 | HTTP200, B's message | yes |
+| partial | A `/paid`, B `/paid` | `execute.interrupted.truncated` count 0 on both | HTTP502, `X-Should-Retry: false`, "Selected route's reply ended before any output was relayed" | yes |
+| output | A `/paid` | `execute.interrupted.truncated` count 1 | HTTP200 stream, then the stream's own error | no |
+| unknown | A `/paid` | `execution.rejected` 429 | HTTP409 | no |
+| transport | A `/paid`, B `/paid` | `execute.interrupted.transport` on both | HTTP502, `X-Should-Retry: false`, same message | yes |
+| cancel | A `/paid` | none | none, the client closed the request | no |
+| revoke-account | A `/paid` | none | HTTP409 | no |
+| revoke-config | A `/paid` | `execute.interrupted.recovery` | HTTP409 | no, the host declined the handoff for the revoked selection |
+
+- `handoff` is new in this file: A's stream ends after `message_start` with
+  nothing published and B answers. `partial` and `transport` were pinned
+  `[0]`, HTTP409 by the 2026-11-16 receipt.
+- `accepted` was pinned `[0]`, HTTP409 by the 2026-11-16 receipt. The base
+  package 0.16.13 answers `[0, 1]`, HTTP200 on the same host, so that pin was
+  stale before this slice.
+- Red on the old tree (base package 0.16.13, the same scratch-composed host): `handoff` gives
+  `[0]`, HTTP409; `partial` and `transport` give `[0]`, HTTP409.
+- Body of the exhausted route, Anthropic Messages:
+  `{"error":{"message":"Selected route's reply ended before any output was relayed","type":"api_error"},"type":"error"}`.
+  A scratch probe that sends `/v1/responses` instead of `/v1/messages`
+  received `{"error":{"code":null,"message":"Selected route's reply ended before any output was relayed","param":null,"type":"api_error"}}`
+  with HTTP502 and `X-Should-Retry: false`.
+- Not verified here: the HTTP504 answer for a marked transport timeout. No
+  case in this file produces one.

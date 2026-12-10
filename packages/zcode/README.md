@@ -1,7 +1,7 @@
 # ZCode
 
 One native package with the ZCode provider, controller, agent profile, a provider
-control panel and rooted CLI history. The default artifact is **0.16.13**,
+control panel and rooted CLI history. The default artifact is **0.16.14**,
 public SDK minimum **1.20**, native ABI **1**. Open **Providers → ZCode native**
 to see available quota resets and set automatic use for each reset type. SQLite and runtime behavior are
 preserved from the independently reviewed standalone source. The provider
@@ -38,12 +38,18 @@ For an optional release archive, the direct builder also accepts
 `--archive /tmp/zcode-archives`; this writes the platform ZIP and checksums
 outside the installable directory.
 
-The provider-only **0.7.11** composition remains explicit: add `--headless`
+The provider-only **0.7.12** composition remains explicit: add `--headless`
 and use a separate output directory. Both current compositions require
-SDK **1.20** for confirmed check-in pauses and `request-handoff` for local
-queue exhaustion. Update Magpie to a host supporting SDK 1.20 before
-installing either composition. Historical receipts describe their original
-SDK floors.
+SDK **1.20** for confirmed check-in pauses, `request-handoff` for local
+queue exhaustion and `request-inference-transport-handoff` for an unpublished
+inference reply. The host must carry that last capability: its manifest
+contract check refuses a capability it does not know, so on a host built
+without it the plugin does not load. The handoff also needs the host side
+that accepts both handoff codes; a host without it still loads the plugin
+and answers an interrupted reply with today's HTTP 409. TransmuteLabs/magpie
+`ce4ed2bb3` carries both; the release workflow builds this package against
+it. Update Magpie to a host that carries both before installing either
+composition. Historical receipts describe their original SDK floors.
 
 The full composition also requires `provider-signin` and `provider-saved-signin`.
 Use **Providers → Add → Subscriptions** for browser or GLM Coding Plan API
@@ -60,6 +66,40 @@ sibling selection. The adapter supplies actual bounded response facts and
 separate evidence for whole-execution refusals. Queue admission, Off-Peak
 polling and durable financial journals retain their existing owners.
 [Policy plan](docs/REQUEST-POLICY-PLAN.md) records scope and verification.
+
+The ordinary paid Messages path publishes nothing before the first output
+frame: acceptance, response headers, usage and the frames without output are
+held. While that hold is intact and the host grants `inferenceHandoff`
+(capability `request-inference-transport-handoff`), the reply is handed to
+the host's next eligible selection, and the first operation stays uncertain
+in the journal and is never replayed. That covers any failure of the paid
+dispatch before the reply is opened: a transport failure (a marked timeout as
+`inference_unpublished_timeout`, every other failure as
+`inference_unpublished_interrupted`) or a failed recovery of a refusal the
+vendor answered. It also covers a stream that fails or ends before
+`message_stop`, and an unreadable, invalid or incomplete JSON reply. A
+complete reply read or restored past the body limit without a read error is
+not handed off, because the same selection would return it again. Once an
+output frame was relayed, or the held frames grew past one relay frame limit,
+the reply is published and stays uncertain with no handoff. The hold has no
+timer of its own: while the plugin publishes nothing, the gateway keeps a
+streaming request alive and alone decides when a silent attempt ends. The
+paid replay after a definitive unused gift refusal holds the same way. The
+Start and gift legs still publish their acceptance before the reply and keep
+their existing errors; ticket, card and Off-Peak lanes are unchanged.
+
+When no eligible selection is left, the client gets the gateway's own error:
+HTTP 502 for an interrupted reply, with the message "Selected route's reply
+ended before any output was relayed", and HTTP 504 for a marked timeout, with
+"Selected route timed out waiting for inference" (no fixture case has
+produced the 504 yet). Both carry `X-Should-Retry: false`, and the body uses
+the client protocol's ordinary error shape, such as
+`{"error":{"type":"api_error","code":null,"message":"…","param":null}}` for
+OpenAI Responses.
+
+Usage observed on a handed-off reply is dropped with the held events: the
+request id, the input tokens of `message_start` and the response-header
+usage. The host records no quota window for that reply.
 
 The full package also adopts existing API1.10 source resume and foreground
 AgentProcess control. Its provider panel exposes one confirmed CLI input and a matching

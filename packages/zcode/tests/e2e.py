@@ -226,7 +226,7 @@ def main():
             declaration = json.loads(subprocess.check_output(
                 ["go", "run", "./cmd/manifest", *(["--headless"] if headless else [])], cwd=source, env=env
             ))
-            expected_version = "0.7.11" if headless else "0.16.13"
+            expected_version = "0.7.12" if headless else "0.16.14"
             assert declaration["id"] == "zcode" and declaration["version"] == expected_version
             assert bool(declaration.get("window")) == (not headless)
             origin = f"http://127.0.0.1:{server.server_port}"

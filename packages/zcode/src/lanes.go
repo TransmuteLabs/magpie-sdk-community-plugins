@@ -337,7 +337,7 @@ func (owner *module) executeLane(ctx context.Context, call sdk.Call, stream *sdk
 	var result any
 	if callErr == nil {
 		defer response.Body.Close()
-		result, callErr = streamResponse(ctx, response, stream, renamed, owner.observability)
+		result, callErr = streamResponse(ctx, response, stream, renamed, owner.observability, replyHead{})
 		if value, valid := result.(sdk.ExecuteResult); !valid || value.Status < 200 || value.Status >= 300 {
 			callErr = uncertain("The native inference did not complete successfully; it will not be replayed")
 		}

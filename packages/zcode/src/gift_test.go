@@ -28,6 +28,8 @@ type giftFixture struct {
 	reserve    atomic.Bool
 	allow52    atomic.Bool
 	answer     string
+	media      string
+	paidReply  http.HandlerFunc
 	status     int
 }
 
@@ -90,6 +92,9 @@ func newGiftFixture(t *testing.T, answer string, status int) (*giftFixture, *htt
 			if request.Header.Get("Authorization") != "Bearer fixture-zcode-session" || request.Header.Get("X-Api-Key") != "" {
 				t.Error("gift request used a paid credential")
 			}
+			if fixture.media != "" {
+				writer.Header().Set("Content-Type", fixture.media)
+			}
 			var body map[string]any
 			json.NewDecoder(request.Body).Decode(&body)
 			if strings.HasSuffix(body["model"].(string), "-Trial") {
@@ -99,6 +104,10 @@ func newGiftFixture(t *testing.T, answer string, status int) (*giftFixture, *htt
 			io.WriteString(writer, fixture.answer)
 		case "/zai":
 			fixture.paid.Add(1)
+			if fixture.paidReply != nil {
+				fixture.paidReply(writer, request)
+				return
+			}
 			io.WriteString(writer, `{"type":"message","content":[{"type":"text","text":"paid"}]}`)
 		default:
 			t.Errorf("unexpected gift fixture %s", request.URL.Path)

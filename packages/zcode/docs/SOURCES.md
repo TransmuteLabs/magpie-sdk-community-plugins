@@ -127,11 +127,12 @@ loopback vendor and local Community fixtures.
 | Confirmed CN/Start checkpoint | `3d949ff`, headless 0.6.2 / optional UI 0.8.2, wire client 3.18.2 |
 | Accepted owned-agent checkpoint | `ffa65a5`, headless 0.6.2 / native UI and agent 0.9.0 |
 | Bounded donor-parity checkpoint | `f6c708f`, headless compatibility 0.7.0 / native UI and agent 0.10.0 |
-| Ordinary full package | 0.16.13, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
-| Current provider-only package | 0.7.11, explicit `--headless`, same provider changes and public policy |
+| Ordinary full package | 0.16.14, provider/controller/agent/UI and rooted CLI history together; `scripts/build.py --output DIRECTORY` with no selection flags |
+| Current provider-only package | 0.7.12, explicit `--headless`, same provider changes and public policy |
 | Runtime SDK floor | both compositions use 1.20. The full composition requires `provider-saved-signin`. Historical receipts retain their original floors. |
 | 2026-11-16 baseline regression repair host | parent immutable local candidate-05, 11001-file source SHA256 `0db2f2e148b7263e196db2e1e4f40e2fd3a4bfba31fddf842a9417e6b57f4926`; separate from earlier native/policy freezes and final combined acceptance |
 | Current public policy SDK source | `sdk-request-policy12`, 10987-file physical snapshot SHA256 `e2ca42c6fa8529b781a61aec04862355a5b28183646cc57ee028f6133fb74c34`; capture base `705d67efc78f72cdc63973318ecaaaa661c1e04e` is not the physical tree |
+| 0.16.14 unpublished-inference handoff host | TransmuteLabs/magpie `ce4ed2bb3332ad97a1f44bd1f5edba4aa5930f0b`, 14641-file manifest SHA256 `23c3f6b7bdea0b46b8d51bf90fe08b6b530ad13388a18297a231f3aadab5522b`; the release workflow builds both compositions against it |
 | Previous native lifecycle base | `c11acbc2bebec1fb213ef562900d35188cdf55fe` |
 | Previous frozen physical source tree | `8fe78ab9df13d733d61462eacce19bff523c1e58`; later test-only corrections and future HEAD are separate |
 | Previous frozen host binary SHA256 | `c018c44332ff9238779d1d01340dfd751209c2c694942fd0406e4d6a3c96cc86` |

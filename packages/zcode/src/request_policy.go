@@ -234,14 +234,23 @@ func (owner *module) requestFailure(response *http.Response, step string) (sdk.R
 }
 
 func (owner *module) policyDispatch(ctx context.Context, stream *sdk.Stream, proxy string, outbound *http.Request, step string, before func() error, observe func(*http.Response, sdk.RequestRecoveryRequest) error) (*http.Response, error) {
+	// answered says whether the vendor answered the last send. A failure after
+	// it lies in the reply's classification or recovery, not in the transport.
+	var answered bool
 	response, _, err := sdk.RequestWithPolicy(ctx, stream, step, outbound,
 		policyTransport(func(request *http.Request) (*http.Response, error) {
+			answered = false
 			if before != nil {
 				if err := before(); err != nil {
 					return nil, err
 				}
 			}
-			return send(ctx, owner.options.HTTPFactory, proxy, request)
+			response, err := send(ctx, owner.options.HTTPFactory, proxy, request)
+			answered = err == nil
+			if step == "paid-messages" {
+				err = sdk.MarkInferenceTransportTimeout(ctx, response, err)
+			}
+			return response, err
 		}), func(response *http.Response) (sdk.RequestRecoveryRequest, error) {
 			failure, err := owner.requestFailure(response, step)
 			if err == nil && observe != nil {
@@ -249,6 +258,9 @@ func (owner *module) policyDispatch(ctx context.Context, stream *sdk.Stream, pro
 			}
 			return failure, err
 		})
+	if err != nil && answered {
+		err = &answeredError{err}
+	}
 	return response, err
 }
 
