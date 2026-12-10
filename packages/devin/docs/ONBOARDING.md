@@ -1,6 +1,6 @@
 # Devin accounts in Providers
 
-The complete 0.8.15 and paired 0.5.1 packages register Devin in **Providers →
+The complete 0.8.16 and paired 0.5.1 packages register Devin in **Providers →
 Add → Subscriptions** using the SDK `provider-signin` capability. Both
 variants also require the host's `provider-saved-signin` capability for the
 import below. The complete package registers the `devin-native` profile in
@@ -164,7 +164,7 @@ a local mock, and live Devin sign-in remains unverified.
 
 ## Stock Devin CLI rollout
 
-The ordinary complete 0.8.15 package on Linux and macOS requires SDK 1.26
+The ordinary complete 0.8.16 package on Linux and macOS requires SDK 1.26
 and uses the stock `devin-native` profile. Darwin arm64 also retains the
 separate Desktop integration. Use `--legacy-cli-profile` with the package
 builder to reproduce the 0.8.13 launcher composition in local fixtures.

@@ -342,3 +342,21 @@ func (renderer *MessagesRenderer) Fail(status int) error {
 	renderer.writer.WriteHeader(status)
 	return json.NewEncoder(renderer.writer).Encode(failure)
 }
+
+// FailRequest is Fail for a request that was never dispatched. message is a
+// codec constant carrying the words the host reads as a shape refusal, so
+// the host asks the next member instead of ending the route.
+func (renderer *MessagesRenderer) FailRequest(message string) error {
+	if renderer.finished {
+		return nil
+	}
+	renderer.finished = true
+	if renderer.started {
+		return errors.New("Messages response failed after headers")
+	}
+	failure := map[string]any{"type": "error", "error": map[string]string{
+		"type": "invalid_request_error", "message": message}}
+	renderer.writer.Header().Set("Content-Type", "application/json")
+	renderer.writer.WriteHeader(http.StatusBadRequest)
+	return json.NewEncoder(renderer.writer).Encode(failure)
+}

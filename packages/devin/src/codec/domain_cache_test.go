@@ -58,7 +58,7 @@ func TestDomainMessagesFinalResultCacheMarkKeepsOneRealResult(t *testing.T) {
 func TestDomainCacheControlsRefuseUnrepresentableBoundaries(t *testing.T) {
 	for name, body := range map[string]string{
 		"ttl":             `{"messages":[{"role":"user","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]}`,
-		"tool-definition": `{"tools":[{"name":"read","input_schema":{},"cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"x"}]}`,
+		"tool-definition": `{"tools":[{"name":"read","input_schema":{},"cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"x"}]}`,
 		"inside-result":   `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"first","cache_control":{"type":"ephemeral"}},{"type":"text","text":"last"}]}]}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {

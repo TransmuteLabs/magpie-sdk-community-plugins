@@ -22,7 +22,11 @@ func TestRequestPolicyOutboundFactsPrecedeNormalization(t *testing.T) {
 			{"failed_precondition", "User monthly ACU quota exhausted (trace ID: 12345)", true},
 			{"failed_precondition", "Client version 3000.1.0 is no longer supported", true},
 			{"permission_denied", "Your organization does not have access to this model", true},
-			{"permission_denied", "high demand", false},
+			{"permission_denied", "Unable to process request due to an MCP configuration issue.", true},
+			{"permission_denied", "high demand", true},
+			{"invalid_argument", "There is an issue with this request, please try a different model.", true},
+			{"invalid_argument", "A request field has a value this backend does not take.", true},
+			{"internal", "Unable to process request due to an MCP configuration issue.", false},
 			{"resource_exhausted", "unknown failure with trace 42", false},
 		} {
 			t.Run(test.code+"/"+test.message+map[bool]string{false: "/translated", true: "/raw"}[raw], func(t *testing.T) {

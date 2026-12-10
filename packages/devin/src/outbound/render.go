@@ -367,3 +367,22 @@ func (renderer *ChatRenderer) Fail(status int) error {
 	}
 	return errors.New("canonical response failed after headers")
 }
+
+// FailRequest fails a request that was never dispatched. message is a codec
+// constant carrying the words the host reads as a shape refusal, so the host
+// asks the next member instead of ending the route.
+func (renderer *ChatRenderer) FailRequest(message string) error {
+	if renderer.finished {
+		return nil
+	}
+	if renderer.started {
+		return errors.New("canonical response failed after headers")
+	}
+	failure, _ := json.Marshal(map[string]any{"error": map[string]any{
+		"message": message, "type": "devin_error", "code": http.StatusBadRequest}})
+	renderer.writer.Header().Set("Content-Type", "application/json")
+	renderer.writer.WriteHeader(http.StatusBadRequest)
+	_, err := renderer.writer.Write(append(failure, '\n'))
+	renderer.finished = true
+	return err
+}

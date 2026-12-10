@@ -358,6 +358,8 @@ unrepresentable cache boundaries are refused before dispatch, and the
 non-SDK legacy repair control passes. Exact snapshots, receipts and generic
 changes are in [DELIVERY-EVIDENCE.md](history/DELIVERY-EVIDENCE.md);
 [HOST-CANONICAL-GAPS.md](HOST-CANONICAL-GAPS.md) retains the earlier diagnosis.
+Since 0.8.16 a tool-definition boundary carrying an accepted cache control is
+dropped rather than refused; see [REQUEST-POLICY.md](REQUEST-POLICY.md).
 Current committed467 replay separately passes genuine Gemini
 Chat/Messages JSON/SSE; its exact binary/library and other scoped gates
 are recorded there without extending the earlier canonical proof.

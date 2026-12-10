@@ -4,6 +4,43 @@ The machine-readable source of truth is `source-lock.json`, schema 1.
 It pins immutable commits and artifact SHA256s, not branch names or latest
 releases. Sources are read-only evidence, not packages installed at runtime.
 
+Devin 0.8.16 keeps one refusing route member from ending the whole route.
+Four families from the December routing ledger (installed 0.8.15) drive it.
+The host's own loop was not run for this release: the fixtures check the
+module's real SDK result and a mirror of the host's shape expressions.
+
+- S1, Codex `/v1/responses` to `swe-2-1`: Devin answers inside HTTP 200 with
+  a first-frame Connect error `permission_denied`, "Unable to process request
+  due to an MCP configuration issue." The trigger is the description text of
+  Codex's `exec_command` or `write_stdin` tool. Renaming the tool or
+  simplifying its schema changes nothing, and a neutral description is
+  served. `RejectsBeforeEffect` now proves a first-frame `permission_denied`
+  or `invalid_argument`, and `devin.permission` classifies it as an
+  `auth-refusal` of the selected model, so the host asks the next member and
+  rests nothing. Fixtures: `TestRejectsBeforeEffectProvesFirstFramePermissionAndInvalidArgument`,
+  `TestRequestPolicyRulesClassifyProvedFirstFrameRefusals`.
+- S2, omp `/v1/messages` and `/v1/chat/completions` to Claude: upstream 400
+  `invalid_argument`, "There is an issue with this request, please try a
+  different model." `devin.model-refusal` classifies it as an `auth-refusal`
+  of the model ahead of `devin.invalid-request`. Fixtures:
+  `TestRequestPolicyRulesClassifyProvedFirstFrameRefusals`,
+  `TestDonor044AmbiguousLongRefusalNeverInventsLengthOrReplay`.
+- S3, Codex subagent sessions: the codec refused the request before dispatch
+  and the plain 400 ended the route. The trigger is not reproduced. Every
+  pre-encode failure now renders 400 "Devin cannot send this request: unknown
+  field, type or parameter for its native shape (reason)", a shape refusal
+  the host passes to the next member. The reason comes from a closed set of
+  the codec's static literals. Any other error reads "unrecognized local
+  reason", so the wire never carries error text, a credential or request
+  content. Fixtures: `TestProviderPreEncodeFailureRendersHostShapeRefusal`,
+  `TestRequestReasonsStayShapeRefusalsForTheHost`,
+  `TestRequestFailureMessageNeverReflectsErrorText`.
+- S4, omp `/v1/messages`: a tool-level `cache_control` was refused 176 times
+  by "server tools and tool cache boundaries are unsupported". The native
+  shape has no tool boundary, so an accepted one (`ephemeral`, optional
+  `5m` lifetime) is dropped. Server tools stay refused. Fixture:
+  `TestMessagesToolCacheControlIsDroppedAndServerToolsStayRefused`.
+
 Devin 0.8.15 adopts the native image-only tool-result text from Community
 0.1.52 (`826245167492`). The SDK's canonical Chat input already keeps tool
 images on the matching native tool prompt in field 10. With no text, that
@@ -234,9 +271,13 @@ The SDK model handler already returns an error on failed discovery; it never
 serves an authoritative snapshot/empty success and needs no Bun fellBack symbol.
 The donor's automatic unsigned second dispatch and byte-estimate-to-too-long
 conversion are excluded. Ambiguous invalid_argument retains original response
-facts and the existing uncertainty/replay fences. Request length alone cannot
-prove context exhaustion or safe replay. These boundaries have focused
-catalog, long-refusal and codec regressions, not a full parity claim.
+facts and the existing uncertainty/replay fences. Since 0.8.16 a first-frame
+`invalid_argument` without details is a proved refusal that keeps its
+original facts and moves to the next member when it names another model; it
+is still never a length verdict, a same-account replay or an unsigned retry.
+Request length alone cannot prove context exhaustion or safe replay. These
+boundaries have focused catalog, long-refusal and codec regressions, not a
+full parity claim.
 
 Recovered baseline `ed84daf0` was compared with requested committed
 `fe0a9481cdce045597b04f57d5489aab4d7b21a9`. At capture the reference had
@@ -419,7 +460,7 @@ host identities and pins exact committed descriptor hashes.
 
 | Distribution | Version / minimum SDK | Implemented surface |
 | --- | --- | --- |
-| Default / `--agent`, base `magpie-agent.json` with `stock-cli-profile.json` | 0.8.15 / 1.26 on Linux and macOS | Stock CLI portal, paired inference, Providers sign-in, models, usage, retry settings and default-off paid account task. Darwin arm64 retains the separate Desktop registry. |
+| Default / `--agent`, base `magpie-agent.json` with `stock-cli-profile.json` | 0.8.16 / 1.26 on Linux and macOS | Stock CLI portal, paired inference, Providers sign-in, models, usage, retry settings and default-off paid account task. Darwin arm64 retains the separate Desktop registry. |
 | `--legacy-cli-profile` (local fixture) | 0.8.13 / 1.16 (1.25 on macOS arm64) | Legacy launch descriptor and native account operations |
 | `--paired-only`, source `magpie-plugin.json` | 0.5.1 / 1.12 with `provider-signin` and `provider-saved-signin` | Paired ingress, Chat/Messages, Providers sign-in/models/usage/Facts/diagnostics and request policy |
 | `--inbound-only` | 0.2.0 / 1.1 | Canonical Chat/model converter; no provider or account sign-in |

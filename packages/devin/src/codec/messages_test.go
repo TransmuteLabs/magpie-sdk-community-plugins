@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -280,6 +281,97 @@ func TestMessagesImagesPreserveTextImageTextOrder(t *testing.T) {
 	middle, _ := readMessage(fields[3][1].b, nil)
 	if len(middle[10]) != 1 || len(middle[8]) == 0 {
 		t.Fatal("image bytes or cache boundary were lost")
+	}
+}
+
+// ompMessagesToolCacheControl keeps the key order and nesting of the saved
+// omp /v1/messages body whose tool-level cache_control Devin refused. Free
+// text is filler and the tool name is anonymized.
+const ompMessagesToolCacheControl = `{"model":"claude-fixture","messages":[{"role":"user","content":[{"type":"text","text":"Sanitized omp request text."}]}],
+	"system":[{"type":"text","text":"Sanitized omp system text.","cache_control":{"type":"ephemeral"}}],
+	"tools":[{"name":"tool1","description":"Sanitized tool description.","input_schema":{"type":"object","properties":{
+		"p1":{"type":"string"},"p2":{"type":"string"},
+		"p3":{"type":"array","items":{"type":"object","required":["p7","p8"],"properties":{"p7":{"type":"string"},"p8":{"type":"string"},"p12":{"type":"number"}},"additionalProperties":false}},
+		"p4":{"type":"array","items":{"type":"object","required":["p13"],"properties":{
+			"p13":{"enum":["v1","v2"],"type":"string"},"p16":{"enum":["v7","v8"],"type":"string"},
+			"p23":{"anyOf":[{"type":"number"},{"type":"object","required":["p14","p16"],"properties":{"p14":{"type":"string"},"p26":{"type":"integer"}},"additionalProperties":false}]},
+			"p25":{"type":"object","additionalProperties":{"enum":["v19","v20"],"type":"string"}}},"additionalProperties":false}},
+		"p5":{"type":"object","required":["p14","p16"],"properties":{"p14":{"type":"string"},"p16":{"enum":["v7","v8"],"type":"string"}},"additionalProperties":false},
+		"p6":{"type":"string"}},"required":[],"additionalProperties":false},"cache_control":{"type":"ephemeral"}}],
+	"max_tokens":3000,"output_config":{"effort":"low"},"stream":true,"tool_choice":{"type":"tool","name":"tool1"}}`
+
+func TestMessagesToolCacheControlIsDroppedAndServerToolsStayRefused(t *testing.T) {
+	var request map[string]json.RawMessage
+	var tools []map[string]json.RawMessage
+	if json.Unmarshal([]byte(ompMessagesToolCacheControl), &request) != nil ||
+		json.Unmarshal(request["tools"], &tools) != nil || len(tools) != 1 {
+		t.Fatal("invalid omp fixture")
+	}
+	shape := func(body []byte) (prompts, name, description, schema string, fields int) {
+		t.Helper()
+		encoded, err := EncodeMessagesRequest(body, "selected-key", nil)
+		if err != nil {
+			t.Fatalf("tool-level cache boundary was refused: %v", err)
+		}
+		payload, _ := readMessage(encoded.Payload, nil)
+		for _, prompt := range payload[3] {
+			entry, _ := readMessage(prompt.b, nil)
+			prompts += strconv.FormatUint(entry.number(2), 10) + "/" + strconv.FormatBool(len(entry[8]) != 0) + "/" + entry.text(3) + "|"
+		}
+		if len(payload[10]) != 1 {
+			t.Fatalf("native tool count = %d, want 1", len(payload[10]))
+		}
+		tool, _ := readMessage(payload[10][0].b, nil)
+		var compact bytes.Buffer
+		if json.Compact(&compact, tool.data(3)) != nil {
+			t.Fatal("native tool parameters are not JSON")
+		}
+		return prompts, tool.text(1), tool.text(2), compact.String(), len(tool)
+	}
+	prompts, toolName, description, schema, fields := shape([]byte(ompMessagesToolCacheControl))
+	if prompts != "5/true/Sanitized omp system text.|1/false/Sanitized omp request text.|" || toolName != "tool1" ||
+		description != "Sanitized tool description." || !strings.Contains(schema, `"anyOf"`) ||
+		!strings.Contains(schema, `"additionalProperties":false`) {
+		t.Fatal("omp request lost its system boundary, tool or nested schema", prompts, toolName, schema)
+	}
+	if fields != 3 {
+		t.Fatalf("native tool carries %d fields; the native shape has no tool boundary", fields)
+	}
+	delete(tools[0], "cache_control")
+	request["tools"], _ = json.Marshal(tools)
+	plain, _ := json.Marshal(request)
+	other, otherName, otherDescription, otherSchema, _ := shape(plain)
+	if prompts != other || toolName != otherName || description != otherDescription || schema != otherSchema {
+		t.Fatal("dropping the tool boundary moved another boundary or changed the tool")
+	}
+	// A custom tool is an ordinary function; only other types are server tools.
+	tools[0]["cache_control"], tools[0]["type"] = json.RawMessage(`{"type":"ephemeral"}`), json.RawMessage(`"custom"`)
+	request["tools"], _ = json.Marshal(tools)
+	custom, _ := json.Marshal(request)
+	if customPrompts, _, _, customSchema, _ := shape(custom); customPrompts != prompts || customSchema != schema {
+		t.Fatal("a custom tool with a dropped boundary changed the request")
+	}
+
+	for name, want := range map[string]string{
+		"tool cache lifetime": "unsupported native prompt cache lifetime",
+		"tool cache type":     "unsupported native prompt cache control",
+	} {
+		tools[0]["cache_control"] = json.RawMessage(map[string]string{
+			"tool cache lifetime": `{"type":"ephemeral","ttl":"1h"}`,
+			"tool cache type":     `{"type":"persistent"}`,
+		}[name])
+		request["tools"], _ = json.Marshal(tools)
+		body, _ := json.Marshal(request)
+		if _, err := EncodeMessagesRequest(body, "selected-key", nil); err == nil || err.Error() != want {
+			t.Fatalf("%s: got %v, want %q", name, err, want)
+		}
+	}
+	// The boundary is fine; the server tool type is what stays refused.
+	tools[0]["cache_control"], tools[0]["type"] = json.RawMessage(`{"type":"ephemeral"}`), json.RawMessage(`"web_search_20250305"`)
+	request["tools"], _ = json.Marshal(tools)
+	server, _ := json.Marshal(request)
+	if _, err := EncodeMessagesRequest(server, "selected-key", nil); err == nil || err.Error() != "Messages server tools are unsupported" {
+		t.Fatalf("server tool: got %v, want the server tool refusal", err)
 	}
 }
 

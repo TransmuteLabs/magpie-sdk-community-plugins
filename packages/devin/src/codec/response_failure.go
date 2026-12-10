@@ -99,8 +99,12 @@ func (failure *ResponseFailure) RejectsBeforeEffect() bool {
 		return strings.HasPrefix(message, "user monthly acu quota exhausted") ||
 			strings.HasPrefix(message, "client version ") && strings.Contains(message, "is no longer supported")
 	case "permission_denied":
-		return strings.Contains(message, "does not have access to this model") &&
-			(strings.Contains(message, "account") || strings.Contains(message, "organization"))
+		// Either code as a first-frame terminal is Devin refusing the request
+		// before running it, whatever wording it carries. The callers prove
+		// the frame is the first and the stream ends with it.
+		return true
+	case "invalid_argument":
+		return true
 	default:
 		return false
 	}

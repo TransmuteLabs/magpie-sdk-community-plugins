@@ -30,7 +30,10 @@ continues to precede these adapter rules. Neither a rule match nor a zero usage
 counter proves absence of effects.
 
 Only complete, strictly parsed, error-only envelopes with recognized
-pre-execution rejection semantics qualify for final refusal. A Connect error
+pre-execution rejection semantics qualify for final refusal: a first-frame
+`unauthenticated`, and since 0.8.16 any first-frame `permission_denied` or
+`invalid_argument`; beside those, the free-limit, ACU and client-version
+wordings of `resource_exhausted` and `failed_precondition`. A Connect error
 must be the first frame and end at EOF. Any preceding frame, including empty
 metadata or measured-zero usage, prevents this proof. Unknown reasons, details
 that may describe work, malformed/duplicate fields, trailing bytes, transport
@@ -153,3 +156,37 @@ The cited independent loader review concerns its named earlier native source;
 candidate5 Devin policy receipts are author evidence. Exact successor module
 hashes and terminal provenance checks are in the candidate6 packet, while
 parent final combined replay remains a separate result.
+
+## 0.8.16: first-frame refusal and pre-encode shape refusal
+
+`RejectsBeforeEffect` proves a complete, detail-free first-frame
+`permission_denied` or `invalid_argument` whatever its message. Each caller
+still requires the Connect error to be the first frame and end at EOF, or the
+400-403 JSON body read to EOF. A seen frame or published output never
+qualifies.
+
+Rules keep their list order, where a more specific rule precedes the rule
+that catches its code: `devin.free-limit`, `devin.acu-quota`,
+`devin.client-version`, `devin.credential`, `devin.model-entitlement`
+(`auth-refusal` of the model), `devin.content`, `devin.demand`,
+`devin.invalid-internal`, `devin.model-refusal` (`invalid_argument` with
+"try a different model", `auth-refusal` of the model), `devin.invalid-request`
+and `devin.permission` (`auth-refusal` of the model). A proved auth refusal of
+the selected model moves to the next member without resting the account or
+signing it out. Only the class reaches the client, so the vendor's wording is
+dropped there. When Devin is the last candidate, the gateway answers a
+Connect-sourced auth refusal as 401, a `request-refusal` or `content-refusal`
+as 400, "high demand" as 429 and "internal error" as 503, each with
+`X-Should-Retry: false`; a refusal read from an HTTP 400, 401, 403 or 429 body
+keeps that status. `devin.demand` and `devin.invalid-internal` keep scope
+`unknown`, so they end the route.
+
+Any failure before dispatch that is not an `sdk.Error` never reaches Devin,
+whether the codec refused the request or a signed-origin or Gemini thought
+step failed, cancellation included. A model-resolution failure is an
+`sdk.Error` and keeps its 403. The 400 renders `codec.RequestFailureMessage`:
+the host's shape words and a reason from the
+codec's closed set of static literals, or "unrecognized local reason". The
+word "model" and the host's quota, credit, unserved, refusal, overflow and
+named-field expressions keep a literal out of the set. Error text is never
+rendered.

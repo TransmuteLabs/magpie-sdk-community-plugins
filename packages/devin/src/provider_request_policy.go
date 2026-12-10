@@ -15,12 +15,13 @@ func devinFailureRules() []sdk.RequestFailureRule {
 		{ID: "devin.acu-quota", Code: "failed_precondition", Contains: "user monthly acu quota exhausted", Class: "quota", Scope: "model"},
 		{ID: "devin.client-version", Code: "failed_precondition", Contains: "is no longer supported", Class: "request-refusal", Scope: "request"},
 		{ID: "devin.credential", Code: "unauthenticated", Class: "auth-refusal", Scope: "account"},
-		{ID: "devin.model-entitlement", Code: "permission_denied", Contains: "does not have access to this model", Class: "request-refusal", Scope: "model"},
+		{ID: "devin.model-entitlement", Code: "permission_denied", Contains: "does not have access to this model", Class: "auth-refusal", Scope: "model"},
 		{ID: "devin.content", Code: "permission_denied", Contains: "content policy", Class: "content-refusal", Scope: "request"},
 		{ID: "devin.demand", Code: "permission_denied", Contains: "high demand", Class: "transient-rate", Scope: "unknown"},
 		{ID: "devin.invalid-internal", Code: "invalid_argument", Contains: "internal error", Class: "transient-outage", Scope: "unknown"},
+		{ID: "devin.model-refusal", Code: "invalid_argument", Contains: "try a different model", Class: "auth-refusal", Scope: "model"},
 		{ID: "devin.invalid-request", Code: "invalid_argument", Class: "request-refusal", Scope: "request"},
-		{ID: "devin.permission", Code: "permission_denied", Class: "request-refusal", Scope: "request"},
+		{ID: "devin.permission", Code: "permission_denied", Class: "auth-refusal", Scope: "model"},
 	}
 	for index := range rules {
 		rules[index].Operation = sdk.MethodProviderExecute

@@ -146,8 +146,13 @@ func EncodeMessagesRequest(body []byte, key string, resolve SignatureResolver) (
 		controls.Stop, _ = json.Marshal(request.Stop)
 	}
 	for _, tool := range request.Tools {
-		if tool.Type != "" && tool.Type != "custom" || len(tool.Cache) != 0 {
-			return EncodedChat{}, errors.New("server tools and tool cache boundaries are unsupported")
+		if tool.Type != "" && tool.Type != "custom" {
+			return EncodedChat{}, errors.New("Messages server tools are unsupported")
+		}
+		// The native shape has no tool boundary. One the prompt cache
+		// accepts is dropped here; any other stays refused.
+		if _, err := normalizePromptCache(tool.Cache); err != nil {
+			return EncodedChat{}, err
 		}
 		var entry struct {
 			Type     string `json:"type"`

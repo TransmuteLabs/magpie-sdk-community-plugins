@@ -354,8 +354,9 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 				_ = renderer.Fail(http.StatusForbidden)
 				return nil, failure
 			}
-			_ = renderer.Fail(http.StatusBadRequest)
-			return nil, &sdk.Error{Code: "invalid_params", Message: "Unsupported or inconsistent Devin Messages request", Outcome: "not-started"}
+			message := codec.RequestFailureMessage(err)
+			_ = renderer.FailRequest(message)
+			return nil, &sdk.Error{Code: "invalid_params", Message: message, Outcome: "not-started"}
 		}
 		if err := cacheTurn.prepare(ctx, stream, encoded.Payload); err != nil {
 			return nil, err
@@ -425,8 +426,9 @@ func (owner *providerOwner) execute(ctx context.Context, call sdk.Call, stream *
 				_ = renderer.Fail(http.StatusForbidden)
 				return nil, failure
 			}
-			_ = renderer.Fail(http.StatusBadRequest)
-			return nil, &sdk.Error{Code: "invalid_params", Message: "Unsupported Devin Chat request", Outcome: "not-started"}
+			message := codec.RequestFailureMessage(encodeErr)
+			_ = renderer.FailRequest(message)
+			return nil, &sdk.Error{Code: "invalid_params", Message: message, Outcome: "not-started"}
 		}
 		if err := cacheTurn.prepare(ctx, stream, encoded.Payload); err != nil {
 			return nil, err

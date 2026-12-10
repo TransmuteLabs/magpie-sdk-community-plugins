@@ -1,6 +1,6 @@
 # Devin
 
-The native `devin-inbound` **0.8.15** package provides Devin ingress, Chat
+The native `devin-inbound` **0.8.16** package provides Devin ingress, Chat
 and Messages execution, account sign-in, models, usage, and the reversible
 stock Devin CLI profile on Linux and macOS. The macOS arm64 build also
 includes the separate Devin Desktop integration. The complete package
