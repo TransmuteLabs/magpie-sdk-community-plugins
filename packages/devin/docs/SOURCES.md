@@ -4,6 +4,7 @@ The machine-readable source of truth is `source-lock.json`, schema 1.
 It pins immutable commits and artifact SHA256s, not branch names or latest
 releases. Sources are read-only evidence, not packages installed at runtime.
 
+Devin 0.8.17 routes "high demand" and "internal error" (below).
 Devin 0.8.16 keeps one refusing route member from ending the whole route.
 Four families from the December routing ledger (installed 0.8.15) drive it.
 The host's own loop was not run for this release: the fixtures check the
@@ -40,6 +41,20 @@ module's real SDK result and a mirror of the host's shape expressions.
   shape has no tool boundary, so an accepted one (`ephemeral`, optional
   `5m` lifetime) is dropped. Server tools stay refused. Fixture:
   `TestMessagesToolCacheControlIsDroppedAndServerToolsStayRefused`.
+
+Devin 0.8.17 routes two more first-frame refusals on the owner's request:
+`devin.demand` ("high demand") and `devin.invalid-internal` ("internal
+error") take scope `request`, so the host's scheduler repeats the selection
+within its limits and then moves to the next member instead of ending the
+route. Neither wording was observed live in the December 6-9 logs, so this
+is a policy change, not a classification from evidence. The waits it adds
+per account and their settings are in [the request policy](REQUEST-POLICY.md),
+section 0.8.17. Fixture:
+`TestRequestPolicyRulesClassifyProvedFirstFrameRefusals`, which mirrors the
+host's `Disposition` and its scheduler's `Decide` under default limits and
+stops at that decision: the gateway's shared budget, the request deadline and
+the plugin's retry settings are not mirrored, and the host's own loop was not
+run for it.
 
 Devin 0.8.15 adopts the native image-only tool-result text from Community
 0.1.52 (`826245167492`). The SDK's canonical Chat input already keeps tool
@@ -274,7 +289,9 @@ conversion are excluded. Ambiguous invalid_argument retains original response
 facts and the existing uncertainty/replay fences. Since 0.8.16 a first-frame
 `invalid_argument` without details is a proved refusal that keeps its
 original facts and moves to the next member when it names another model; it
-is still never a length verdict, a same-account replay or an unsigned retry.
+is still never a length verdict or an unsigned retry. Its one same-account
+replay is the `internal error` wording, which 0.8.17 hands to the host's
+same-account ladder (see REQUEST-POLICY.md).
 Request length alone cannot prove context exhaustion or safe replay. These
 boundaries have focused catalog, long-refusal and codec regressions, not a
 full parity claim.
@@ -460,7 +477,7 @@ host identities and pins exact committed descriptor hashes.
 
 | Distribution | Version / minimum SDK | Implemented surface |
 | --- | --- | --- |
-| Default / `--agent`, base `magpie-agent.json` with `stock-cli-profile.json` | 0.8.16 / 1.26 on Linux and macOS | Stock CLI portal, paired inference, Providers sign-in, models, usage, retry settings and default-off paid account task. Darwin arm64 retains the separate Desktop registry. |
+| Default / `--agent`, base `magpie-agent.json` with `stock-cli-profile.json` | 0.8.17 / 1.26 on Linux and macOS | Stock CLI portal, paired inference, Providers sign-in, models, usage, retry settings and default-off paid account task. Darwin arm64 retains the separate Desktop registry. |
 | `--legacy-cli-profile` (local fixture) | 0.8.13 / 1.16 (1.25 on macOS arm64) | Legacy launch descriptor and native account operations |
 | `--paired-only`, source `magpie-plugin.json` | 0.5.1 / 1.12 with `provider-signin` and `provider-saved-signin` | Paired ingress, Chat/Messages, Providers sign-in/models/usage/Facts/diagnostics and request policy |
 | `--inbound-only` | 0.2.0 / 1.1 | Canonical Chat/model converter; no provider or account sign-in |

@@ -178,8 +178,9 @@ dropped there. When Devin is the last candidate, the gateway answers a
 Connect-sourced auth refusal as 401, a `request-refusal` or `content-refusal`
 as 400, "high demand" as 429 and "internal error" as 503, each with
 `X-Should-Retry: false`; a refusal read from an HTTP 400, 401, 403 or 429 body
-keeps that status. `devin.demand` and `devin.invalid-internal` keep scope
-`unknown`, so they end the route.
+keeps that status. Through 0.8.16 `devin.demand` and `devin.invalid-internal`
+kept scope `unknown`, so each ended the route; 0.8.17 routes them (next
+section).
 
 Any failure before dispatch that is not an `sdk.Error` never reaches Devin,
 whether the codec refused the request or a signed-origin or Gemini thought
@@ -190,3 +191,45 @@ codec's closed set of static literals, or "unrecognized local reason". The
 word "model" and the host's quota, credit, unserved, refusal, overflow and
 named-field expressions keep a literal out of the set. Error text is never
 rendered.
+
+## 0.8.17: "high demand" and "internal error" become routable
+
+Trigger: the owner asked for it. Neither wording was observed live in the
+December 6-9 routing logs, so this is a deliberate policy change, not an
+evidence-backed classification. `devin.demand` (`permission_denied` with
+"high demand", `transient-rate`) and `devin.invalid-internal`
+(`invalid_argument` with "internal error", `transient-outage`) now carry
+scope `request`. Class, code, wording, ID and list order are unchanged.
+
+Before, scope `unknown` made the host's `Disposition` end the route on the
+first such refusal: one request to the selected account, then the refusal to
+the client, although another member could serve. Now the host handles each
+like any other transient refusal. While attempts remain it waits and repeats
+the same selection; at the attempt limit the gateway moves to the next
+eligible member.
+
+A first-frame terminal is all the plugin sees. A first-frame `internal error`
+cannot be told apart on the wire from a failure after Devin started the
+request, so the ladder may repeat a request Devin already ran. A request that
+sent any frame stays uncertain and is never replayed.
+
+Latency cost, per account and under the host's default limits, before any
+sibling is tried: "high demand" waits 1, 2 and 4 seconds (7 seconds, four
+sends to that account) and "internal error" waits 1 and 2 seconds (3
+seconds, three sends). The plugin's **Same-account retries**
+(`maxSameAccountRetries`) and **Maximum retry wait (ms)** (`maxRetryWaitMs`)
+settings tune it: `0` retries moves on at the first refusal without a wait, a
+lower count moves on sooner, and a wait ceiling moves on when the next delay
+does not fit. Both only narrow Magpie's budget, and every wait also spends
+Magpie's shared request budget.
+
+When Devin is the last candidate the client still gets the refusal after
+those waits. The 429 for "high demand" and the 503 for "internal error" of
+a Connect-sourced refusal, the status of an HTTP body the refusal was read
+from, and `X-Should-Retry: false` reach the client only while its reply has
+not started: a request that does not stream, or a streaming one released
+within 3 seconds. A streaming request held for 3 seconds or more has already
+received its 200 stream headers with a keep-alive comment, so it gets the
+refusal as the stream's error event instead. The "high demand" ladder (7
+seconds before any sibling) always crosses that line, and the "internal error"
+ladder crosses it too when it runs to its limit (3 seconds before any sibling).

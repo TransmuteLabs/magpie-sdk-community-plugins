@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	sdk "github.com/yetone/magpie/pkg/extension"
 )
@@ -36,22 +37,52 @@ func hostClassify(facts sdk.RequestFailureFacts, rules []sdk.RequestFailureRule)
 	return "unknown", "request", "unknown"
 }
 
-// hostFinalDisposition mirrors requestpolicy.Disposition for a refusal the
-// module proved: an auth or untimed quota refusal of the selected account or
-// model moves on, the scheduler's own classes wait, the rest end the route.
-func hostFinalDisposition(facts sdk.RequestFailureFacts, rules []sdk.RequestFailureRule) (action, reason string) {
+// hostRetryMinimum mirrors requestpolicy.RetryMinimum for the typed body
+// hints. The fixtures of these rules carry no timing header.
+func hostRetryMinimum(facts sdk.RequestFailureFacts) time.Duration {
+	var minimum time.Duration
+	if facts.RetryAfterMS != nil && *facts.RetryAfterMS > 0 {
+		minimum = time.Duration(*facts.RetryAfterMS) * time.Millisecond
+	}
+	if at, err := time.Parse(time.RFC3339Nano, facts.ResetAt); err == nil {
+		minimum = max(minimum, time.Until(at))
+	}
+	return minimum
+}
+
+// hostFinalDisposition mirrors requestpolicy.Disposition and the Decide of
+// its scheduler with the host's default limits, for a refusal the module
+// proved: an auth refusal, or a quota refusal without server timing, of the
+// selected account or model moves on at once; a transient refusal goes to the
+// scheduler, which waits and repeats the same selection while its attempts
+// remain and then moves on; a wait the server makes longer than the host's
+// 8 second ceiling moves on at once; the rest end the route. again counts the
+// repeats already made on that selection. The mirror stops at that decision:
+// the gateway's shared budget, the request deadline and the plugin's retry
+// settings can still end the route or move it on, and are not mirrored.
+func hostFinalDisposition(facts sdk.RequestFailureFacts, rules []sdk.RequestFailureRule, again int) (action, reason string, retry bool) {
 	class, scope, _ := hostClassify(facts, rules)
+	minimum := hostRetryMinimum(facts)
 	switch {
 	case class == "unknown" || scope == "unknown" || class == "content-refusal" || class == "request-refusal":
-		return "terminal", "not-retryable"
-	case class == "auth-refusal" || class == "quota" && facts.RetryAfterMS == nil && len(facts.Headers) == 0:
-		if scope == "account" || scope == "model" {
-			return "next-account", "selected-scope-refused"
-		}
-	case class == "transient-rate" || class == "transient-outage":
-		return "scheduler", "scheduler"
+		return "terminal", "not-retryable", false
+	case (class == "auth-refusal" || class == "quota" && minimum == 0) && (scope == "account" || scope == "model"):
+		return "next-account", "selected-scope-refused", false
+	case class == "transient-rate" || class == "transient-outage" || class == "quota" && scope != "request":
+	default:
+		return "terminal", "not-retryable", false
 	}
-	return "terminal", "not-retryable"
+	limit := 2
+	if class != "transient-outage" {
+		limit = 3
+	}
+	if again >= limit {
+		return "next-account", "attempt-limit", false
+	}
+	if minimum > 8*time.Second {
+		return "next-account", "delay-limit", false
+	}
+	return "wait", "retry", true
 }
 
 func TestDonor044AmbiguousLongRefusalNeverInventsLengthOrReplay(t *testing.T) {
@@ -201,7 +232,7 @@ func TestRequestPolicyRulesClassifyProvedFirstFrameRefusals(t *testing.T) {
 		"devin.free-limit": "transient-rate/model", "devin.acu-quota": "quota/model",
 		"devin.client-version": "request-refusal/request", "devin.credential": "auth-refusal/account",
 		"devin.model-entitlement": "auth-refusal/model", "devin.content": "content-refusal/request",
-		"devin.demand": "transient-rate/unknown", "devin.invalid-internal": "transient-outage/unknown",
+		"devin.demand": "transient-rate/request", "devin.invalid-internal": "transient-outage/request",
 		"devin.model-refusal": "auth-refusal/model", "devin.invalid-request": "request-refusal/request",
 		"devin.permission": "auth-refusal/model",
 	}
@@ -218,26 +249,33 @@ func TestRequestPolicyRulesClassifyProvedFirstFrameRefusals(t *testing.T) {
 		"devin.invalid-request,devin.permission" {
 		t.Fatal("rule order changed:", order)
 	}
+	// waits is how many same-account waits the host's scheduler grants a
+	// refusal before it moves on. Zero belongs to a rule the scheduler never
+	// sees, or to a server wait longer than the host's delay ceiling. variant
+	// tells apart two refusals of one rule in the test name.
 	for _, test := range []struct {
 		status                              int
 		code, message, rule, action, reason string
+		variant                             string
+		waits                               int
 	}{
-		{http.StatusForbidden, "permission_denied", mcpPermissionMessage, "devin.permission", "next-account", "selected-scope-refused"},
-		{http.StatusForbidden, "permission_denied", "This planned step is not allowed here.", "devin.permission", "next-account", "selected-scope-refused"},
-		{http.StatusBadRequest, "invalid_argument", differentModelRefusal, "devin.model-refusal", "next-account", "selected-scope-refused"},
-		{http.StatusForbidden, "permission_denied", "Your organization does not have access to this model", "devin.model-entitlement", "next-account", "selected-scope-refused"},
-		{http.StatusForbidden, "permission_denied", "The request violates the content policy", "devin.content", "terminal", "not-retryable"},
-		{http.StatusForbidden, "permission_denied", "high demand", "devin.demand", "terminal", "not-retryable"},
-		{http.StatusBadRequest, "invalid_argument", "internal error", "devin.invalid-internal", "terminal", "not-retryable"},
-		{http.StatusBadRequest, "invalid_argument", "A request field has a value this backend does not take.", "devin.invalid-request", "terminal", "not-retryable"},
-		{http.StatusUnauthorized, "unauthenticated", "The selected credential was rejected", "devin.credential", "next-account", "selected-scope-refused"},
-		{http.StatusBadRequest, "failed_precondition", "Client version 3000.1.0 is no longer supported", "devin.client-version", "terminal", "not-retryable"},
-		{http.StatusBadRequest, "failed_precondition", "User monthly ACU quota exhausted (trace ID: 12345)", "devin.acu-quota", "next-account", "selected-scope-refused"},
-		{http.StatusTooManyRequests, "resource_exhausted", "Reached free model rate limit. Please wait before retrying. Your limit will reset in 42 seconds", "devin.free-limit", "scheduler", "scheduler"},
+		{http.StatusForbidden, "permission_denied", mcpPermissionMessage, "devin.permission", "next-account", "selected-scope-refused", "", 0},
+		{http.StatusForbidden, "permission_denied", "This planned step is not allowed here.", "devin.permission", "next-account", "selected-scope-refused", "", 0},
+		{http.StatusBadRequest, "invalid_argument", differentModelRefusal, "devin.model-refusal", "next-account", "selected-scope-refused", "", 0},
+		{http.StatusForbidden, "permission_denied", "Your organization does not have access to this model", "devin.model-entitlement", "next-account", "selected-scope-refused", "", 0},
+		{http.StatusForbidden, "permission_denied", "The request violates the content policy", "devin.content", "terminal", "not-retryable", "", 0},
+		{http.StatusForbidden, "permission_denied", "high demand", "devin.demand", "wait", "retry", "", 3},
+		{http.StatusBadRequest, "invalid_argument", "internal error", "devin.invalid-internal", "wait", "retry", "", 2},
+		{http.StatusBadRequest, "invalid_argument", "A request field has a value this backend does not take.", "devin.invalid-request", "terminal", "not-retryable", "", 0},
+		{http.StatusUnauthorized, "unauthenticated", "The selected credential was rejected", "devin.credential", "next-account", "selected-scope-refused", "", 0},
+		{http.StatusBadRequest, "failed_precondition", "Client version 3000.1.0 is no longer supported", "devin.client-version", "terminal", "not-retryable", "", 0},
+		{http.StatusBadRequest, "failed_precondition", "User monthly ACU quota exhausted (trace ID: 12345)", "devin.acu-quota", "next-account", "selected-scope-refused", "", 0},
+		{http.StatusTooManyRequests, "resource_exhausted", "Reached free model rate limit. Please wait before retrying. Your limit will reset in 42 seconds", "devin.free-limit", "next-account", "delay-limit", "/long-wait", 0},
+		{http.StatusTooManyRequests, "resource_exhausted", "Reached free model rate limit. Please wait before retrying. Your limit will reset in 3 seconds", "devin.free-limit", "wait", "retry", "/short-wait", 3},
 	} {
 		for _, protocol := range []string{"chat", "anthropic"} {
 			for _, source := range []string{"connect", "http"} {
-				t.Run(test.rule+"/"+protocol+"/"+source, func(t *testing.T) {
+				t.Run(test.rule+test.variant+"/"+protocol+"/"+source, func(t *testing.T) {
 					failure := map[string]string{"code": test.code, "message": test.message}
 					var sends atomic.Int32
 					server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -294,8 +332,22 @@ func TestRequestPolicyRulesClassifyProvedFirstFrameRefusals(t *testing.T) {
 						final.Refusal.Facts.Message != test.message || !reflect.DeepEqual(final.Refusal.Rules, devinFailureRules()) {
 						t.Fatal("proved first-frame refusal lost its final result", result.Error, string(result.Result))
 					}
-					if action, reason := hostFinalDisposition(final.Refusal.Facts, final.Refusal.Rules); action != test.action || reason != test.reason {
-						t.Fatalf("host disposition = %s/%s, want %s/%s", action, reason, test.action, test.reason)
+					if action, reason, retry := hostFinalDisposition(final.Refusal.Facts, final.Refusal.Rules, 0); action != test.action ||
+						reason != test.reason || retry != (test.reason == "retry") {
+						t.Fatalf("host disposition = %s/%s (retry %t), want %s/%s", action, reason, retry, test.action, test.reason)
+					}
+					// The scheduler repeats the same selection while attempts
+					// remain and hands the route to the next account at its limit.
+					for again := 1; again <= test.waits; again++ {
+						wantAction, wantReason, wantRetry := "wait", "retry", true
+						if again == test.waits {
+							wantAction, wantReason, wantRetry = "next-account", "attempt-limit", false
+						}
+						if action, reason, retry := hostFinalDisposition(final.Refusal.Facts, final.Refusal.Rules, again); action != wantAction ||
+							reason != wantReason || retry != wantRetry {
+							t.Fatalf("repeat %d of %s: host disposition = %s/%s (retry %t), want %s/%s (retry %t)",
+								again, test.rule, action, reason, retry, wantAction, wantReason, wantRetry)
+						}
 					}
 					for _, event := range events {
 						switch event.Event {
